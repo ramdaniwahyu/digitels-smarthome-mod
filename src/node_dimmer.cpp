@@ -7,32 +7,32 @@
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include "RcSwitchReceiver.hpp"
-#include "driver/pcnt.h"
 
-// --- KONFIGURASI ---
+// --- KONFIGURASI LOG & TAG ---
 int CURRENT_LOG_LEVEL = 2;
-const char* MAIN_TAG = "MODULAR_DIMMER";
+const char* MAIN_TAG = "DIMMER_NODE";
 
-// Pin Hardware
-const int pinLampu[] = {4, 12, 17, 27, 32, 33};
+// --- KONFIGURASI HARDWARE ---
+const int pinLampu[] = {4 , 5 , 12 , 27 , 32 , 33};
 const int jumlahPin = 6;
 #define RX433_DATA_PIN 25
 #define PAIR_BUTTON_PIN 0
 #define STATUS_LED_PIN 14
 
-// Variabel RF & Pairing
-uint32_t savedIDs[jumlahPin];
+// --- VARIABEL RF & PAIRING ---
+uint32_t savedIDs[6];
 uint32_t masterID = 0;
 bool isPairingMode = false;
 int pairingTarget = -1;
 uint32_t pairingTimeout = 0;
+uint32_t lastRFTime = 0;
+uint32_t lastRFValue = 0;
+const int RF_DEBOUNCE = 500;
 
 Preferences prefs;
 static RcSwitchReceiver<RX433_DATA_PIN> rcSwitchReceiver;
-AES128 aes128;
-byte key[16] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F};
 
-// Protokol RF
+// Protokol RF (Sesuai kode asli Anda)
 DATA_ISR_ATTR static const RxProtocolTable <
     makeTimingSpec< 1, 33, 20, 1, 31, 1, 3, 3, 1, false>,
     makeTimingSpec< 2, 350, 20, 1, 31, 1, 3, 3, 1, false>,
@@ -40,45 +40,62 @@ DATA_ISR_ATTR static const RxProtocolTable <
     makeTimingSpec< 4, 33, 20, 30, 71, 4, 11, 9, 6, false>
 > rxProtocolTable;
 
-uint32_t lastRFTime = 0;       // Mencatat waktu terakhir sinyal masuk
-uint32_t lastRFValue = 0;      // Mencatat ID terakhir yang diterima
-const int RF_DEBOUNCE = 500;   // Jeda minimal antar tekanan (500ms)
+// --- KONFIGURASI KOMUNIKASI & AES ---
+uint8_t wifiChannel = 6;
+uint8_t gatewayMac[] = {0xB0, 0xA7, 0x32, 0x34, 0x44, 0xE4};
+AES128 aes128;
+byte key[16] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F};
 
-// --- FUNGSI HARDWARE (MODULAR) ---
+// --- FUNGSI FEEDBACK KE GATEWAY ---
+void kirimStatusKeGateway(int pin, int nilai) {
+    JsonDocument doc;
+    doc["p"] = pin;
+    doc["v"] = nilai;
+    String jsonString;
+    serializeJson(doc, jsonString);
 
-void updateLampu(int targetPin, int value) {
+    size_t plain_size = jsonString.length() + 1;
+    size_t total_size = plain_size + (16 - (plain_size % 16));
+    static byte padded_buff[128];
+    static byte cipher[128];
+    memset(padded_buff, 0, 128);
+    memcpy(padded_buff, jsonString.c_str(), plain_size);
+
+    for (size_t i = plain_size; i < total_size; i++) padded_buff[i] = (byte)(total_size - plain_size);
+    for (size_t i = 0; i < total_size; i += 16) aes128.encryptBlock(cipher + i, padded_buff + i);
+
+    easyEspNow.send(gatewayMac, cipher, total_size);
+}
+
+// --- FUNGSI KONTROL LAMPU ---
+void updateLampu(int targetPin, int value, bool feedback = true) {
     for (int i = 0; i < jumlahPin; i++) {
         if (pinLampu[i] == targetPin) {
-            ledcWrite(i, constrain(value, 0, 255));
-            Serial.printf("[Dimmer] Pin %d diatur ke %d\n", targetPin, value);
+            int v = constrain(value, 0, 255);
+            ledcWrite(i, v);
+            if (feedback) kirimStatusKeGateway(targetPin, v);
             return;
         }
     }
 }
 
 void toggleLampu(int targetPin) {
-    // Fungsi untuk Saklar (On/Off)
     for (int i = 0; i < jumlahPin; i++) {
         if (pinLampu[i] == targetPin) {
-            int currentVal = ledcRead(i);
-            int nextVal = (currentVal > 0) ? 0 : 255;
-            ledcWrite(i, nextVal);
-            Serial.printf("[RF] Toggle Pin %d -> %s\n", targetPin, nextVal > 0 ? "ON" : "OFF");
+            int nextVal = (ledcRead(i) > 0) ? 0 : 255;
+            updateLampu(targetPin, nextVal);
+            return;
         }
     }
 }
 
-// --- FUNGSI RF & PAIRING ---
 
+
+// --- LOGIKA RF DATA ---
 void handleRFData(uint32_t val) {
-    // --- SISTEM PENGAMAN (DEBOUNCE) ---
-    // Jika ID sama dan ditekan dalam waktu kurang dari 500ms, abaikan.
-    if (val == lastRFValue && (millis() - lastRFTime < RF_DEBOUNCE)) {
-        return; 
-    }
+    if (val == lastRFValue && (millis() - lastRFTime < RF_DEBOUNCE)) return;
 
     if (isPairingMode) {
-        // ... (logika simpan ID tetap sama seperti sebelumnya) ...
         prefs.begin("rf_ids", false);
         if (pairingTarget < jumlahPin) {
             char k[10]; sprintf(k, "id%d", pairingTarget);
@@ -89,96 +106,84 @@ void handleRFData(uint32_t val) {
             masterID = val;
         }
         prefs.end();
-        Serial.println("[Pairing] ID Berhasil Disimpan!");
+        Serial.println("[Pairing] Berhasil disimpan!");
         isPairingMode = false;
         digitalWrite(STATUS_LED_PIN, LOW);
-    } 
-    else {
-        // --- PROSES SINYAL YANG VALID ---
+    } else {
         if (val != 0) {
             bool matched = false;
-            
-            // Cek Master ID
             if (val == masterID) {
                 for(int i=0; i<jumlahPin; i++) toggleLampu(pinLampu[i]);
                 matched = true;
-            } 
-            // Cek ID Satuan
-            else {
+            } else {
                 for (int i = 0; i < jumlahPin; i++) {
-                    if (val == savedIDs[i]) {
-                        toggleLampu(pinLampu[i]);
-                        matched = true;
-                        break;
-                    }
+                    if (val == savedIDs[i]) { toggleLampu(pinLampu[i]); matched = true; break; }
                 }
             }
-
-            // Jika ada kecocokan, catat waktunya untuk mencegah "kedip"
-            if (matched) {
-                lastRFTime = millis();
-                lastRFValue = val;
-            }
+            if (matched) { lastRFTime = millis(); lastRFValue = val; }
         }
     }
 }
 
-// --- TASK CORE 0 (KHUSUS RF & TOMBOL) ---
+// --- TASK CORE 0 (RF & TOMBOL) ---
 void RF_Core0_Task(void * pvParameters) {
     rcSwitchReceiver.begin(rxProtocolTable.toTimingSpecTable());
     for(;;) {
-        // Logika Tombol Pairing (Sesuai kode asli Anda)
         static uint32_t pressStart = 0;
         static int clicks = 0;
         static uint32_t lastClick = 0;
-        
+
         if (digitalRead(PAIR_BUTTON_PIN) == LOW) {
             if (pressStart == 0) pressStart = millis();
         } else if (pressStart != 0) {
-            uint32_t dur = millis() - pressStart;
-            pressStart = 0;
-            if (dur > 5000) { // Hold 5s untuk Pair Master
-                pairingTarget = 6; isPairingMode = true;
-                pairingTimeout = millis() + 15000;
-            } else if (dur > 50) { clicks++; lastClick = millis(); }
+            uint32_t dur = millis() - pressStart; pressStart = 0;
+            if (dur > 5000) { pairingTarget = 6; isPairingMode = true; pairingTimeout = millis() + 15000; }
+            else if (dur > 50) { clicks++; lastClick = millis(); }
         }
 
         if (clicks > 0 && millis() - lastClick > 500) {
-            if (clicks <= jumlahPin) {
-                pairingTarget = clicks - 1;
-                isPairingMode = true;
-                pairingTimeout = millis() + 15000;
-            }
+            if (clicks <= jumlahPin) { pairingTarget = clicks - 1; isPairingMode = true; pairingTimeout = millis() + 15000; }
             clicks = 0;
         }
 
-        // Baca RF
         if (rcSwitchReceiver.available()) {
             handleRFData(rcSwitchReceiver.receivedValue());
             rcSwitchReceiver.resetAvailable();
         }
 
-        // LED Pairing
         if (isPairingMode) {
             digitalWrite(STATUS_LED_PIN, (millis() / 150) % 2);
             if (millis() > pairingTimeout) isPairingMode = false;
         }
-
         vTaskDelay(pdMS_TO_TICKS(1));
     }
 }
 
-// --- CALLBACK ESP-NOW (JSON + AES) ---
+// --- CALLBACK ESP-NOW ---
 void onEspNowRecv(const uint8_t *sender, const uint8_t *data, int len, espnow_frame_recv_info_t *frame) {
     static byte dec_padded[128];
     for (size_t i = 0; i < len; i += 16) aes128.decryptBlock(dec_padded + i, data + i);
     
     byte pad = dec_padded[len - 1];
     if (pad >= 1 && pad <= 16) {
-        StaticJsonDocument<128> doc;
-        deserializeJson(doc, (char*)dec_padded);
-        if (doc.containsKey("p")) {
-            updateLampu(doc["p"], doc["v"]);
+        JsonDocument doc;
+        if (deserializeJson(doc, (char*)dec_padded) == DeserializationError::Ok) {
+            if (doc.containsKey("p")) updateLampu(doc["p"], doc["v"]);
+            else if (doc.containsKey("req")) {
+                for (int i=0; i<jumlahPin; i++) kirimStatusKeGateway(pinLampu[i], ledcRead(i));
+            }
+        }
+        // Di dalam fungsi onEspNowRecv modul Dimmer
+        if (doc.containsKey("all")) {
+            int val = doc["all"];
+            Serial.printf("[Node] Mengatur semua pin ke nilai: %d\n", val);
+            for (int i = 0; i < jumlahPin; i++) {
+                // Update lampu tanpa mengirim feedback balik berkali-kali (opsional)
+                // Agar trafik tidak padat, kirim feedback sekali saja setelah semua selesai
+                updateLampu(pinLampu[i], val, false); 
+            }
+            // Kirim feedback satu kali saja untuk status terakhir pin pertama sebagai penanda
+            kirimStatusKeGateway(pinLampu[0], val);
         }
     }
 }
@@ -186,17 +191,20 @@ void onEspNowRecv(const uint8_t *sender, const uint8_t *data, int len, espnow_fr
 void setup() {
     Serial.begin(115200);
     WiFi.mode(WIFI_STA);
-    aes128.setKey(key, 16);
+    
+    // TAMPILKAN MAC ADDRESS (Gunakan ini untuk diisi di kode Gateway)
+    Serial.print("\n[INFO] MAC Address Dimmer ini: ");
+    Serial.println(WiFi.macAddress());
 
-    // Setup LEDC & GPIO
+    aes128.setKey(key, 16);
     pinMode(PAIR_BUTTON_PIN, INPUT_PULLUP);
     pinMode(STATUS_LED_PIN, OUTPUT);
+
     for (int i = 0; i < jumlahPin; i++) {
         ledcSetup(i, 5000, 8);
         ledcAttachPin(pinLampu[i], i);
     }
 
-    // Load ID RF dari Flash
     prefs.begin("rf_ids", true);
     for(int i=0; i<jumlahPin; i++) {
         char k[10]; sprintf(k, "id%d", i);
@@ -205,11 +213,10 @@ void setup() {
     masterID = prefs.getUInt("idM", 0);
     prefs.end();
 
-    // Start ESP-NOW
-    easyEspNow.begin(6, WIFI_IF_STA, 1, true);
+    easyEspNow.begin(wifiChannel, WIFI_IF_STA, 1, true);
     easyEspNow.onDataReceived(onEspNowRecv);
+    easyEspNow.addPeer(gatewayMac);
 
-    // Start RF Task di Core 0
     xTaskCreatePinnedToCore(RF_Core0_Task, "RF_Task", 4096, NULL, 5, NULL, 0);
 }
 
