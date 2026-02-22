@@ -20,6 +20,9 @@ struct DimmerModule {
     const char* nama;
 };
 
+// Ganti dengan MAC Address Gateway Radio Anda yang muncul di Serial Monitor-nya
+uint8_t macGatewayRadio[] = {0x30, 0xC6, 0xF7, 0x45, 0x0A, 0x74}; //30:C6:F7:45:0A:74
+
 DimmerModule daftarModul[] = {
     {1, {0xB0, 0xA7, 0x32, 0x34, 0x29, 0xFC}, "Dimmer_Tamu"},//B0:A7:32:34:29:FC
     {2, {0xB0, 0xA7, 0x32, 0x34, 0x3A, 0x70}, "Dimmer_Kamar"}, //B0:A7:32:34:3A:70
@@ -53,6 +56,48 @@ void kirimKeModul(uint8_t* targetMac, String jsonString) {
     for (size_t i = 0; i < total_size; i += blockSize) aes128.encryptBlock(cipher + i, padded_buff + i);
 
     easyEspNow.send(targetMac, cipher, total_size);
+}
+
+// Format perintah: START_PAIR [ID_MODUL_TARGET] [NOMOR_PIN]
+void cmd_start_pairing_global(SerialCommands* sender) {
+    char* args_modul_id = sender->Next();
+    char* args_pin = sender->Next();
+
+    if (args_modul_id && args_pin) {
+        int idCari = atoi(args_modul_id);
+        int pinFisik = atoi(args_pin);
+
+        // 1. Siapkan Pesan JSON
+        JsonDocument doc;
+        doc["pair_cmd"] = "start";
+        doc["target_id"] = idCari;    // Untuk Radio Bridge
+        doc["target_pin"] = pinFisik; // Untuk Radio Bridge & Modul
+        
+        String msg;
+        serializeJson(doc, msg);
+
+        // 2. KIRIM KE GATEWAY RADIO (Agar dia mulai mendengarkan RF)
+        kirimKeModul(macGatewayRadio, msg);
+        Serial.println("[LCD] Instruksi dikirim ke Gateway Radio...");
+
+        // 3. KIRIM KE MODUL TARGET (Agar modul masuk mode pairing lokal)
+        bool modulDitemukan = false;
+        for (int i = 0; i < totalModul; i++) {
+            if (daftarModul[i].id == idCari) {
+                kirimKeModul(daftarModul[i].mac, msg);
+                Serial.printf("[LCD] Instruksi dikirim ke Modul: %s (ID:%d)\n", daftarModul[i].nama, idCari);
+                modulDitemukan = true;
+                break;
+            }
+        }
+
+        if(!modulDitemukan) {
+            Serial.println("[Error] ID Modul tidak ditemukan di database Gateway!");
+        }
+
+    } else {
+        Serial.println("Gunakan format: START_PAIR [ID_MODUL] [NOMOR_PIN]");
+    }
 }
 
 // --- FUNGSI TERIMA DATA (FEEDBACK) ---
@@ -254,6 +299,7 @@ SerialCommand s_cmd_on_all("ALL_ON_ALL", cmd_all_on_global);
 SerialCommand s_cmd_50_all("ALL_50_ALL", cmd_all_50_global);
 SerialCommand s_cmd_off_all("ALL_OFF_ALL", cmd_all_off_global);
 SerialCommand s_cmd_multi("MULTI_SET", cmd_multi_set);
+SerialCommand s_cmd_pair("START_PAIR", cmd_start_pairing_global);
 
 
 void setup() {
@@ -268,6 +314,8 @@ void setup() {
         Serial.println("Gateway Ready.");
     }
 
+    easyEspNow.addPeer(macGatewayRadio);
+
     serial_commands.AddCommand(&s_cmd_set_dim);
     serial_commands.AddCommand(&s_cmd_status);
     serial_commands.AddCommand(&s_cmd_off);
@@ -277,6 +325,7 @@ void setup() {
     serial_commands.AddCommand(&s_cmd_50_all);
     serial_commands.AddCommand(&s_cmd_off_all);
     serial_commands.AddCommand(&s_cmd_multi);
+    serial_commands.AddCommand(&s_cmd_pair);
     
 }
 
