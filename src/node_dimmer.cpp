@@ -162,28 +162,81 @@ void RF_Core0_Task(void * pvParameters) {
 // --- CALLBACK ESP-NOW ---
 void onEspNowRecv(const uint8_t *sender, const uint8_t *data, int len, espnow_frame_recv_info_t *frame) {
     static byte dec_padded[128];
+    
+    // --- 1. DEKRIPSI AES (JANGAN DIHAPUS) ---
     for (size_t i = 0; i < len; i += 16) aes128.decryptBlock(dec_padded + i, data + i);
     
     byte pad = dec_padded[len - 1];
     if (pad >= 1 && pad <= 16) {
-        JsonDocument doc;
-        if (deserializeJson(doc, (char*)dec_padded) == DeserializationError::Ok) {
-            if (doc.containsKey("p")) updateLampu(doc["p"], doc["v"]);
+        
+        JsonDocument doc; // Pastikan menggunakan JsonDocument untuk ArduinoJson V7
+        DeserializationError error = deserializeJson(doc, (char*)dec_padded);
+        
+        if (error == DeserializationError::Ok) {
+            
+            // --- 2. LOGIKA KONTROL PIN (Dari LCD atau Radio Gateway) ---
+            // Ini menangani perintah tunggal seperti SET_DIM
+            if (doc.containsKey("p") && doc.containsKey("v")) {
+                updateLampu(doc["p"], doc["v"]);
+                Serial.printf("[Node] Perintah Pin %d ke Nilai %d\n", (int)doc["p"], (int)doc["v"]);
+            } 
+            
+            // --- 3. LOGIKA PAIRING JARAK JAUH (Fitur Baru) ---
+            // Menerima data hasil tangkapan RF dari Radio Gateway
+            else if (doc.containsKey("rf_save")) {
+                uint32_t newRF = doc["rf_save"];
+                int pinTarget = doc["p"];
+                
+                prefs.begin("rf_ids", false);
+                for(int i = 0; i < jumlahPin; i++) {
+                    if(pinLampu[i] == pinTarget) {
+                        char k[10]; sprintf(k, "id%d", i);
+                        prefs.putUInt(k, newRF);
+                        savedIDs[i] = newRF; // Update memori aktif
+                        Serial.printf("[Node] RF %u disimpan untuk Pin %d\n", newRF, pinTarget);
+                        break;
+                    }
+                }
+                prefs.end();
+            }
+
+            else if (doc.containsKey("pair_cmd") && doc["pair_cmd"] == "start") {
+                int pinDicurigai = doc["target_pin"]; 
+                for(int i=0; i<jumlahPin; i++) {
+                    if(pinLampu[i] == pinDicurigai) {
+                        pairingTarget = i;
+                        isPairingMode = true;
+                        pairingTimeout = millis() + 20000; // Beri waktu 20 detik
+                        
+                        // EFEK VISUAL: Nyalakan lampu target sebentar sebagai tanda
+                        updateLampu(pinDicurigai, 255, false); 
+                        delay(200);
+                        updateLampu(pinDicurigai, 0, false);
+
+                        Serial.printf("[Remote] Mode Pairing AKTIF untuk Pin: %d\n", pinDicurigai);
+                        break;
+                    }
+                }
+            }
+            
+            // --- 4. LOGIKA KONTROL SEMUA (ALL_ON / ALL_OFF) ---
+            else if (doc.containsKey("all")) {
+                int val = doc["all"];
+                for (int i = 0; i < jumlahPin; i++) {
+                    updateLampu(pinLampu[i], val, false); 
+                }
+                // Kirim balik status pin pertama sebagai konfirmasi ke LCD
+                kirimStatusKeGateway(pinLampu[0], val);
+            }
+            
+            // --- 5. LOGIKA REQUEST STATUS ---
             else if (doc.containsKey("req")) {
-                for (int i=0; i<jumlahPin; i++) kirimStatusKeGateway(pinLampu[i], ledcRead(i));
+                for (int i=0; i<jumlahPin; i++) {
+                    // Cek status fisik pin (apakah sedang HIGH atau LOW)
+                    int currentVal = digitalRead(pinLampu[i]) == HIGH ? 255 : 0;
+                    kirimStatusKeGateway(pinLampu[i], currentVal);
+                }
             }
-        }
-        // Di dalam fungsi onEspNowRecv modul Dimmer
-        if (doc.containsKey("all")) {
-            int val = doc["all"];
-            Serial.printf("[Node] Mengatur semua pin ke nilai: %d\n", val);
-            for (int i = 0; i < jumlahPin; i++) {
-                // Update lampu tanpa mengirim feedback balik berkali-kali (opsional)
-                // Agar trafik tidak padat, kirim feedback sekali saja setelah semua selesai
-                updateLampu(pinLampu[i], val, false); 
-            }
-            // Kirim feedback satu kali saja untuk status terakhir pin pertama sebagai penanda
-            kirimStatusKeGateway(pinLampu[0], val);
         }
     }
 }
