@@ -1,287 +1,173 @@
 #include <Arduino.h>
 #include <WiFi.h>
-#include <esp_wifi.h>
 #include <EasyEspNow.h>
 #include <Crypto.h>
 #include <AES.h>
 #include <ArduinoJson.h>
 #include <SerialCommands.h>
+#include <HardwareSerial.h>
+#include "secrets.h" 
 
-// --- PERBAIKAN ERROR LOG LEVEL ---
-// Jangan gunakan extern "C", cukup definisikan secara normal 
-// karena library sudah menyiapkannya sebagai 'extern' di file .h mereka
-int CURRENT_LOG_LEVEL = 2; 
-const char* MAIN_TAG = "GATEWAY_SENDER";
+int CURRENT_LOG_LEVEL = 2; // 0: Muted, 1: Error, 2: Info, 3: Debug
+const char* MAIN_TAG = "LCD_NODE";
 
-// --- DATABASE MODUL ---
-struct DimmerModule {
-    int id;
-    uint8_t mac[6];
-    const char* nama;
-};
-
-// Ganti dengan MAC Address Gateway Radio Anda yang muncul di Serial Monitor-nya
-uint8_t macGatewayRadio[] = {0x30, 0xC6, 0xF7, 0x45, 0x0A, 0x74}; //30:C6:F7:45:0A:74
-
-DimmerModule daftarModul[] = {
-    {1, {0xB0, 0xA7, 0x32, 0x34, 0x29, 0xFC}, "Dimmer_Tamu"},//B0:A7:32:34:29:FC
-    {2, {0xB0, 0xA7, 0x32, 0x34, 0x3A, 0x70}, "Dimmer_Kamar"}, //B0:A7:32:34:3A:70
-    {3, {0x30, 0xC6, 0xF7, 0x45, 0x0A, 0x74}, "Relay_Living"},//30:C6:F7:45:0A:74
-    {4, {0x30, 0xC6, 0xF7, 0x45, 0x0A, 0x75}, "Relay_Kamar"}//30:C6:F7:45:0A:75
-};
-const int totalModul = sizeof(daftarModul) / sizeof(daftarModul[0]);
-
-// AES & Komunikasi
-AES128 aes128;
-byte key[16] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F};
-uint8_t wifiChannel = 6;
-
-// Serial Setup
-char serial_buffer[128];
+// --- KONFIGURASI SERIAL ---
+char serial_buffer[256];
 SerialCommands serial_commands(&Serial, serial_buffer, sizeof(serial_buffer), "\n", " ");
+HardwareSerial nextionSerial(2); 
 
-// --- FUNGSI KIRIM (ENKRIPSI) ---
-void kirimKeModul(uint8_t* targetMac, String jsonString) {
+AES128 aes128;
+
+// --- FUNGSI PEMBANTU NEXTION ---
+void sendToNextion(String cmd) {
+    nextionSerial.print(cmd);
+    nextionSerial.write(0xFF);
+    nextionSerial.write(0xFF);
+    nextionSerial.write(0xFF);
+}
+
+// --- FUNGSI KIRIM PESAN TERENKRIPSI ---
+void kirimKeModul(const uint8_t* targetMac, String jsonString) {
     size_t plain_size = jsonString.length() + 1;
-    size_t blockSize = 16;
-    size_t padding = blockSize - (plain_size % blockSize);
-    size_t total_size = plain_size + padding;
-
-    static byte padded_buff[128];
-    static byte cipher[128];
-    memset(padded_buff, 0, 128);
-    memcpy(padded_buff, jsonString.c_str(), plain_size);
-
-    for (size_t i = plain_size; i < total_size; i++) padded_buff[i] = (byte)padding;
-    for (size_t i = 0; i < total_size; i += blockSize) aes128.encryptBlock(cipher + i, padded_buff + i);
-
-    easyEspNow.send(targetMac, cipher, total_size);
-}
-
-// Format perintah: START_PAIR [ID_MODUL_TARGET] [NOMOR_PIN]
-void cmd_start_pairing_global(SerialCommands* sender) {
-    char* args_modul_id = sender->Next();
-    char* args_pin = sender->Next();
-
-    if (args_modul_id && args_pin) {
-        int idCari = atoi(args_modul_id);
-        int pinFisik = atoi(args_pin);
-
-        // 1. Siapkan Pesan JSON
-        JsonDocument doc;
-        doc["pair_cmd"] = "start";
-        doc["target_id"] = idCari;    // Untuk Radio Bridge
-        doc["target_pin"] = pinFisik; // Untuk Radio Bridge & Modul
-        
-        String msg;
-        serializeJson(doc, msg);
-
-        // 2. KIRIM KE GATEWAY RADIO (Agar dia mulai mendengarkan RF)
-        kirimKeModul(macGatewayRadio, msg);
-        Serial.println("[LCD] Instruksi dikirim ke Gateway Radio...");
-
-        // 3. KIRIM KE MODUL TARGET (Agar modul masuk mode pairing lokal)
-        bool modulDitemukan = false;
-        for (int i = 0; i < totalModul; i++) {
-            if (daftarModul[i].id == idCari) {
-                kirimKeModul(daftarModul[i].mac, msg);
-                Serial.printf("[LCD] Instruksi dikirim ke Modul: %s (ID:%d)\n", daftarModul[i].nama, idCari);
-                modulDitemukan = true;
-                break;
-            }
-        }
-
-        if(!modulDitemukan) {
-            Serial.println("[Error] ID Modul tidak ditemukan di database Gateway!");
-        }
-
-    } else {
-        Serial.println("Gunakan format: START_PAIR [ID_MODUL] [NOMOR_PIN]");
-    }
-}
-
-// --- FUNGSI TERIMA DATA (FEEDBACK) ---
-void onDataReceived(const uint8_t *senderMac, const uint8_t *data, int len, espnow_frame_recv_info_t *info) {
-    static byte dec_padded[128];
-    for (size_t i = 0; i < len; i += 16) aes128.decryptBlock(dec_padded + i, data + i);
-    
-    byte pad = dec_padded[len - 1];
-    if (pad >= 1 && pad <= 16) {
-        // PERBAIKAN: Menggunakan JsonDocument (ArduinoJson V7)
-        JsonDocument doc; 
-        DeserializationError error = deserializeJson(doc, (char*)dec_padded);
-        
-        if (error == DeserializationError::Ok) {
-            int pin = doc["p"];
-            int val = doc["v"];
-
-            for (int i = 0; i < totalModul; i++) {
-                if (memcmp(daftarModul[i].mac, senderMac, 6) == 0) {
-                    // Update ke Serial/Nextion
-                    Serial.printf("UPDATE:%d:%d:%d\n", daftarModul[i].id, pin, val);
-                    break;
-                }
-            }
-        }
-    }
+    size_t total_size = plain_size + (16 - (plain_size % 16));
+    static byte padded[256];
+    static byte cipher[256];
+    memset(padded, 0, sizeof(padded));
+    memcpy(padded, jsonString.c_str(), plain_size);
+    byte padVal = 16 - (plain_size % 16);
+    for (size_t i = plain_size; i < total_size; i++) padded[i] = padVal;
+    for (size_t i = 0; i < total_size; i += 16) aes128.encryptBlock(cipher + i, padded + i);
+    easyEspNow.send((uint8_t*)targetMac, cipher, total_size);
 }
 
 // --- HANDLER PERINTAH ---
 
-void cmd_set_dimmer(SerialCommands* sender) {
+// 1. SET_DIM [ID] [PIN] [VAL]
+void cmd_set_dim(SerialCommands* sender) {
     char* args_id = sender->Next();
     char* args_pin = sender->Next();
     char* args_val = sender->Next();
-
     if (args_id && args_pin && args_val) {
-        int idCari = atoi(args_id);
-        for (int i = 0; i < totalModul; i++) {
-            if (daftarModul[i].id == idCari) {
-                // PERBAIKAN: Menggunakan JsonDocument (ArduinoJson V7)
-                JsonDocument doc;
-                doc["p"] = atoi(args_pin);
-                doc["v"] = atoi(args_val);
-                
-                String msg;
-                serializeJson(doc, msg);
-                kirimKeModul(daftarModul[i].mac, msg);
-                return;
-            }
-        }
-    }
-}
-
-void cmd_get_status(SerialCommands* sender) {
-    for (int i = 0; i < totalModul; i++) {
-        kirimKeModul(daftarModul[i].mac, "{\"req\":1}");
-    }
-    Serial.println("System: Requesting status from all nodes...");
-}
-
-// Fungsi mematikan semua (0%)
-void cmd_all_off(SerialCommands* sender) {
-    char* args_id = sender->Next();
-    if (args_id) {
+        int targetId = atoi(args_id);
         JsonDocument doc;
-        doc["all"] = 0; // Nilai 0
-        String msg;
-        serializeJson(doc, msg);
-        
-        // Cari ID dan kirim
-        int idCari = atoi(args_id);
-        for (int i = 0; i < totalModul; i++) {
-            if (daftarModul[i].id == idCari) {
-                kirimKeModul(daftarModul[i].mac, msg);
-                Serial.printf("[Scene] %s: SEMUA MATI\n", daftarModul[i].nama);
-                return;
+        doc["p"] = atoi(args_pin);
+        doc["v"] = atoi(args_val);
+        String msg; serializeJson(doc, msg);
+        for (int i = 0; i < TOTAL_MODUL; i++) {
+            if (DAFTAR_MODUL[i].id == targetId) {
+                kirimKeModul(DAFTAR_MODUL[i].mac, msg);
+                break;
             }
         }
     }
 }
 
-// Fungsi kecerahan 50% (sekitar 127)
-void cmd_all_med(SerialCommands* sender) {
-    char* args_id = sender->Next();
-    if (args_id) {
-        JsonDocument doc;
-        doc["all"] = 127; // 50% dari 255
-        String msg;
-        serializeJson(doc, msg);
-        
-        int idCari = atoi(args_id);
-        for (int i = 0; i < totalModul; i++) {
-            if (daftarModul[i].id == idCari) {
-                kirimKeModul(daftarModul[i].mac, msg);
-                Serial.printf("[Scene] %s: KECERAHAN 50%%\n", daftarModul[i].nama);
-                return;
-            }
-        }
-    }
-}
-
-// Fungsi kecerahan 100% (255)
-void cmd_all_high(SerialCommands* sender) {
-    char* args_id = sender->Next();
-    if (args_id) {
-        JsonDocument doc;
-        doc["all"] = 255; // 100%
-        String msg;
-        serializeJson(doc, msg);
-        
-        int idCari = atoi(args_id);
-        for (int i = 0; i < totalModul; i++) {
-            if (daftarModul[i].id == idCari) {
-                kirimKeModul(daftarModul[i].mac, msg);
-                Serial.printf("[Scene] %s: KECERAHAN 100%%\n", daftarModul[i].nama);
-                return;
-            }
-        }
-    }
-}
-
-// 1. HIDUP SEMUA (100%)
-void cmd_all_on_global(SerialCommands* sender) {
-    JsonDocument doc;
-    doc["all"] = 255; 
-    String msg;
-    serializeJson(doc, msg);
-    for (int i = 0; i < totalModul; i++) {
-        kirimKeModul(daftarModul[i].mac, msg);
-        delay(20); // Jeda agar tidak tabrakan
-    }
-    Serial.println("SYSTEM: SEMUA MODUL 100%");
-}
-
-// 2. REDUP SEMUA (50%)
-void cmd_all_50_global(SerialCommands* sender) {
-    JsonDocument doc;
-    doc["all"] = 127; 
-    String msg;
-    serializeJson(doc, msg);
-    for (int i = 0; i < totalModul; i++) {
-        kirimKeModul(daftarModul[i].mac, msg);
-        delay(20);
-    }
-    Serial.println("SYSTEM: SEMUA MODUL 50%");
-}
-
-// 3. MATI SEMUA (0%)
-void cmd_all_off_global(SerialCommands* sender) {
-    JsonDocument doc;
-    doc["all"] = 0; 
-    String msg;
-    serializeJson(doc, msg);
-    for (int i = 0; i < totalModul; i++) {
-        kirimKeModul(daftarModul[i].mac, msg);
-        delay(20);
-    }
-    Serial.println("SYSTEM: SEMUA MODUL MATI");
-}
-
-// Format: MULTI_SET [ID] [NILAI] [PIN1] [PIN2] [PIN3] ...
+// 2. MULTI_SET [ID] [VAL] [P1] [P2]... (FITUR GRUP)
 void cmd_multi_set(SerialCommands* sender) {
     char* args_id = sender->Next();
     char* args_val = sender->Next();
-    
     if (args_id && args_val) {
-        int idCari = atoi(args_id);
-        int nilai = atoi(args_val);
-        
-        // Ambil sisa argumen sebagai daftar PIN
-        char* args_pin;
-        while ((args_pin = sender->Next()) != NULL) {
-            int pin = atoi(args_pin);
-            
-            // Cari modul dan kirim
-            for (int i = 0; i < totalModul; i++) {
-                if (daftarModul[i].id == idCari) {
-                    JsonDocument doc;
-                    doc["p"] = pin;
-                    doc["v"] = nilai;
-                    String msg;
-                    serializeJson(doc, msg);
-                    kirimKeModul(daftarModul[i].mac, msg);
-                    delay(10); // Jeda singkat
+        int targetId = atoi(args_id);
+        int value = atoi(args_val);
+        char* p = sender->Next();
+        while (p != NULL) {
+            JsonDocument doc;
+            doc["p"] = atoi(p);
+            doc["v"] = value;
+            String msg; serializeJson(doc, msg);
+            for (int i = 0; i < TOTAL_MODUL; i++) {
+                if (DAFTAR_MODUL[i].id == targetId) kirimKeModul(DAFTAR_MODUL[i].mac, msg);
+            }
+            p = sender->Next();
+        }
+        Serial.printf("[LCD] Multi-Set Modul %d ke Nilai %d Berhasil\n", targetId, value);
+    }
+}
+
+// 3. START_PAIR [ID] [PIN]
+void cmd_start_pairing(SerialCommands* sender) {
+    char* args_id = sender->Next();
+    char* args_pin = sender->Next();
+    if (args_id && args_pin) {
+        int targetId = atoi(args_id);
+        JsonDocument doc;
+        doc["pair_cmd"] = "start";
+        doc["target_id"] = targetId;
+        doc["target_pin"] = atoi(args_pin);
+        String msg; serializeJson(doc, msg);
+        kirimKeModul(MAC_RADIO_BRIDGE, msg); // Beritahu Radio Bridge
+        for (int i = 0; i < TOTAL_MODUL; i++) {
+            if (DAFTAR_MODUL[i].id == targetId) kirimKeModul(DAFTAR_MODUL[i].mac, msg);
+        }
+    }
+}
+
+// 4. ALL_OFF_ALL (MATI TOTAL)
+void cmd_all_off(SerialCommands* sender) {
+    JsonDocument doc; doc["all"] = 0;
+    String msg; serializeJson(doc, msg);
+    for (int i = 0; i < TOTAL_MODUL; i++) kirimKeModul(DAFTAR_MODUL[i].mac, msg);
+    Serial.println("[LCD] Perintah MATI SEMUA dikirim.");
+}
+
+// 5. ALL_ON_ALL (HIDUP TOTAL 100%)
+void cmd_all_on(SerialCommands* sender) {
+    JsonDocument doc; doc["all"] = 255;
+    String msg; serializeJson(doc, msg);
+    for (int i = 0; i < TOTAL_MODUL; i++) kirimKeModul(DAFTAR_MODUL[i].mac, msg);
+    Serial.println("[LCD] Perintah HIDUP SEMUA dikirim.");
+}
+
+// 7. ALL_50_ALL (HIDUP TOTAL 50% / REDUP)
+void cmd_all_50(SerialCommands* sender) {
+    JsonDocument doc; 
+    doc["all"] = 127; // 127 adalah sekitar 50% dari 255
+    
+    String msg; 
+    serializeJson(doc, msg);
+    
+    for (int i = 0; i < TOTAL_MODUL; i++) {
+        kirimKeModul(DAFTAR_MODUL[i].mac, msg);
+    }
+    Serial.println("[LCD] Perintah REDUP SEMUA (50%) dikirim.");
+}
+
+// 6. CLEAR_PAIR [ID] [PIN]
+void cmd_clear_pair(SerialCommands* sender) {
+    char* args_id = sender->Next();
+    char* args_pin = sender->Next();
+    if (args_id && args_pin) {
+        JsonDocument doc; doc["cmd"] = "clear"; doc["p"] = atoi(args_pin);
+        String msg; serializeJson(doc, msg);
+        int targetId = atoi(args_id);
+        for (int i = 0; i < TOTAL_MODUL; i++) {
+            if (DAFTAR_MODUL[i].id == targetId) kirimKeModul(DAFTAR_MODUL[i].mac, msg);
+        }
+    }
+}
+
+// Daftarkan Perintah ke Library
+SerialCommand s_set_dim("SET_DIM", cmd_set_dim);
+SerialCommand s_multi_set("MULTI_SET", cmd_multi_set); // Fitur Grup
+SerialCommand s_start_pair("START_PAIR", cmd_start_pairing);
+SerialCommand s_all_off("ALL_OFF_ALL", cmd_all_off);
+SerialCommand s_all_on("ALL_ON_ALL", cmd_all_on);
+SerialCommand s_all_50("ALL_50_ALL", cmd_all_50);
+SerialCommand s_clear_pair("CLEAR_PAIR", cmd_clear_pair);
+
+// --- CALLBACK TERIMA DATA ---
+void onEspNowRecv(const uint8_t *sender, const uint8_t *data, int len, espnow_frame_recv_info_t *frame) {
+    static byte dec[256];
+    for (size_t i = 0; i < len; i += 16) aes128.decryptBlock(dec + i, data + i);
+    JsonDocument doc;
+    if (deserializeJson(doc, (char*)dec) == DeserializationError::Ok) {
+        if (doc.containsKey("p") && doc.containsKey("v")) {
+            for (int i = 0; i < TOTAL_MODUL; i++) {
+                if (memcmp(DAFTAR_MODUL[i].mac, sender, 6) == 0) {
+                    // Feedback ke Nextion (Contoh sederhana)
+                    if(DAFTAR_MODUL[i].id == 1 && (int)doc["p"] == 27) {
+                        sendToNextion("h0.val=" + String((int)doc["v"]));
+                    }
                     break;
                 }
             }
@@ -289,46 +175,34 @@ void cmd_multi_set(SerialCommands* sender) {
     }
 }
 
-
-SerialCommand s_cmd_set_dim("SET_DIM", cmd_set_dimmer);
-SerialCommand s_cmd_status("GET_STATUS", cmd_get_status);
-SerialCommand s_cmd_off("ALL_OFF", cmd_all_off);
-SerialCommand s_cmd_med("ALL_50", cmd_all_med);
-SerialCommand s_cmd_high("ALL_100", cmd_all_high);
-SerialCommand s_cmd_on_all("ALL_ON_ALL", cmd_all_on_global);
-SerialCommand s_cmd_50_all("ALL_50_ALL", cmd_all_50_global);
-SerialCommand s_cmd_off_all("ALL_OFF_ALL", cmd_all_off_global);
-SerialCommand s_cmd_multi("MULTI_SET", cmd_multi_set);
-SerialCommand s_cmd_pair("START_PAIR", cmd_start_pairing_global);
-
-
 void setup() {
     Serial.begin(115200);
+    nextionSerial.begin(9600, SERIAL_8N1, 16, 17);
     WiFi.mode(WIFI_STA);
-    Serial.println(WiFi.macAddress());
-    aes128.setKey(key, 16);
-    
-    if (easyEspNow.begin(wifiChannel, WIFI_IF_STA, 1, true)) {
-        easyEspNow.onDataReceived(onDataReceived);
-        for (int i = 0; i < totalModul; i++) easyEspNow.addPeer(daftarModul[i].mac);
-        Serial.println("Gateway Ready.");
+    aes128.setKey(AES_KEY, 16);
+
+    if (easyEspNow.begin(WIFI_CHANNEL, WIFI_IF_STA, 1, true)) {
+        easyEspNow.onDataReceived(onEspNowRecv);
+        for (int i = 0; i < TOTAL_MODUL; i++) easyEspNow.addPeer((uint8_t*)DAFTAR_MODUL[i].mac);
+        easyEspNow.addPeer((uint8_t*)MAC_RADIO_BRIDGE);
     }
 
-    easyEspNow.addPeer(macGatewayRadio);
-
-    serial_commands.AddCommand(&s_cmd_set_dim);
-    serial_commands.AddCommand(&s_cmd_status);
-    serial_commands.AddCommand(&s_cmd_off);
-    serial_commands.AddCommand(&s_cmd_med);
-    serial_commands.AddCommand(&s_cmd_high);
-    serial_commands.AddCommand(&s_cmd_on_all);
-    serial_commands.AddCommand(&s_cmd_50_all);
-    serial_commands.AddCommand(&s_cmd_off_all);
-    serial_commands.AddCommand(&s_cmd_multi);
-    serial_commands.AddCommand(&s_cmd_pair);
-    
+    serial_commands.AddCommand(&s_set_dim);
+    serial_commands.AddCommand(&s_multi_set);
+    serial_commands.AddCommand(&s_start_pair);
+    serial_commands.AddCommand(&s_all_off);
+    serial_commands.AddCommand(&s_all_on);
+    serial_commands.AddCommand(&s_clear_pair);
+    serial_commands.AddCommand(&s_all_50);
+    Serial.println("System Ready.");
 }
 
 void loop() {
     serial_commands.ReadSerial();
+    if (nextionSerial.available()) {
+        String input = nextionSerial.readStringUntil('\n');
+        input.trim();
+        if (input.length() > 0) Serial.println(input); 
+    }
+    vTaskDelay(pdMS_TO_TICKS(10));
 }

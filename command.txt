@@ -1,0 +1,40 @@
+==========================================================
+RANGKUMAN PERINTAH SERIAL GATEWAY (NEXTION & PC)
+==========================================================
+Format: KETIK_PERINTAH [PARAMETER] \n
+
+1. KONTROL LAMPU TUNGGAL
+----------------------------------------------------------
+SET_DIM [ID] [PIN] [NILAI]
+Contoh: SET_DIM 1 27 255 (Hidupkan Modul 1, Pin 27)
+Contoh: SET_DIM 1 27 0   (Matikan Modul 1, Pin 27)
+
+2. KONTROL BANYAK LAMPU (MULTI)
+----------------------------------------------------------
+MULTI_SET [ID] [NILAI] [PIN1] [PIN2] [dst]
+Contoh: MULTI_SET 1 255 4 12 15 (Pin 4,12,15 Modul 1 ON)
+
+3. KONTROL GLOBAL (SEMUA MODUL)
+----------------------------------------------------------
+ALL_ON_ALL      : Semua lampu di semua modul menyala 100%
+ALL_50_ALL      : Semua lampu di semua modul menyala 50%
+ALL_OFF_ALL     : Semua lampu di semua modul MATI
+GET_STATUS      : Minta semua modul kirim status terbaru
+
+4. PENGATURAN RADIO / PAIRING (SAKLAR KINETIK)
+----------------------------------------------------------
+START_PAIR [ID] [PIN]
+Contoh: START_PAIR 1 27 (Mulai pairing Modul 1 Pin 27)
+
+CLEAR_PAIR [ID] [PIN]
+Contoh: CLEAR_PAIR 1 27 (Hapus satu radio di Pin 27)
+
+CLEAR_ALL_PAIR [ID]
+Contoh: CLEAR_ALL_PAIR 1 (Reset TOTAL semua radio di Modul 1)
+
+==========================================================
+CATATAN UNTUK NEXTION:
+- Gunakan perintah 'printh' diikuti tanda kutip.
+- Contoh: printh "SET_DIM 1 27 255\n"
+- Jangan lupa akhiri dengan \n di dalam tanda kutip.
+==========================================================
