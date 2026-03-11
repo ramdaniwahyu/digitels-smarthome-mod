@@ -28,6 +28,7 @@ DimmerModule daftarModul[] = {
     {4, {0x30, 0xC6, 0xF7, 0x45, 0x0A, 0x75}, "Relay_Kamar"}   // 30:C6:F7:45:0A:75
 };
 const int totalModul = sizeof(daftarModul) / sizeof(daftarModul[0]);
+static char decrypted_buffer[128];
 
 // AES & Komunikasi
 AES128 aes128;
@@ -107,31 +108,30 @@ void cmd_start_pairing_global(SerialCommands *sender)
 void onDataReceived(const uint8_t *senderMac, const uint8_t *data, int len, espnow_frame_recv_info_t *info)
 {
     static byte dec_padded[128];
+    // Pastikan kita mendekripsi ke buffer yang benar
     for (size_t i = 0; i < len; i += 16)
         aes128.decryptBlock(dec_padded + i, data + i);
 
-    byte pad = dec_padded[len - 1];
-    if (pad >= 1 && pad <= 16)
+    // KUNCI: Salin hasil dekripsi ke buffer char agar bisa dibaca JSON
+    // dec_padded berisi data yang sudah di-padding, ambil 'len' byte pertama
+    memcpy(decrypted_buffer, dec_padded, len);
+    decrypted_buffer[len] = '\0'; // Beri terminator agar aman sebagai string
+
+    JsonDocument doc;
+    DeserializationError error = deserializeJson(doc, decrypted_buffer);
+
+    if (error)
     {
-        // PERBAIKAN: Menggunakan JsonDocument (ArduinoJson V7)
-        JsonDocument doc;
-        DeserializationError error = deserializeJson(doc, (char *)dec_padded);
+        return; // Gagal parsing
+    }
 
-        if (error == DeserializationError::Ok)
-        {
-            int pin = doc["p"];
-            int val = doc["v"];
-
-            for (int i = 0; i < totalModul; i++)
-            {
-                if (memcmp(daftarModul[i].mac, senderMac, 6) == 0)
-                {
-                    // Update ke Serial/Nextion
-                    Serial.printf("UPDATE:%d:%d:%d\n", daftarModul[i].id, pin, val);
-                    break;
-                }
-            }
-        }
+    // Gunakan as<JsonArray>() seperti yang sudah Anda tulis
+    JsonArray statusArray = doc.as<JsonArray>();
+    for (JsonObject obj : statusArray)
+    {
+        int pin = obj["p"];
+        int val = obj["v"];
+        Serial.printf("Update UI -> Pin: %d, Val: %d\n", pin, val);
     }
 }
 
@@ -365,6 +365,40 @@ void cmd_clear_pair(SerialCommands *sender)
     }
 }
 
+void cmd_clear_lcd_mem(SerialCommands *sender)
+{
+    char *args_id = sender->Next();
+    if (args_id)
+    {
+        int idCari = atoi(args_id);
+
+        // Buat paket JSON perintah hapus
+        JsonDocument doc;
+        doc["cmd"] = "clear_mem";
+        String msg;
+        serializeJson(doc, msg);
+
+        // Cari modul berdasarkan ID dan kirim
+        bool ditemukan = false;
+        for (int i = 0; i < totalModul; i++)
+        {
+            if (daftarModul[i].id == idCari)
+            {
+                kirimKeModul(daftarModul[i].mac, msg);
+                Serial.printf("[Gateway] Mengirim perintah hapus memori ke: %s\n", daftarModul[i].nama);
+                ditemukan = true;
+                break;
+            }
+        }
+        if (!ditemukan)
+            Serial.println("[Error] ID Modul tidak ditemukan!");
+    }
+    else
+    {
+        Serial.println("Gunakan format: CLEAR_MEM [ID_MODUL]");
+    }
+}
+
 SerialCommand s_cmd_set_dim("SET_DIM", cmd_set_dimmer);
 SerialCommand s_cmd_status("GET_STATUS", cmd_get_status);
 SerialCommand s_cmd_off("ALL_OFF", cmd_all_off);
@@ -376,6 +410,7 @@ SerialCommand s_cmd_off_all("ALL_OFF_ALL", cmd_all_off_global);
 SerialCommand s_cmd_multi("MULTI_SET", cmd_multi_set);
 SerialCommand s_cmd_pair("START_PAIR", cmd_start_pairing_global);
 SerialCommand s_cmd_clear("CLEAR_PAIR", cmd_clear_pair);
+SerialCommand s_cmd_clear_mem("CLEAR_MEM", cmd_clear_lcd_mem);
 
 void setup()
 {
@@ -392,6 +427,15 @@ void setup()
         Serial.println("Gateway Ready.");
     }
 
+    // Auto-Sync: Minta status ke semua dimmer agar LCD tidak kosong saat boot
+    delay(1000); // Tunggu modul stabil
+    for (int i = 0; i < totalModul; i++)
+    {
+        kirimKeModul(daftarModul[i].mac, "{\"req\":1}");
+        delay(30); // Jeda agar radio tidak overflow
+    }
+    Serial.println("[System] Auto-sync complete.");
+
     serial_commands.AddCommand(&s_cmd_set_dim);
     serial_commands.AddCommand(&s_cmd_status);
     serial_commands.AddCommand(&s_cmd_off);
@@ -403,9 +447,18 @@ void setup()
     serial_commands.AddCommand(&s_cmd_multi);
     serial_commands.AddCommand(&s_cmd_pair);
     serial_commands.AddCommand(&s_cmd_clear);
+    serial_commands.AddCommand(&s_cmd_clear_mem);
 }
 
 void loop()
 {
     serial_commands.ReadSerial();
+
+    // Sinkronisasi status tiap 30 detik agar layar selalu akurat
+    static unsigned long lastSync = 0;
+    if (millis() - lastSync > 30000)
+    {
+        lastSync = millis();
+        cmd_get_status(NULL); // Panggil fungsi request status
+    }
 }
