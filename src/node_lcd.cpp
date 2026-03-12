@@ -132,6 +132,7 @@ void onDataReceived(const uint8_t *senderMac, const uint8_t *data, int len, espn
         int pin = obj["p"];
         int val = obj["v"];
         Serial.printf("Update UI -> Pin: %d, Val: %d\n", pin, val);
+        Serial.println("=============================");
     }
 }
 
@@ -399,6 +400,24 @@ void cmd_clear_lcd_mem(SerialCommands *sender)
     }
 }
 
+// Fungsi untuk memicu reset semua modul
+void cmd_reset_all_nodes(SerialCommands *sender)
+{
+    JsonDocument doc;
+    doc["cmd"] = "reset"; // Perintah reset
+    String msg;
+    serializeJson(doc, msg);
+
+    // Kirim ke semua modul di database
+    for (int i = 0; i < totalModul; i++)
+    {
+        kirimKeModul(daftarModul[i].mac, msg);
+        Serial.printf("[System] Mengirim perintah RESET ke: %s\n", daftarModul[i].nama);
+        delay(50); // Jeda agar radio tidak penuh
+    }
+    Serial.println("[System] Perintah reset global dikirim.");
+}
+
 SerialCommand s_cmd_set_dim("SET_DIM", cmd_set_dimmer);
 SerialCommand s_cmd_status("GET_STATUS", cmd_get_status);
 SerialCommand s_cmd_off("ALL_OFF", cmd_all_off);
@@ -411,6 +430,7 @@ SerialCommand s_cmd_multi("MULTI_SET", cmd_multi_set);
 SerialCommand s_cmd_pair("START_PAIR", cmd_start_pairing_global);
 SerialCommand s_cmd_clear("CLEAR_PAIR", cmd_clear_pair);
 SerialCommand s_cmd_clear_mem("CLEAR_MEM", cmd_clear_lcd_mem);
+SerialCommand s_cmd_reset_all("RESET_ALL", cmd_reset_all_nodes);
 
 void setup()
 {
@@ -448,17 +468,10 @@ void setup()
     serial_commands.AddCommand(&s_cmd_pair);
     serial_commands.AddCommand(&s_cmd_clear);
     serial_commands.AddCommand(&s_cmd_clear_mem);
+    serial_commands.AddCommand(&s_cmd_reset_all);
 }
 
 void loop()
 {
     serial_commands.ReadSerial();
-
-    // Sinkronisasi status tiap 30 detik agar layar selalu akurat
-    static unsigned long lastSync = 0;
-    if (millis() - lastSync > 30000)
-    {
-        lastSync = millis();
-        cmd_get_status(NULL); // Panggil fungsi request status
-    }
 }

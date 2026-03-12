@@ -394,6 +394,27 @@ void onEspNowRecv(const uint8_t *sender, const uint8_t *data, int len, espnow_fr
             // Panggil tanpa parameter (mengirim snapshot semua pin)
             kirimStatusKeGateway();
         }
+
+        // Tambahkan di dalam onEspNowRecv (di bagian bawah, setelah pengecekan cmd lain)
+
+        else if (doc["cmd"] == "reset")
+        {
+            Serial.println("[System] Perintah RESET diterima dari Gateway!");
+
+            // Efek visual sebelum mati (opsional: kedip cepat)
+            for (int i = 0; i < 5; i++)
+            {
+                for (int j = 0; j < jumlahPin; j++)
+                    updateLampu(pinLampu[j], 255, false);
+                delay(50);
+                for (int j = 0; j < jumlahPin; j++)
+                    updateLampu(pinLampu[j], 0, false);
+                delay(50);
+            }
+
+            // Lakukan restart ESP32
+            ESP.restart();
+        }
     }
 }
 
