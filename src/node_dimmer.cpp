@@ -9,17 +9,11 @@
 #include "RcSwitchReceiver.hpp"
 #include <vector>
 #include <array>
+#include "../include/config.h"
 
 // --- KONFIGURASI LOG & TAG ---
 int CURRENT_LOG_LEVEL = 2;
 const char *MAIN_TAG = "DIMMER_NODE";
-
-// --- KONFIGURASI HARDWARE ---
-const int pinLampu[] = {4, 5, 12, 27, 32, 33};
-const int jumlahPin = 6;
-#define RX433_DATA_PIN 25
-#define PAIR_BUTTON_PIN 0
-#define STATUS_LED_PIN 14
 
 // --- VARIABEL RF & PAIRING ---
 uint32_t savedIDs[6];
@@ -29,22 +23,11 @@ int pairingTarget = -1;
 uint32_t pairingTimeout = 0;
 uint32_t lastRFTime = 0;
 uint32_t lastRFValue = 0;
-const int RF_DEBOUNCE = 500;
-
-Preferences prefs;
-static RcSwitchReceiver<RX433_DATA_PIN> rcSwitchReceiver;
-
-// Protokol RF (Sesuai kode asli Anda)
-DATA_ISR_ATTR static const RxProtocolTable<
-    makeTimingSpec<1, 33, 20, 1, 31, 1, 3, 3, 1, false>,
-    makeTimingSpec<2, 350, 20, 1, 31, 1, 3, 3, 1, false>,
-    makeTimingSpec<3, 33, 20, 1, 10, 1, 3, 3, 1, false>,
-    makeTimingSpec<4, 33, 20, 30, 71, 4, 11, 9, 6, false>>
-    rxProtocolTable;
 
 // --- Variabel Global ---
 uint8_t lastSenderMac[6];
 bool hasSender = false;
+Preferences prefs;
 // Gunakan struct agar lebih rapi dan mudah di-manage
 struct PeerNode
 {
@@ -54,9 +37,7 @@ struct PeerNode
 std::vector<PeerNode> lcdList;
 
 // --- KONFIGURASI KOMUNIKASI & AES ---
-uint8_t wifiChannel = 6;
 AES128 aes128;
-byte key[16] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F};
 
 // --- FUNGSI FEEDBACK KE GATEWAY ---
 void kirimStatusKeGateway() // Hapus parameter pin dan nilai
@@ -71,7 +52,7 @@ void kirimStatusKeGateway() // Hapus parameter pin dan nilai
     for (int i = 0; i < jumlahPin; i++)
     {
         JsonObject pinStatus = statusArray.add<JsonObject>();
-        pinStatus["p"] = pinLampu[i];
+        pinStatus["p"] = pinDimmer[i];
         pinStatus["v"] = ledcRead(i);
     }
 
@@ -104,7 +85,7 @@ void updateLampu(int targetPin, int value, bool feedback = true)
 {
     for (int i = 0; i < jumlahPin; i++)
     {
-        if (pinLampu[i] == targetPin)
+        if (pinDimmer[i] == targetPin)
         {
             ledcWrite(i, constrain(value, 0, 255));
             if (feedback)
@@ -120,7 +101,7 @@ void toggleLampu(int targetPin)
 {
     for (int i = 0; i < jumlahPin; i++)
     {
-        if (pinLampu[i] == targetPin)
+        if (pinDimmer[i] == targetPin)
         {
             int nextVal = (ledcRead(i) > 0) ? 0 : 255;
             updateLampu(targetPin, nextVal);
@@ -163,7 +144,7 @@ void handleRFData(uint32_t val)
             if (val == masterID)
             {
                 for (int i = 0; i < jumlahPin; i++)
-                    toggleLampu(pinLampu[i]);
+                    toggleLampu(pinDimmer[i]);
                 matched = true;
             }
             else
@@ -172,7 +153,7 @@ void handleRFData(uint32_t val)
                 {
                     if (val == savedIDs[i])
                     {
-                        toggleLampu(pinLampu[i]);
+                        toggleLampu(pinDimmer[i]);
                         matched = true;
                         break;
                     }
@@ -297,7 +278,7 @@ void onEspNowRecv(const uint8_t *sender, const uint8_t *data, int len, espnow_fr
             int pinTarget = doc["target_pin"];
             for (int i = 0; i < jumlahPin; i++)
             {
-                if (pinLampu[i] == pinTarget)
+                if (pinDimmer[i] == pinTarget)
                 {
                     pairingTarget = i;
                     isPairingMode = true;
@@ -317,7 +298,7 @@ void onEspNowRecv(const uint8_t *sender, const uint8_t *data, int len, espnow_fr
             prefs.begin("rf_ids", false);
             for (int i = 0; i < jumlahPin; i++)
             {
-                if (pinLampu[i] == pinTarget)
+                if (pinDimmer[i] == pinTarget)
                 {
                     char k[10];
                     sprintf(k, "id%d", i);
@@ -348,10 +329,10 @@ void onEspNowRecv(const uint8_t *sender, const uint8_t *data, int len, espnow_fr
             for (int k = 0; k < 3; k++)
             {
                 for (int i = 0; i < jumlahPin; i++)
-                    updateLampu(pinLampu[i], 255, false);
+                    updateLampu(pinDimmer[i], 255, false);
                 delay(100);
                 for (int i = 0; i < jumlahPin; i++)
-                    updateLampu(pinLampu[i], 0, false);
+                    updateLampu(pinDimmer[i], 0, false);
                 delay(100);
             }
             return;
@@ -365,7 +346,7 @@ void onEspNowRecv(const uint8_t *sender, const uint8_t *data, int len, espnow_fr
             prefs.begin("rf_ids", false);
             for (int i = 0; i < jumlahPin; i++)
             {
-                if (pinLampu[i] == pinTarget)
+                if (pinDimmer[i] == pinTarget)
                 {
                     char k[10];
                     sprintf(k, "id%d", i);
@@ -382,7 +363,7 @@ void onEspNowRecv(const uint8_t *sender, const uint8_t *data, int len, espnow_fr
         {
             int val = doc["all"];
             for (int i = 0; i < jumlahPin; i++)
-                updateLampu(pinLampu[i], val, false);
+                updateLampu(pinDimmer[i], val, false);
 
             // Panggil tanpa parameter
             kirimStatusKeGateway();
@@ -405,10 +386,10 @@ void onEspNowRecv(const uint8_t *sender, const uint8_t *data, int len, espnow_fr
             for (int i = 0; i < 5; i++)
             {
                 for (int j = 0; j < jumlahPin; j++)
-                    updateLampu(pinLampu[j], 255, false);
+                    updateLampu(pinDimmer[j], 255, false);
                 delay(50);
                 for (int j = 0; j < jumlahPin; j++)
-                    updateLampu(pinLampu[j], 0, false);
+                    updateLampu(pinDimmer[j], 0, false);
                 delay(50);
             }
 
@@ -424,17 +405,17 @@ void setup()
     WiFi.mode(WIFI_STA);
 
     // TAMPILKAN MAC ADDRESS (Gunakan ini untuk diisi di kode Gateway)
-    Serial.print("\n[INFO] MAC Address Dimmer ini: ");
+    Serial.print("\n[INFO] MAC Address relay ini: ");
     Serial.println(WiFi.macAddress());
 
-    aes128.setKey(key, 16);
+    aes128.setKey(aesKey, 16);
     pinMode(PAIR_BUTTON_PIN, INPUT_PULLUP);
     pinMode(STATUS_LED_PIN, OUTPUT);
 
     for (int i = 0; i < jumlahPin; i++)
     {
         ledcSetup(i, 5000, 8);
-        ledcAttachPin(pinLampu[i], i);
+        ledcAttachPin(pinDimmer[i], i);
     }
 
     prefs.begin("rf_ids", true);

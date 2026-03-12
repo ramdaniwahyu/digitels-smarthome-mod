@@ -1,4 +1,3 @@
-#include <Arduino.h>
 #include <WiFi.h>
 #include <esp_wifi.h>
 #include <EasyEspNow.h>
@@ -6,6 +5,7 @@
 #include <AES.h>
 #include <ArduinoJson.h>
 #include <SerialCommands.h>
+#include "../include/config.h"
 
 // --- PERBAIKAN ERROR LOG LEVEL ---
 // Jangan gunakan extern "C", cukup definisikan secara normal
@@ -13,27 +13,10 @@
 int CURRENT_LOG_LEVEL = 2;
 const char *MAIN_TAG = "GATEWAY_SENDER";
 
-// --- DATABASE MODUL ---
-struct DimmerModule
-{
-    int id;
-    uint8_t mac[6];
-    const char *nama;
-};
-
-DimmerModule daftarModul[] = {
-    {1, {0xB0, 0xA7, 0x32, 0x34, 0x3F, 0xBC}, "Dimmer_Tamu"},  // B0:A7:32:34:3F:BC
-    {2, {0xB0, 0xA7, 0x32, 0x34, 0x2F, 0x50}, "Dimmer_Kamar"}, // B0:A7:32:34:2F:50
-    {3, {0x30, 0xC6, 0xF7, 0x45, 0x0A, 0x74}, "Relay_Living"}, // 30:C6:F7:45:0A:74
-    {4, {0x30, 0xC6, 0xF7, 0x45, 0x0A, 0x75}, "Relay_Kamar"}   // 30:C6:F7:45:0A:75
-};
-const int totalModul = sizeof(daftarModul) / sizeof(daftarModul[0]);
 static char decrypted_buffer[128];
 
 // AES & Komunikasi
 AES128 aes128;
-byte key[16] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F};
-uint8_t wifiChannel = 6;
 
 // Serial Setup
 char serial_buffer[128];
@@ -437,7 +420,7 @@ void setup()
     Serial.begin(115200);
     WiFi.mode(WIFI_STA);
     Serial.println(WiFi.macAddress());
-    aes128.setKey(key, 16);
+    aes128.setKey(aesKey, 16);
 
     if (easyEspNow.begin(wifiChannel, WIFI_IF_STA, 1, true))
     {

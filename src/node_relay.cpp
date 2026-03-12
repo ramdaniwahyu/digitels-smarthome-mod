@@ -7,17 +7,13 @@
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include "RcSwitchReceiver.hpp"
+#include <vector>
+#include <array>
+#include "../include/config.h"
 
 // --- KONFIGURASI LOG & TAG ---
 int CURRENT_LOG_LEVEL = 2;
 const char *MAIN_TAG = "RELAY_NODE";
-
-// --- KONFIGURASI HARDWARE ---
-const int pinLampu[] = {4, 12, 17, 27, 32, 33}; // Pin Relay
-const int jumlahPin = 6;
-#define RX433_DATA_PIN 25
-#define PAIR_BUTTON_PIN 0
-#define STATUS_LED_PIN 14
 
 // --- VARIABEL RF & PAIRING ---
 uint32_t savedIDs[6];
@@ -27,33 +23,44 @@ int pairingTarget = -1;
 uint32_t pairingTimeout = 0;
 uint32_t lastRFTime = 0;
 uint32_t lastRFValue = 0;
-const int RF_DEBOUNCE = 500;
 
+// --- Variabel Global ---
+uint8_t lastSenderMac[6];
+bool hasSender = false;
 Preferences prefs;
-static RcSwitchReceiver<RX433_DATA_PIN> rcSwitchReceiver;
+// Gunakan struct agar lebih rapi dan mudah di-manage
+struct PeerNode
+{
+    uint8_t mac[6];
+};
 
-DATA_ISR_ATTR static const RxProtocolTable<
-    makeTimingSpec<1, 33, 20, 1, 31, 1, 3, 3, 1, false>,
-    makeTimingSpec<2, 350, 20, 1, 31, 1, 3, 3, 1, false>,
-    makeTimingSpec<3, 33, 20, 1, 10, 1, 3, 3, 1, false>,
-    makeTimingSpec<4, 33, 20, 30, 71, 4, 11, 9, 6, false>>
-    rxProtocolTable;
+std::vector<PeerNode> lcdList;
 
 // --- KONFIGURASI KOMUNIKASI & AES ---
-uint8_t wifiChannel = 6;
-uint8_t gatewayMac[] = {0xB0, 0xA7, 0x32, 0x34, 0x44, 0xE4};
 AES128 aes128;
-byte key[16] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F};
 
 // --- FUNGSI FEEDBACK KE GATEWAY ---
-void kirimStatusKeGateway(int pin, int nilai)
+void kirimStatusKeGateway() // Hapus parameter pin dan nilai
 {
+    if (lcdList.empty())
+        return;
+
     JsonDocument doc;
-    doc["p"] = pin;
-    doc["v"] = nilai;
+    JsonArray statusArray = doc.to<JsonArray>();
+
+    // Ambil data dari semua 6 pin
+    for (int i = 0; i < jumlahPin; i++)
+    {
+        JsonObject pinStatus = statusArray.add<JsonObject>();
+        pinStatus["p"] = pinRelay[i];
+        // Membaca status pin (1 untuk ON, 0 untuk OFF)
+        pinStatus["v"] = digitalRead(pinRelay[i]) == HIGH ? 255 : 0;
+    }
+
     String jsonString;
     serializeJson(doc, jsonString);
 
+    // Enkripsi
     size_t plain_size = jsonString.length() + 1;
     size_t total_size = plain_size + (16 - (plain_size % 16));
     static byte padded_buff[128];
@@ -63,33 +70,45 @@ void kirimStatusKeGateway(int pin, int nilai)
 
     for (size_t i = plain_size; i < total_size; i++)
         padded_buff[i] = (byte)(total_size - plain_size);
-    for (size_t i = 0; i < total_size; i += 16)
+    for (int i = 0; i < total_size; i += 16)
         aes128.encryptBlock(cipher + i, padded_buff + i);
 
-    easyEspNow.send(gatewayMac, cipher, total_size);
+    // Broadcast ke semua LCD
+    for (auto &node : lcdList)
+    {
+        esp_now_send(node.mac, cipher, total_size);
+        delay(5); // Jeda aman untuk radio ESP-NOW
+    }
 }
 
-// --- FUNGSI KONTROL RELAY ---
+// --- FUNGSI KONTROL LAMPU ---
 void updateLampu(int targetPin, int value, bool feedback = true)
 {
-    // Logika Relay: Jika > 0 maka ON (HIGH), jika 0 maka OFF (LOW)
-    int state = (value > 0) ? HIGH : LOW;
-
-    digitalWrite(targetPin, state);
-
-    if (feedback)
+    for (int i = 0; i < jumlahPin; i++)
     {
-        // Kirim status balik ke Gateway (255 untuk ON, 0 untuk OFF)
-        kirimStatusKeGateway(targetPin, (state == HIGH ? 255 : 0));
+        if (pinRelay[i] == targetPin)
+        {
+            // Jika value > 0 maka relay ON (HIGH), else OFF (LOW)
+            digitalWrite(pinRelay[i], (value > 0) ? HIGH : LOW);
+            if (feedback)
+                kirimStatusKeGateway();
+            return;
+        }
     }
 }
 
 void toggleLampu(int targetPin)
 {
-    // Baca status pin saat ini dan balikkan kondisinya
-    int currentState = digitalRead(targetPin);
-    int nextValue = (currentState == HIGH) ? 0 : 255;
-    updateLampu(targetPin, nextValue);
+    for (int i = 0; i < jumlahPin; i++)
+    {
+        if (pinRelay[i] == targetPin)
+        {
+            // Toggle status digital
+            bool statusSekarang = digitalRead(pinRelay[i]);
+            updateLampu(targetPin, statusSekarang ? 0 : 255);
+            return;
+        }
+    }
 }
 
 // --- LOGIKA RF DATA ---
@@ -114,7 +133,7 @@ void handleRFData(uint32_t val)
             masterID = val;
         }
         prefs.end();
-        Serial.println("[Pairing] Berhasil!");
+        Serial.println("[Pairing] Berhasil disimpan!");
         isPairingMode = false;
         digitalWrite(STATUS_LED_PIN, LOW);
     }
@@ -126,7 +145,7 @@ void handleRFData(uint32_t val)
             if (val == masterID)
             {
                 for (int i = 0; i < jumlahPin; i++)
-                    toggleLampu(pinLampu[i]);
+                    toggleLampu(pinRelay[i]);
                 matched = true;
             }
             else
@@ -135,7 +154,7 @@ void handleRFData(uint32_t val)
                 {
                     if (val == savedIDs[i])
                     {
-                        toggleLampu(pinLampu[i]);
+                        toggleLampu(pinRelay[i]);
                         matched = true;
                         break;
                     }
@@ -212,75 +231,171 @@ void RF_Core0_Task(void *pvParameters)
 // --- CALLBACK ESP-NOW ---
 void onEspNowRecv(const uint8_t *sender, const uint8_t *data, int len, espnow_frame_recv_info_t *frame)
 {
-    static byte dec_padded[128];
+    // 1. CEK & DAFTAR PEER OTOMATIS (Dinamis)
+    bool sudahAdaDiDaftar = false;
+    for (int i = 0; i < lcdList.size(); i++)
+    {
+        if (memcmp(lcdList[i].mac, sender, 6) == 0)
+        {
+            sudahAdaDiDaftar = true;
+            break;
+        }
+    }
 
-    // --- 1. DEKRIPSI AES (JANGAN DIHAPUS) ---
+    if (!sudahAdaDiDaftar)
+    {
+        PeerNode tamuBaru;
+        memcpy(tamuBaru.mac, sender, 6);
+        lcdList.push_back(tamuBaru);
+
+        esp_now_peer_info_t peerInfo = {};
+        memcpy(peerInfo.peer_addr, sender, 6);
+        peerInfo.channel = wifiChannel;
+        peerInfo.encrypt = false;
+        esp_now_add_peer(&peerInfo);
+        Serial.println("[System] LCD baru terdeteksi dan dicatat.");
+    }
+    memcpy(lastSenderMac, sender, 6);
+    hasSender = true;
+
+    // 2. DEKRIPSI DATA
+    static byte dec_padded[128];
+    memset(dec_padded, 0, 128);
     for (size_t i = 0; i < len; i += 16)
         aes128.decryptBlock(dec_padded + i, data + i);
 
-    byte pad = dec_padded[len - 1];
-    if (pad >= 1 && pad <= 16)
+    JsonDocument doc;
+    if (deserializeJson(doc, (char *)dec_padded) == DeserializationError::Ok)
     {
-
-        JsonDocument doc; // Pastikan menggunakan JsonDocument untuk ArduinoJson V7
-        DeserializationError error = deserializeJson(doc, (char *)dec_padded);
-
-        if (error == DeserializationError::Ok)
+        // A. KONTROL LAMPU BIASA (SET_DIM)
+        if (!doc["p"].isNull() && !doc["v"].isNull())
         {
+            updateLampu(doc["p"], doc["v"]);
+        }
 
-            // --- 2. LOGIKA KONTROL PIN (Dari LCD atau Radio Gateway) ---
-            // Ini menangani perintah tunggal seperti SET_DIM
-            if (doc.containsKey("p") && doc.containsKey("v"))
+        // B. FITUR PAIRING (Start)
+        else if (doc["pair_cmd"] == "start")
+        {
+            int pinTarget = doc["target_pin"];
+            for (int i = 0; i < jumlahPin; i++)
             {
-                updateLampu(doc["p"], doc["v"]);
-                Serial.printf("[Node] Perintah Pin %d ke Nilai %d\n", (int)doc["p"], (int)doc["v"]);
-            }
-
-            // --- 3. LOGIKA PAIRING JARAK JAUH (Fitur Baru) ---
-            // Menerima data hasil tangkapan RF dari Radio Gateway
-            else if (doc.containsKey("rf_save"))
-            {
-                uint32_t newRF = doc["rf_save"];
-                int pinTarget = doc["p"];
-
-                prefs.begin("rf_ids", false);
-                for (int i = 0; i < jumlahPin; i++)
+                if (pinRelay[i] == pinTarget)
                 {
-                    if (pinLampu[i] == pinTarget)
+                    pairingTarget = i;
+                    isPairingMode = true;
+                    pairingTimeout = millis() + 20000;
+                    updateLampu(pinTarget, 255, false);
+                    delay(200);
+                    updateLampu(pinTarget, 0, false);
+                    break;
+                }
+            }
+        }
+
+        // C. FITUR HAPUS PAIRING (Clear)
+        else if (doc["pair_cmd"] == "clear")
+        {
+            int pinTarget = doc["target_pin"];
+            prefs.begin("rf_ids", false);
+            for (int i = 0; i < jumlahPin; i++)
+            {
+                if (pinRelay[i] == pinTarget)
+                {
+                    char k[10];
+                    sprintf(k, "id%d", i);
+                    prefs.remove(k);
+                    savedIDs[i] = 0;
+                    for (int k = 0; k < 3; k++)
                     {
-                        char k[10];
-                        sprintf(k, "id%d", i);
-                        prefs.putUInt(k, newRF);
-                        savedIDs[i] = newRF; // Update memori aktif
-                        Serial.printf("[Node] RF %u disimpan untuk Pin %d\n", newRF, pinTarget);
-                        break;
+                        updateLampu(pinTarget, 255, false);
+                        delay(100);
+                        updateLampu(pinTarget, 0, false);
+                        delay(100);
                     }
+                    break;
                 }
-                prefs.end();
             }
+            prefs.end();
+        }
 
-            // --- 4. LOGIKA KONTROL SEMUA (ALL_ON / ALL_OFF) ---
-            else if (doc.containsKey("all"))
+        // D. HAPUS MEMORI
+        else if (doc["cmd"] == "clear_mem")
+        {
+            Serial.println("[System] Menerima perintah hapus memori!");
+            for (auto &node : lcdList)
             {
-                int val = doc["all"];
-                for (int i = 0; i < jumlahPin; i++)
-                {
-                    updateLampu(pinLampu[i], val, false);
-                }
-                // Kirim balik status pin pertama sebagai konfirmasi ke LCD
-                kirimStatusKeGateway(pinLampu[0], val);
+                esp_now_del_peer(node.mac);
             }
-
-            // --- 5. LOGIKA REQUEST STATUS ---
-            else if (doc.containsKey("req"))
+            lcdList.clear();
+            for (int k = 0; k < 3; k++)
             {
                 for (int i = 0; i < jumlahPin; i++)
+                    updateLampu(pinRelay[i], 255, false);
+                delay(100);
+                for (int i = 0; i < jumlahPin; i++)
+                    updateLampu(pinRelay[i], 0, false);
+                delay(100);
+            }
+            return;
+        }
+
+        // E. RF SAVE
+        else if (!doc["rf_save"].isNull())
+        {
+            uint32_t newRF = doc["rf_save"];
+            int pinTarget = doc["p"];
+            prefs.begin("rf_ids", false);
+            for (int i = 0; i < jumlahPin; i++)
+            {
+                if (pinRelay[i] == pinTarget)
                 {
-                    // Cek status fisik pin (apakah sedang HIGH atau LOW)
-                    int currentVal = digitalRead(pinLampu[i]) == HIGH ? 255 : 0;
-                    kirimStatusKeGateway(pinLampu[i], currentVal);
+                    char k[10];
+                    sprintf(k, "id%d", i);
+                    prefs.putUInt(k, newRF);
+                    savedIDs[i] = newRF;
+                    break;
                 }
             }
+            prefs.end();
+        }
+
+        // F. KONTROL GLOBAL (ALL ON/OFF)
+        else if (!doc["all"].isNull())
+        {
+            int val = doc["all"];
+            for (int i = 0; i < jumlahPin; i++)
+                updateLampu(pinRelay[i], val, false);
+
+            // Panggil tanpa parameter
+            kirimStatusKeGateway();
+        }
+
+        // G. REQUEST STATUS
+        else if (!doc["req"].isNull())
+        {
+            // Panggil tanpa parameter (mengirim snapshot semua pin)
+            kirimStatusKeGateway();
+        }
+
+        // Tambahkan di dalam onEspNowRecv (di bagian bawah, setelah pengecekan cmd lain)
+
+        else if (doc["cmd"] == "reset")
+        {
+            Serial.println("[System] Perintah RESET diterima dari Gateway!");
+
+            // Efek visual sebelum mati (opsional: kedip cepat)
+            for (int i = 0; i < 5; i++)
+            {
+                for (int j = 0; j < jumlahPin; j++)
+                    updateLampu(pinRelay[j], 255, false);
+                delay(50);
+                for (int j = 0; j < jumlahPin; j++)
+                    updateLampu(pinRelay[j], 0, false);
+                delay(50);
+            }
+
+            // Lakukan restart ESP32
+            ESP.restart();
         }
     }
 }
@@ -290,18 +405,18 @@ void setup()
     Serial.begin(115200);
     WiFi.mode(WIFI_STA);
 
-    Serial.print("\n[INFO] MAC Address RELAY ini: ");
+    // TAMPILKAN MAC ADDRESS (Gunakan ini untuk diisi di kode Gateway)
+    Serial.print("\n[INFO] MAC Address Dimmer ini: ");
     Serial.println(WiFi.macAddress());
 
-    aes128.setKey(key, 16);
+    aes128.setKey(aesKey, 16);
     pinMode(PAIR_BUTTON_PIN, INPUT_PULLUP);
     pinMode(STATUS_LED_PIN, OUTPUT);
 
-    // Setup Pin Relay sebagai OUTPUT
     for (int i = 0; i < jumlahPin; i++)
     {
-        pinMode(pinLampu[i], OUTPUT);
-        digitalWrite(pinLampu[i], LOW); // Matikan saat awal
+        pinMode(pinDimmer[i], OUTPUT);
+        digitalWrite(pinDimmer[i], LOW); // Default OFF
     }
 
     prefs.begin("rf_ids", true);
@@ -316,7 +431,6 @@ void setup()
 
     easyEspNow.begin(wifiChannel, WIFI_IF_STA, 1, true);
     easyEspNow.onDataReceived(onEspNowRecv);
-    easyEspNow.addPeer(gatewayMac);
 
     xTaskCreatePinnedToCore(RF_Core0_Task, "RF_Task", 4096, NULL, 5, NULL, 0);
 }
