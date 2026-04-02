@@ -2,6 +2,7 @@
 #include <WiFi.h>
 #include <esp_wifi.h>
 #include <EasyEspNow.h>
+#include <PubSubClient.h>
 #include <Crypto.h>
 #include <AES.h>
 #include <ArduinoJson.h>
@@ -20,6 +21,12 @@ Preferences prefs;
 // buffer decrypt
 static char decrypted_buffer[128];
 
+//MQTT
+
+WiFiClient espClient;
+PubSubClient mqtt(espClient);
+const char* mqtt_server = "test.mosquitto.org";
+
 // ==============================
 // NODE STORAGE (PERSISTENT)
 // ==============================
@@ -27,7 +34,11 @@ struct NodeEntry {
     uint8_t mac[6];
 };
 
-#define MAX_NODE 20
+struct NodeState {
+    int value[6];
+};
+
+NodeState nodeState[MAX_NODE];
 NodeEntry nodes[MAX_NODE];
 int nodeCount = 0;
 
@@ -55,6 +66,43 @@ SerialCommands serial_commands(&Serial, serial_buffer, sizeof(serial_buffer), "\
 // ==============================
 // HELPER: ADD NODE (RAM + FLASH)
 // ==============================
+
+void connectMQTT() {
+    while (!mqtt.connected()) {
+        if (mqtt.connect("gateway")) {
+            Serial.println("[MQTT] Connected");
+
+            mqtt.subscribe("smarthome/cmd/#");
+        } else {
+            delay(2000);
+        }
+    }
+}
+
+void connectWiFi()
+{
+    Serial.print("[WIFI] Connecting...");
+
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+
+    int retry = 0;
+
+    while (WiFi.status() != WL_CONNECTED) {
+        delay(500);
+        Serial.print(".");
+
+        if (retry++ > 20) {
+            Serial.println("\n[WIFI] Gagal connect, restart...");
+            ESP.restart();
+        }
+    }
+
+    Serial.println("\n[WIFI] Connected!");
+    Serial.print("[WIFI] IP: ");
+    Serial.println(WiFi.localIP());
+}
+
 void saveNode(uint8_t *mac)
 {
     // cek sudah ada
@@ -213,14 +261,41 @@ void onReceive(const uint8_t *senderMac, const uint8_t *data, int len, espnow_fr
 
     // STATUS ARRAY
     if (doc.is<JsonArray>()) {
+
         JsonArray arr = doc.as<JsonArray>();
 
-        for (JsonObject obj : arr) {
-            Serial.printf("[STATUS] Pin %d = %d\n",
-                          (int)obj["p"],
-                          (int)obj["v"]);
+        // cari node index
+        int idx = -1;
+
+        for (int i = 0; i < nodeCount; i++) {
+            if (memcmp(nodes[i].mac, senderMac, 6) == 0) {
+                idx = i;
+                break;
+            }
         }
-    }
+
+        if (idx == -1) return;
+
+        for (JsonObject obj : arr) {
+            int p = obj["p"];
+            int v = obj["v"];
+
+            nodeState[idx].value[p] = v;
+
+            Serial.printf("[SYNC] Node %d CH %d = %d\n", idx, p, v);
+        }
+
+        String out;
+        serializeJson(doc, out);
+
+        String topic = "smarthome/node/" + String(idx);
+
+        if (mqtt.connected()) {
+            mqtt.publish(topic.c_str(), out.c_str());
+        } else {
+            Serial.println("[MQTT] Tidak terkoneksi, skip publish");
+        }
+    }                   
 }
 
 // ==============================
@@ -415,6 +490,29 @@ void cmd_unpair_master(SerialCommands *sender)
     kirimKeSemua(msg);
 }
 
+void mqttCallback(char* topic, byte* payload, unsigned int length)
+{
+    payload[length] = '\0';
+
+    String msg = (char*)payload;
+
+    Serial.print("[MQTT RX] ");
+    Serial.println(msg);
+
+    kirimKeSemua(msg); // langsung forward ke node
+}
+
+void kirimBeacon()
+{
+    JsonDocument doc;
+    doc["gw"] = true;
+
+    String msg;
+    serializeJson(doc, msg);
+
+    kirimKeSemua(msg);
+}
+
 // ==============================
 // COMMAND REGISTER
 // ==============================
@@ -436,19 +534,24 @@ void setup()
 {
     Serial.begin(115200);
 
-    WiFi.mode(WIFI_STA);
+    connectWiFi();
+    esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
     Serial.print("Gateway MAC: ");
     Serial.println(WiFi.macAddress());
 
     aes128.setKey(aesKey, 16);
 
-    if (easyEspNow.begin(wifiChannel, WIFI_IF_STA, 1, true)) {
+    if (easyEspNow.begin(ch, WIFI_IF_STA, 1, true)) {
         easyEspNow.onDataReceived(onReceive);
         Serial.println("ESP-NOW Ready");
     }
 
     // load node dari flash
     loadNodes();
+
+    //MQTT
+    mqtt.setServer(mqtt_server, 1883);
+    mqtt.setCallback(mqttCallback);
 
     // register command
     serial_commands.AddCommand(&c1);
@@ -469,6 +572,17 @@ void setup()
 // ==============================
 void loop()
 {
+    static uint32_t t = 0;
+
+    if (millis() - t > 2000) {
+        t = millis();
+        kirimBeacon();
+    }
+    
     serial_commands.ReadSerial();
     processQueue();
+    if (!mqtt.connected())
+    connectMQTT();
+
+    mqtt.loop();
 }

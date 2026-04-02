@@ -46,6 +46,10 @@ enum PairState {
 PairState pairState = PAIR_IDLE;
 uint32_t pairStartTime = 0;
 
+bool channelLocked = false;
+uint8_t currentChannel = 1;
+uint32_t lastReceiveTime = 0;
+
 // ==============================
 // ESP-NOW PEER
 // ==============================
@@ -53,6 +57,54 @@ struct PeerNode {
     uint8_t mac[6];
 };
 std::vector<PeerNode> lcdList;
+
+uint8_t loadChannel()
+{
+    prefs.begin("net", true);
+    uint8_t ch = prefs.getUInt("ch", 0);
+    prefs.end();
+    return ch;
+}
+
+void saveChannel(uint8_t ch)
+{
+    prefs.begin("net", false);
+    prefs.putUInt("ch", ch);
+    prefs.end();
+}
+
+
+void kirimStatus()
+{
+    JsonDocument doc;
+    JsonArray arr = doc.to<JsonArray>();
+
+    for (int i = 0; i < jumlahPin; i++) {
+        JsonObject obj = arr.add<JsonObject>();
+        obj["p"] = i;
+        obj["v"] = ledcRead(i);
+    }
+
+    String msg;
+    serializeJson(doc, msg);
+
+    size_t len = msg.length() + 1;
+    size_t pad = 16 - (len % 16);
+    size_t total = len + pad;
+
+    uint8_t buff[128];
+    uint8_t cipher[128];
+
+    memcpy(buff, msg.c_str(), len);
+
+    for (size_t i = len; i < total; i++)
+        buff[i] = pad;
+
+    for (int i = 0; i < total; i += 16)
+        aes128.encryptBlock(cipher + i, buff + i);
+
+    esp_now_send(gatewayMac, cipher, total);
+}
 
 // ==============================
 // LAMPU CONTROL
@@ -63,6 +115,8 @@ void updateLampu(int channel, int value)
         Serial.println("[LAMP] Channel invalid");
         return;
     }
+
+    kirimStatus();
 
     Serial.print("[LAMP] Write channel: ");
     Serial.println(channel);
@@ -321,7 +375,7 @@ void onRecv(const uint8_t *mac, const uint8_t *data, int len, espnow_frame_recv_
 
         esp_now_peer_info_t peer = {};
         memcpy(peer.peer_addr, mac, 6);
-        peer.channel = wifiChannel;
+        peer.channel = ch;
         esp_now_add_peer(&peer);
 
         Serial.println("[ESP-NOW] Peer added");
@@ -355,6 +409,15 @@ void onRecv(const uint8_t *mac, const uint8_t *data, int len, espnow_frame_recv_
         }
 
         Serial.println("[NODE] Perintah untuk saya");
+    }
+
+    if (doc["req"] == 1) {
+        kirimStatus();
+    }
+
+    if (doc["gw"] == true) {
+        channelLocked = true;
+        lastReceiveTime = millis();
     }
 
     // ==============================
@@ -612,6 +675,106 @@ void kirimHello()
         Serial.println("[NODE] GAGAL kirim");
 }
 
+void scanChannel()
+{
+    Serial.println("[SCAN] Start channel scan");
+
+    for (int ch = 1; ch <= 13; ch++) {
+
+        Serial.print("[SCAN] Try channel ");
+        Serial.println(ch);
+
+        WiFi.disconnect();
+        esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
+
+        delay(200);
+
+        if (easyEspNow.begin(ch, WIFI_IF_STA, 1, true)) {
+
+            easyEspNow.onDataReceived(onRecv);
+
+            uint32_t start = millis();
+
+            while (millis() - start < 500) {
+                // tunggu beacon
+                if (channelLocked) {
+                    Serial.print("[SCAN] LOCKED CHANNEL: ");
+                    Serial.println(ch);
+                    return;
+                }
+                delay(10);
+            }
+        }
+    }
+
+    Serial.println("[SCAN] FAILED");
+}
+
+bool setChannel(uint8_t ch)
+{
+    WiFi.disconnect();
+
+    esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
+
+    delay(100);
+
+    if (easyEspNow.begin(ch, WIFI_IF_STA, 1, true)) {
+        easyEspNow.onDataReceived(onRecv);
+        return true;
+    }
+
+    return false;
+}
+
+bool tryConnectChannel(uint8_t ch, int timeoutMs = 400)
+{
+    Serial.print("[FAST] Try CH ");
+    Serial.println(ch);
+
+    channelLocked = false;
+
+    if (!setChannel(ch)) return false;
+
+    uint32_t start = millis();
+
+    while (millis() - start < timeoutMs) {
+        if (channelLocked) {
+            currentChannel = ch;
+            saveChannel(ch);
+            Serial.println("[FAST] LOCKED");
+            return true;
+        }
+        delay(10);
+    }
+
+    return false;
+}
+
+void fastScan()
+{
+    Serial.println("[SCAN] FAST MODE");
+
+    // 1. coba channel terakhir
+    uint8_t saved = loadChannel();
+
+    if (saved > 0 && tryConnectChannel(saved)) return;
+
+    // 2. fallback list
+    for (int i = 0; i < FALLBACK_COUNT; i++) {
+        if (tryConnectChannel(fallbackChannels[i])) return;
+    }
+
+    // 3. full scan
+    Serial.println("[SCAN] FULL SCAN");
+
+    for (int ch = 1; ch <= MAX_CHANNEL; ch++) {
+        if (tryConnectChannel(ch, 300)) return;
+    }
+
+    Serial.println("[SCAN] FAILED → RESTART");
+    ESP.restart();
+}
+
 // ==============================
 // SETUP
 // ==============================
@@ -620,50 +783,29 @@ void setup() {
     Serial.begin(115200);
 
     WiFi.mode(WIFI_STA);
-    Serial.println(WiFi.macAddress());
-
-    Serial.begin(115200);
 
     // ==============================
-    // INIT ESP-NOW (WAJIB DULU)
+    // AES
     // ==============================
-    if (easyEspNow.begin(wifiChannel, WIFI_IF_STA, 1, true)) {
-        Serial.println("[NODE] ESP-NOW OK");
-    } else {
-        Serial.println("[NODE] ESP-NOW GAGAL");
-        return;
-    }
-
-    // ==============================
-    // TAMBAHKAN PEER SETELAH INIT
-    // ==============================
-    esp_now_peer_info_t peer = {};
-    memcpy(peer.peer_addr, gatewayMac, 6);
-    peer.channel = wifiChannel;
-    peer.encrypt = false;
-
-    if (esp_now_add_peer(&peer) == ESP_OK)
-        Serial.println("[NODE] Peer gateway OK");
-    else
-        Serial.println("[NODE] GAGAL tambah peer");
-
-    // ==============================
-    // TEST KIRIM
-    // ==============================
-    
     aes128.setKey(aesKey, 16);
-    kirimHello();
 
+    // ==============================
+    // PIN INIT
+    // ==============================
     pinMode(PAIR_BUTTON_PIN, INPUT_PULLUP);
     pinMode(STATUS_LED_PIN, OUTPUT);
 
-    // PWM
+    // ==============================
+    // PWM INIT
+    // ==============================
     for (int i = 0; i < jumlahPin; i++) {
         ledcSetup(i, 5000, 8);
         ledcAttachPin(pinDimmer[i], i);
     }
 
+    // ==============================
     // LOAD RF ID
+    // ==============================
     prefs.begin("rf_ids", true);
     for (int i = 0; i < jumlahPin; i++) {
         char k[10];
@@ -673,22 +815,62 @@ void setup() {
     masterID = prefs.getUInt("idM", 0);
     prefs.end();
 
-    easyEspNow.onDataReceived(onRecv);
-    
+    // ==============================
+    // 🔥 FAST SCAN CHANNEL (INI YANG BARU)
+    // ==============================
+    fastScan();
 
+    if (!channelLocked) {
+        Serial.println("[NODE] Gagal menemukan gateway");
+        ESP.restart();
+    }
+
+    // ==============================
+    // ADD PEER
+    // ==============================
+    esp_now_peer_info_t peer = {};
+    memcpy(peer.peer_addr, gatewayMac, 6);
+    peer.channel = currentChannel;
+    peer.encrypt = false;
+
+    if (esp_now_add_peer(&peer) == ESP_OK)
+        Serial.println("[NODE] Peer gateway OK");
+    else
+        Serial.println("[NODE] GAGAL tambah peer");
+
+    // ==============================
+    // CALLBACK
+    // ==============================
+    easyEspNow.onDataReceived(onRecv);
+
+    // ==============================
     // TASK
+    // ==============================
     xTaskCreatePinnedToCore(RF_Task, "RF", 4096, NULL, 10, NULL, 0);
     xTaskCreatePinnedToCore(Button_Task, "BTN", 2048, NULL, 1, NULL, 1);
+
+    // ==============================
+    // HELLO
+    // ==============================
+    kirimHello();
 }
 
 // ==============================
 // LOOP
 // ==============================
 void loop() {
+
+    if (millis() - lastReceiveTime > 10000) {
+
+        Serial.println("[NET] LOST → RECONNECT");
+
+        fastScan();
+    }
+    
     if (millis() - helloTimer > 5000) {
     helloTimer = millis();
     kirimHello();
     }
     vTaskDelay(pdMS_TO_TICKS(1000));
-
+    
 }

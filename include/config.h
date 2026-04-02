@@ -7,7 +7,17 @@
 // ==============================
 // WIFI & ESP-NOW
 // ==============================
-const uint8_t wifiChannel = 6;
+
+#define MAX_CHANNEL 13
+uint8_t ch = WiFi.channel();
+
+uint8_t fallbackChannels[] = {1, 6, 11};
+#define FALLBACK_COUNT 3
+
+
+
+const char* WIFI_SSID = "wrart";
+const char* WIFI_PASS = "ramdaniwahyu";
 
 byte aesKey[16] = {
   0x00, 0x01, 0x02, 0x03,
@@ -30,6 +40,7 @@ const int jumlahPin = 6;
 #define RX433_DATA_PIN 25
 #define PAIR_BUTTON_PIN 0
 #define STATUS_LED_PIN 14
+#define MAX_NODE 20
 
 // ==============================
 // RF CONFIG
@@ -50,5 +61,6 @@ static const RxProtocolTable<
     makeTimingSpec<3, 33, 20, 1, 10, 1, 3, 3, 1, false>,
     makeTimingSpec<4, 33, 20, 30, 71, 4, 11, 9, 6, false>
 > rxProtocolTable;
+
 
 #endif
