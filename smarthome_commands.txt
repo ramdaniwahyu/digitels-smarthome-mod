@@ -1,0 +1,124 @@
+SMART HOME COMMAND REFERENCE
+================================
+
+==============================
+1. SERIAL COMMAND (GATEWAY)
+==============================
+
+SET [ID] [PIN] [VALUE]
+Example:
+SET 2 0 255
+→ Set channel 0 node 2 ke 255
+
+ALL [VALUE]
+Example:
+ALL 255
+→ Semua node semua channel nyala
+
+REQ
+→ Request status semua node
+
+RESET
+→ Reset semua node
+
+MULTI [ID] [CH...] [VALUE]
+Example:
+MULTI 2 0 1 2 255
+→ Node 2 channel 0,1,2 = 255
+
+PAIR [NODE] [CH]
+Example:
+PAIR 2 1
+→ Pair channel 1 node 2
+
+UNPAIR [NODE] [CH]
+Example:
+UNPAIR 2 1
+→ Hapus pairing channel 1
+
+UNPAIR_ALL [NODE]
+Example:
+UNPAIR_ALL 2
+→ Hapus semua pairing channel
+
+UNPAIR_MASTER [NODE]
+Example:
+UNPAIR_MASTER 2
+→ Hapus master remote
+
+
+==============================
+2. MQTT COMMAND
+==============================
+
+TOPIC:
+smarthome/cmd
+
+------------------------------
+SET 1 CHANNEL
+------------------------------
+{"target":2,"p":0,"v":255}
+
+------------------------------
+SET ALL CHANNEL
+------------------------------
+{"target":2,"all":255}
+
+MATIKAN:
+{"target":2,"all":0}
+
+------------------------------
+MULTI CHANNEL
+------------------------------
+{"target":2,"ch":[0,1,2],"v":255}
+
+------------------------------
+REQUEST STATUS
+------------------------------
+{"target":2,"req":1}
+
+------------------------------
+RESET NODE
+------------------------------
+{"cmd":"reset","target":2}
+
+------------------------------
+PAIR CHANNEL
+------------------------------
+{"cmd":"pair_start","target":2,"ch":1}
+
+------------------------------
+UNPAIR CHANNEL
+------------------------------
+{"cmd":"unpair","target":2,"ch":1}
+
+------------------------------
+UNPAIR ALL
+------------------------------
+{"cmd":"unpair_all","target":2}
+
+------------------------------
+UNPAIR MASTER
+------------------------------
+{"cmd":"unpair_master","target":2}
+
+
+==============================
+3. MQTT OUTPUT (STATUS)
+==============================
+
+Topic:
+smarthome/node/X
+
+Example:
+{
+  "node": 2,
+  "ch": [
+    {"p":0,"v":255},
+    {"p":1,"v":0}
+  ]
+}
+
+==============================
+END OF FILE
+==============================

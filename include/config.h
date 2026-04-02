@@ -16,8 +16,8 @@ uint8_t fallbackChannels[] = {1, 6, 11};
 
 
 
-const char* WIFI_SSID = "wrart";
-const char* WIFI_PASS = "ramdaniwahyu";
+const char* WIFI_SSID = "Mi TV";
+const char* WIFI_PASS = "803612016";
 
 byte aesKey[16] = {
   0x00, 0x01, 0x02, 0x03,

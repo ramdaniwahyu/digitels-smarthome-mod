@@ -308,7 +308,7 @@ void onReceive(const uint8_t *senderMac, const uint8_t *data, int len, espnow_fr
         String out;
         serializeJson(outDoc, out);
 
-        String topic = "smarthome/node/" + String(idx); // 🔥 saya sekalian rapikan
+        String topic = "smarthome/node/" + String(idx); 
 
         if (mqtt.connected()) {
             mqtt.publish(topic.c_str(), out.c_str());
