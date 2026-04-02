@@ -34,7 +34,7 @@ struct NodeEntry {
     uint8_t mac[6];
 };
 
-struct NodeState {
+struct NodeState { 
     int value[6];
 };
 
@@ -196,7 +196,7 @@ void processQueue()
 
     qTail = (qTail + 1) % QUEUE_SIZE;
 }
-
+ 
 // ==============================
 // ENCRYPT + SEND
 // ==============================
@@ -285,17 +285,39 @@ void onReceive(const uint8_t *senderMac, const uint8_t *data, int len, espnow_fr
             Serial.printf("[SYNC] Node %d CH %d = %d\n", idx, p, v);
         }
 
-        String out;
-        serializeJson(doc, out);
+        // ==============================
+        // FORMAT ULANG DATA MQTT
+        // ==============================
+        JsonDocument outDoc;
 
-        String topic = "smarthome/node/" + String(idx);
+        outDoc["node"] = idx;
+
+        JsonArray arrOut = outDoc["ch"].to<JsonArray>();
+
+        for (int i = 0; i < jumlahPin; i++) {
+
+            JsonObject o = arrOut.add<JsonObject>();
+
+            o["p"] = i;
+            o["v"] = nodeState[idx].value[i];
+        }
+
+        // ==============================
+        // SERIALIZE + PUBLISH
+        // ==============================
+        String out;
+        serializeJson(outDoc, out);
+
+        String topic = "smarthome/node/" + String(idx); // 🔥 saya sekalian rapikan
 
         if (mqtt.connected()) {
             mqtt.publish(topic.c_str(), out.c_str());
+            Serial.print("[MQTT SEND] ");
+            Serial.println(out);
         } else {
             Serial.println("[MQTT] Tidak terkoneksi, skip publish");
         }
-    }                   
+    }
 }
 
 // ==============================

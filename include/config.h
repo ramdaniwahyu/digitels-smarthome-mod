@@ -34,7 +34,7 @@ byte aesKey[16] = {
 // ==============================
 // PIN CONFIG
 // ==============================
-const int pinDimmer[] = {5, 4, 33, 12, 32, 27}; 
+const int pinDimmer[] = {5, 4, 12, 27, 33, 32}; // 5, 4, 12, 27, 33, 32
 const int jumlahPin = 6;
 
 #define RX433_DATA_PIN 25

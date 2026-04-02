@@ -14,7 +14,7 @@
 // GLOBAL
 // ==============================
 
-#define NODE_ID 2
+#define NODE_ID 1
 
 int CURRENT_LOG_LEVEL = 2;
 uint8_t gatewayMac[6] = GATEWAY_MAC;
@@ -80,9 +80,15 @@ void kirimStatus()
     JsonArray arr = doc.to<JsonArray>();
 
     for (int i = 0; i < jumlahPin; i++) {
+
         JsonObject obj = arr.add<JsonObject>();
+
         obj["p"] = i;
-        obj["v"] = ledcRead(i);
+
+        int val = ledcRead(i);
+        if (val > 255) val = 255;
+
+        obj["v"] = val;
     }
 
     String msg;
@@ -116,12 +122,12 @@ void updateLampu(int channel, int value)
         return;
     }
 
-    kirimStatus();
-
+    
     Serial.print("[LAMP] Write channel: ");
     Serial.println(channel);
-
+    
     ledcWrite(channel, value);
+    kirimStatus();
 }
 
 void toggleLampu(int channel) {
@@ -630,14 +636,19 @@ void onRecv(const uint8_t *mac, const uint8_t *data, int len, espnow_frame_recv_
 
     // ALL CONTROL
     if (!doc["all"].isNull()) {
+
         int val = doc["all"];
 
         Serial.print("[NODE] ALL value: ");
         Serial.println(val);
 
+        // 🔥 update semua dulu
         for (int i = 0; i < jumlahPin; i++) {
-            updateLampu(i, val);
+            ledcWrite(i, val);
         }
+
+        // 🔥 kirim sekali
+        kirimStatus();
     }
 }
 
