@@ -120,6 +120,7 @@ void updateLampu(int channel, int value)
     if (channel < 0 || channel >= jumlahPin) {
         Serial.println("[LAMP] Channel invalid");
         return;
+        kirimStatus();
     }
 
     
@@ -783,7 +784,6 @@ void fastScan()
     }
 
     Serial.println("[SCAN] FAILED → RESTART");
-    ESP.restart();
 }
 
 // ==============================
@@ -827,16 +827,6 @@ void setup() {
     prefs.end();
 
     // ==============================
-    // 🔥 FAST SCAN CHANNEL (INI YANG BARU)
-    // ==============================
-    fastScan();
-
-    if (!channelLocked) {
-        Serial.println("[NODE] Gagal menemukan gateway");
-        ESP.restart();
-    }
-
-    // ==============================
     // ADD PEER
     // ==============================
     esp_now_peer_info_t peer = {};
@@ -848,6 +838,16 @@ void setup() {
         Serial.println("[NODE] Peer gateway OK");
     else
         Serial.println("[NODE] GAGAL tambah peer");
+
+    // ==============================
+    // 🔥 FAST SCAN CHANNEL (INI YANG BARU)
+    // ==============================
+    fastScan();
+
+    if (!channelLocked) {
+        Serial.println("[NODE] Gagal menemukan gateway");
+        ESP.restart();
+    }
 
     // ==============================
     // CALLBACK

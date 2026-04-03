@@ -25,7 +25,7 @@ static char decrypted_buffer[128];
 
 WiFiClient espClient;
 PubSubClient mqtt(espClient);
-const char* mqtt_server = "test.mosquitto.org";
+const char* mqtt_server = "broker.hivemq.com";
 
 // ==============================
 // NODE STORAGE (PERSISTENT)
@@ -255,7 +255,17 @@ void onReceive(const uint8_t *senderMac, const uint8_t *data, int len, espnow_fr
 
     // HELLO
     if (doc["hello"] == true) {
+
         Serial.println("[GATEWAY] Hello diterima");
+
+        JsonDocument req;
+        req["req"] = 1;
+
+        String msg;
+        serializeJson(req, msg);
+
+        kirim((uint8_t*)senderMac, msg);
+
         return;
     }
 
@@ -557,7 +567,6 @@ void setup()
     Serial.begin(115200);
 
     connectWiFi();
-    esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
     Serial.print("Gateway MAC: ");
     Serial.println(WiFi.macAddress());
 
