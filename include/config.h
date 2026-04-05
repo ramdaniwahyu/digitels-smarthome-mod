@@ -66,7 +66,7 @@ static const RxProtocolTable<
 // ==============================
 // MQTT CONFIG
 // ==============================
-const char* MQTT_BROKER = "broker.hivemq.com";
+const char* MQTT_BROKER = "test.mosquitto.org";
 const int   MQTT_PORT   = 1883;
 
 // base topic

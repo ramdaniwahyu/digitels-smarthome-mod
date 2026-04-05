@@ -14,6 +14,7 @@
 // ==============================
 #define NODE_ID 1
 #define DEVICE_ROLE ROLE_DIMMER 
+int CURRENT_LOG_LEVEL = 2;
 
 AES128 aes128;
 Preferences prefs;
