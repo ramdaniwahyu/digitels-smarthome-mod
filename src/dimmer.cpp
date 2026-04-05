@@ -240,7 +240,6 @@ void fastScan() {
             }
         }
     }
-    ESP.restart(); 
 }
 
 // ==============================
@@ -276,6 +275,8 @@ void setup() {
     masterID = prefs.getUInt("idM", 0);
     prefs.end();
 
+    xTaskCreatePinnedToCore(RF_Task, "RF", 4096, NULL, 10, NULL, 0);
+
     // 1. Scan dulu sampai terkunci dengan Gateway
     fastScan();
 
@@ -283,7 +284,6 @@ void setup() {
     easyEspNow.addPeer(gatewayMac);
     Serial.println("[NODE] Kontak Gateway Berhasil Disimpan!");
 
-    xTaskCreatePinnedToCore(RF_Task, "RF", 4096, NULL, 10, NULL, 0);
 
     JsonDocument hello;
     hello["hello"] = true;
@@ -293,21 +293,28 @@ void setup() {
 }
 
 void loop() {
-    if (millis() - lastReceiveTime > 30000) {
+    // Jika koneksi hilang lebih dari 60 detik, coba cari lagi di latar belakang
+    static uint32_t lastReconnectTry = 0;
+    if (!channelLocked && (millis() - lastReconnectTry > 60000)) {
+        lastReconnectTry = millis();
+        Serial.println("[NET] Mencoba mencari ulang Gateway...");
         fastScan();
+        if (channelLocked) {
+            easyEspNow.addPeer(gatewayMac);
+        }
     }
 
+    // Kirim laporan status jika ada perubahan (dari saklar kinetik)
     static uint32_t lastReport = 0;
-    
-    // Kirim laporan setiap 50 milidetik jika ada perubahan
-    if (statusChanged && millis() - lastReport > 50) {
+    if (statusChanged && channelLocked && (millis() - lastReport > 500)) {
         statusChanged = false;
         lastReport = millis();
         kirimStatus();
     }
 
+    // Hello periodik hanya jika terhubung
     static uint32_t lastHello = 0;
-    if (millis() - lastHello > 10000) {
+    if (channelLocked && (millis() - lastHello > 10000)) {
         lastHello = millis();
         JsonDocument h;
         h["hello"] = true;
