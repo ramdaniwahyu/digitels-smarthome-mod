@@ -152,10 +152,11 @@ void onRecv(const uint8_t *mac, const uint8_t *data, int len, espnow_frame_recv_
         return;
     }
 
-    if (doc["ack"]) {
-        JsonDocument ackDoc; ackDoc["ack"] = doc["id"];
+    if (doc.containsKey("id_ack")) {
+        JsonDocument ackDoc; 
+        ackDoc["ack"] = doc["id_ack"];
         sendEncrypted(gatewayMac, ackDoc);
-        return;
+        // PENTING: Jangan gunakan 'return;' di sini agar perintah di bawahnya tetap dieksekusi
     }
 
     // FILTER PROTOKOL STANDAR BARU

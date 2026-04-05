@@ -12,7 +12,7 @@
 // ==============================
 // GLOBAL
 // ==============================
-#define NODE_ID 1 
+#define NODE_ID 2 
 #define DEVICE_ROLE ROLE_DIMMER 
 int CURRENT_LOG_LEVEL = 2;
 
@@ -179,10 +179,11 @@ void onRecv(const uint8_t *mac, const uint8_t *data, int len, espnow_frame_recv_
         return;
     }
 
-    if (doc["ack"]) {
-        JsonDocument ackDoc; ackDoc["ack"] = doc["id"];
+    if (doc.containsKey("id_ack")) {
+        JsonDocument ackDoc; 
+        ackDoc["ack"] = doc["id_ack"];
         sendEncrypted(gatewayMac, ackDoc);
-        return;
+        // PENTING: Jangan gunakan 'return;' di sini agar perintah di bawahnya tetap dieksekusi
     }
 
     // FILTER PROTOKOL STANDAR
@@ -222,6 +223,13 @@ void onRecv(const uint8_t *mac, const uint8_t *data, int len, espnow_frame_recv_
             digitalWrite(STATUS_LED_PIN, HIGH);
             Serial.println("[RF] Siap menerima sinyal remot baru...");
         } 
+
+        else if (cmd == "rf") {
+            uint32_t nilaiRF = doc["val"];
+            Serial.printf("[NETWORK RF] Menerima ketukan remot %u dari WiFi!\n", nilaiRF);
+            // Langsung masukkan ke fungsi RF seolah-olah mendengarnya sendiri
+            handleRF(nilaiRF); 
+        }
         
         // --- TAMBAHAN FITUR HAPUS REMOT ---
         else if (cmd == "unpair") {

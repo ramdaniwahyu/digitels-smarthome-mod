@@ -7,6 +7,7 @@
 #define ROLE_DIMMER  "dimmer"
 #define ROLE_LCD     "lcd"
 #define ROLE_RADIO   "radio"
+#define ROLE_RELAY   "relay"
 
 // ==============================
 // WIFI & ESP-NOW
@@ -32,6 +33,9 @@ byte aesKey[16] = {
 // ==============================
 const int pinDimmer[] = {5, 4, 12, 27, 33, 32};
 const int jumlahPin = 6;
+// Tentukan pin mana saja yang terhubung ke modul Relay
+const int pinRelay[] = {32, 17, 4, 33, 27, 12}; 
+const int jumlahPinRelay = sizeof(pinRelay) / sizeof(pinRelay[0]);
 
 #define RX433_DATA_PIN 25
 #define PAIR_BUTTON_PIN 0
