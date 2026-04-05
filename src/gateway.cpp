@@ -16,11 +16,12 @@
 int CURRENT_LOG_LEVEL = 2;
 AES128 aes128;
 Preferences prefs;
+uint8_t broadcastMac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
 WiFiClient espClient;
 PubSubClient mqtt(espClient);
 
-static char decrypted_buffer[256]; // Buffer diperbesar
+static char decrypted_buffer[256]; 
 uint16_t msgCounter = 0;
 
 struct NodeEntry { uint8_t mac[6]; };
@@ -53,9 +54,24 @@ volatile int mqttHead = 0, mqttTail = 0;
 char serial_buffer[256];
 SerialCommands serial_commands(&Serial, serial_buffer, sizeof(serial_buffer), "\n", " ");
 
+// --- VARIABEL PAIRING ---
+bool isPairingMode = false;
+uint32_t pairingEndTime = 0;
+#define PAIRING_DURATION 60000 
+
 // ==============================
 // FUNGSI DASAR
 // ==============================
+
+void startPairingMode() {
+    isPairingMode = true;
+    pairingEndTime = millis() + PAIRING_DURATION;
+    Serial.println("====================================");
+    Serial.println("[SYSTEM] MODE PAIRING AKTIF (1 MENIT)");
+    Serial.println("[SYSTEM] Menunggu Node baru...");
+    Serial.println("====================================");
+}
+
 void connectWiFi() {
     WiFi.mode(WIFI_STA);
     WiFi.begin(WIFI_SSID, WIFI_PASS);
@@ -126,7 +142,7 @@ void kirimDenganAck(uint8_t *mac, String msg) {
     JsonDocument doc;
     deserializeJson(doc, msg);
     uint16_t id = msgCounter++;
-    doc["id"] = id;
+    doc["id_ack"] = id; // Ubah sedikit agar tidak bentrok dengan ID Node
     String newMsg;
     serializeJson(doc, newMsg);
     kirimJson(mac, newMsg);
@@ -173,78 +189,124 @@ void processMQTTQueue() {
     if (!mqtt.connected()) return;
     int maxSend = 3; 
     while (mqttTail != mqttHead && maxSend--) {
-        // Menggunakan mode Retain (true)
         mqtt.publish(mqttQueue[mqttTail].topic.c_str(), mqttQueue[mqttTail].payload.c_str(), true);
         mqttTail = (mqttTail + 1) % MQTT_QUEUE_SIZE;
     }
 }
 
 // ==============================
-// SERIAL COMMAND HANDLERS
+// SERIAL COMMAND HANDLERS (STANDAR BARU)
 // ==============================
 void cmd_set(SerialCommands *s) {
     char *role = s->Next(); char *id = s->Next(); char *pin = s->Next(); char *val = s->Next();
     if (!role || !id || !pin || !val) return;
-    JsonDocument d; d["cmd"] = "set"; d["role"] = role; d["node"] = atoi(id); d["p"] = atoi(pin); d["v"] = atoi(val);
+    JsonDocument d; 
+    d["type"] = "cmd"; d["from"] = "gw"; d["to"] = role; d["id"] = atoi(id); 
+    d["cmd"] = "set"; d["p"] = atoi(pin); d["v"] = atoi(val);
     String msg; serializeJson(d, msg); kirimSemuaDenganAck(msg);
 }
 
 void cmd_multi(SerialCommands *s) {
     char *role = s->Next(); char *id = s->Next();
     if (!role || !id) return;
-    JsonDocument d; d["cmd"] = "multi"; d["role"] = role; d["node"] = atoi(id);
-    int count = 0; char *arg; JsonArray arr = d["ch"].to<JsonArray>();
-    while ((arg = s->Next()) != NULL && count < 10) { arr.add(atoi(arg)); count++; }
+
+    // 1. Kumpulkan semua angka yang diketik ke dalam wadah sementara
+    int temp[15];
+    int count = 0;
+    char *arg;
+    while ((arg = s->Next()) != NULL && count < 15) {
+        temp[count] = atoi(arg);
+        count++;
+    }
+
+    // Minimal harus ada 2 angka (1 nomor pin + 1 nilai terang)
+    if (count < 2) return;
+
+    JsonDocument d; 
+    d["type"] = "cmd"; 
+    d["from"] = "gw"; 
+    d["to"] = role; 
+    d["id"] = atoi(id);
+    d["cmd"] = "multi"; 
+    
+    // 2. Angka paling terakhir selalu dijadikan Nilai Terang (v)
+    d["v"] = temp[count - 1];
+
+    // 3. Sisanya (di depan) dijadikan daftar Pin (ch)
+    JsonArray arr = d["ch"].to<JsonArray>();
+    for (int i = 0; i < count - 1; i++) {
+        arr.add(temp[i]);
+    }
+    
     String msg; serializeJson(d, msg); kirimSemuaDenganAck(msg);
 }
 
 void cmd_all(SerialCommands *s) {
     char *role = s->Next(); char *val = s->Next();
     if (!role || !val) return;
-    JsonDocument d; d["cmd"] = "all"; d["role"] = role; d["v"] = atoi(val);
+    JsonDocument d; 
+    d["type"] = "cmd"; d["from"] = "gw"; d["to"] = role; d["id"] = 0; // 0 = SEMUA
+    d["cmd"] = "all"; d["v"] = atoi(val);
     String msg; serializeJson(d, msg); kirimSemuaDenganAck(msg);
 }
 
 void cmd_pair(SerialCommands *s) {
     char *role = s->Next(); char *id = s->Next(); char *ch = s->Next();
     if (!role || !id || !ch) return;
-    JsonDocument d; d["cmd"] = "pair_start"; d["role"] = role; d["node"] = atoi(id); d["ch"] = atoi(ch);
+    JsonDocument d; 
+    d["type"] = "cmd"; d["from"] = "gw"; d["to"] = role; d["id"] = atoi(id); 
+    d["cmd"] = "pair_start"; d["ch"] = atoi(ch);
     String msg; serializeJson(d, msg); kirimSemuaDenganAck(msg);
 }
 
 void cmd_unpair(SerialCommands *s) {
     char *role = s->Next(); char *id = s->Next(); char *ch = s->Next();
     if (!role || !id || !ch) return;
-    JsonDocument d; d["cmd"] = "unpair"; d["role"] = role; d["node"] = atoi(id); d["ch"] = atoi(ch);
+    JsonDocument d; 
+    d["type"] = "cmd"; d["from"] = "gw"; d["to"] = role; d["id"] = atoi(id); 
+    d["cmd"] = "unpair"; d["ch"] = atoi(ch);
     String msg; serializeJson(d, msg); kirimSemuaDenganAck(msg);
 }
 
 void cmd_unpair_all(SerialCommands *s) {
     char *role = s->Next(); if (!role) return;
-    JsonDocument d; d["cmd"] = "unpair_all"; d["role"] = role;
+    JsonDocument d; 
+    d["type"] = "cmd"; d["from"] = "gw"; d["to"] = role; d["id"] = 0;
+    d["cmd"] = "unpair_all"; 
     String msg; serializeJson(d, msg); kirimSemuaDenganAck(msg);
 }
 
 void cmd_unpair_master(SerialCommands *s) {
     char *role = s->Next(); if (!role) return;
-    JsonDocument d; d["cmd"] = "unpair_master"; d["role"] = role;
+    JsonDocument d; 
+    d["type"] = "cmd"; d["from"] = "gw"; d["to"] = role; d["id"] = 0;
+    d["cmd"] = "unpair_master"; 
     String msg; serializeJson(d, msg); kirimSemuaDenganAck(msg);
 }
 
 void cmd_reset(SerialCommands *s) {
     char *role = s->Next();
-    JsonDocument d; d["cmd"] = "reset"; d["role"] = role ? role : "all";
+    JsonDocument d; 
+    d["type"] = "cmd"; d["from"] = "gw"; d["to"] = role ? role : "all"; d["id"] = 0;
+    d["cmd"] = "reset"; 
     String msg; serializeJson(d, msg); kirimSemuaDenganAck(msg);
 }
 
 void cmd_req(SerialCommands *s) {
-    char *role = s->Next();
-    JsonDocument d; d["cmd"] = "req"; d["role"] = role ? role : "all";
+    char *role = s->Next(); char *id = s->Next();
+    JsonDocument d; 
+    d["type"] = "cmd"; d["from"] = "gw"; d["to"] = role ? role : "all"; 
+    d["id"] = id ? atoi(id) : 0;
+    d["cmd"] = "req"; 
     String msg; serializeJson(d, msg); kirimSemuaDenganAck(msg);
 }
 
+void cmd_start_pair(SerialCommands *s) {
+    startPairingMode();
+}
+
 // ==============================
-// RECEIVE & CALLBACK
+// RECEIVE & CALLBACK (STANDAR BARU)
 // ==============================
 void onReceive(const uint8_t *mac, const uint8_t *data, int len, espnow_frame_recv_info_t *) {
     uint8_t dec[256]; 
@@ -259,15 +321,28 @@ void onReceive(const uint8_t *mac, const uint8_t *data, int len, espnow_frame_re
     decrypted_buffer[safeLen] = '\0';
 
     JsonDocument doc;
-    if (deserializeJson(doc, decrypted_buffer) != DeserializationError::Ok) {
-        Serial.println("[DEBUG] Gagal baca JSON.");
-        return;
+    if (deserializeJson(doc, decrypted_buffer) != DeserializationError::Ok) return;
+
+    if (isPairingMode) {
+        saveNode((uint8_t*)mac); 
+    } else {
+        bool registered = false;
+        for (int i = 0; i < nodeCount; i++) {
+            if (memcmp(nodes[i].mac, mac, 6) == 0) { registered = true; break; }
+        }
+        if (!registered) return; 
     }
 
-    saveNode((uint8_t*)mac);
-
+    // BALASAN HELLO STANDAR BARU
     if (doc["hello"] == true) {
-        kirimJson((uint8_t*)mac, "{\"cmd\":\"req\"}");
+        JsonDocument reqDoc;
+        reqDoc["type"] = "cmd";
+        reqDoc["from"] = "gw";
+        reqDoc["to"] = doc["role"] | "all";
+        reqDoc["id"] = doc["node"] | 0;
+        reqDoc["cmd"] = "req";
+        String reqStr; serializeJson(reqDoc, reqStr);
+        kirimJson((uint8_t*)mac, reqStr);
         return;
     }
 
@@ -283,23 +358,39 @@ void onReceive(const uint8_t *mac, const uint8_t *data, int len, espnow_frame_re
         return;
     }
 
-    // TERUSKAN LANGSUNG KE MQTT
-    if (doc["ch"]) {
-        int nodeId = doc["node"] | -1;
+    String tipe = doc["type"] | "";
+
+    // 1. TERUSKAN PERINTAH DARI LCD KE DIMMER
+    if (tipe == "cmd") {
+        String forwardCmd; serializeJson(doc, forwardCmd);
+        kirimSemuaDenganAck(forwardCmd);
+        Serial.print("[GATEWAY] Teruskan perintah: "); Serial.println(forwardCmd);
+        return;
+    }
+
+    // 2. TERUSKAN STATUS KE MQTT & LCD
+    if (tipe == "status") {
+        String fromRole = doc["from"] | "unknown";
+        int nodeId = doc["id"] | -1;
+        
         if (nodeId != -1) {
-            String out;
-            serializeJson(doc, out); 
-            String topic = String(MQTT_BASE_TOPIC) + "/" + MQTT_NODE_TOPIC + "/" + String(nodeId);
+            String out; serializeJson(doc, out); 
+            
+            // Format Topik MQTT lebih rapi: smarthome/dimmer/1
+            String topic = String(MQTT_BASE_TOPIC) + "/" + fromRole + "/" + String(nodeId);
             enqueueMQTT(topic, out);
             
-            Serial.print("[MQTT] Diteruskan ke broker: ");
-            Serial.println(out);
+            for (int i = 0; i < nodeCount; i++) {
+                if (memcmp(nodes[i].mac, mac, 6) != 0) kirimJson(nodes[i].mac, out); 
+            }
+            Serial.println("[GATEWAY] Laporan Diteruskan ke MQTT & Node!");
         }
     }
 }
 
 void mqttCallback(char* topic, byte* payload, unsigned int length) {
     payload[length] = '\0';
+    // Asumsi MQTT mengirim format JSON lengkap
     kirimSemuaDenganAck(String((char*)payload));
 }
 
@@ -311,6 +402,7 @@ void setup() {
     connectWiFi();
     aes128.setKey(aesKey, 16);
     easyEspNow.begin(ch, WIFI_IF_STA, 1, true);
+    easyEspNow.addPeer(broadcastMac);
     easyEspNow.onDataReceived(onReceive);
     loadNodes();
     
@@ -321,6 +413,7 @@ void setup() {
     serial_commands.AddCommand(new SerialCommand("SET", cmd_set));
     serial_commands.AddCommand(new SerialCommand("MULTI", cmd_multi));
     serial_commands.AddCommand(new SerialCommand("ALL", cmd_all));
+    serial_commands.AddCommand(new SerialCommand("START_PAIR", cmd_start_pair));
     serial_commands.AddCommand(new SerialCommand("PAIR", cmd_pair));
     serial_commands.AddCommand(new SerialCommand("UNPAIR", cmd_unpair));
     serial_commands.AddCommand(new SerialCommand("UNPAIR_ALL", cmd_unpair_all));
@@ -336,10 +429,34 @@ void loop() {
     processMQTTQueue();
     connectMQTT();
     processAck();
-    static uint32_t tBeacon = 0;
-    if (millis() - tBeacon > 5000) {
-        tBeacon = millis();
-        for(int i=0; i<nodeCount; i++) kirimJson(nodes[i].mac, "{\"gw\":true}");
+
+    if (digitalRead(0) == LOW) {
+        uint32_t pressTime = millis();
+        while (digitalRead(0) == LOW) {
+            if (millis() - pressTime > 5000) {
+                Serial.println("[SYSTEM] MENGHAPUS SEMUA MEMORI...");
+                prefs.begin("net", false); prefs.clear(); prefs.end();
+                prefs.begin("nodes", false); prefs.clear(); prefs.end();
+                Serial.println("[SYSTEM] Memori Bersih! Merestart...");
+                delay(1000);
+                ESP.restart();
+            }
+        }
+        if (millis() - pressTime < 5000) {
+            startPairingMode();
+        }
     }
+
+    if (isPairingMode && millis() > pairingEndTime) {
+        isPairingMode = false;
+        Serial.println("[SYSTEM] Mode Pairing Berakhir (OFF).");
+    }
+
+    static uint32_t tBeacon = 0;
+    if (isPairingMode && (millis() - tBeacon > 2000)) {
+        tBeacon = millis();
+        kirimJson(broadcastMac, "{\"gw\":true}");
+    }
+
     serial_commands.ReadSerial();
 }

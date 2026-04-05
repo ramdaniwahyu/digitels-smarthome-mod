@@ -1,119 +1,108 @@
 =========================================
-DAFTAR PERINTAH GATEWAY & NODE (DIMMER)
+DAFTAR PERINTAH SMART HOME (PROTOKOL BARU)
 =========================================
 
------------------------------------------
-1. PERINTAH SERIAL (Lewat Kabel USB)
------------------------------------------
-Ketik ini di Serial Monitor Gateway. 
-Pastikan pengaturan diset ke "Newline (\n)".
-Format Umum: PERINTAH [ROLE] [NODE_ID] [LAINNYA]
+Catatan Penting: 
+- Angka ID "0" berarti perintah ditujukan untuk SEMUA perangkat sekaligus.
+- Role menggunakan huruf kecil (contoh: "dimmer", "lcd").
 
-- SET   : SET dimmer 1 0 128
-          (Set Node 1, Pin 0, nilai 128 atau terang 50%)
+-----------------------------------------
+1. PERINTAH SERIAL (Lewat Kabel USB / Layar Nextion)
+-----------------------------------------
+Ketik perintah ini di Serial Monitor atau kirim dari Nextion.
+Penting: Selalu akhiri perintah dengan Enter ("Newline" / \n).
+
+[KONTROL LAMPU]
+- SET   : SET dimmer 1 0 255
+          (Set alat Dimmer ID 1, Pin 0, jadi menyala penuh 255)
 
 - MULTI : MULTI dimmer 1 0 1 2 255
-          (Set Node 1, Pin 0, 1, dan 2 menjadi 255 atau nyala penuh)
+          (Set alat Dimmer ID 1, Pin 0, 1, dan 2 jadi menyala penuh 255)
 
 - ALL   : ALL dimmer 0
-          (Matikan semua pin di semua Node dimmer)
+          (Matikan SEMUA alat dimmer di seluruh ruangan)
 
 - REQ   : REQ dimmer 1
-          (Minta update status terbaru dari Node 1)
+          (Minta laporan status terbaru dari Dimmer ID 1)
 
-- RESET : RESET dimmer 1
-          (Restart / Reboot perangkat Node 1)
+[PAIRING JARINGAN (Hanya ketik di Gateway)]
+- START_PAIR : Buka pintu jaringan agar alat baru (Dimmer/LCD) bisa masuk. Aktif selama 1 menit.
 
-[Perintah Pairing Remot Radio]
-- PAIR          : PAIR dimmer 1 0
-                  (Buka mode pairing remot untuk Pin 0 di Node 1)
+[PAIRING REMOT RADIO (RF 433)]
+- PAIR          : PAIR dimmer 1 0 
+                  (Mulai simpan remot baru untuk Pin 0 di Dimmer ID 1)
 
 - UNPAIR        : UNPAIR dimmer 1 0
-                  (Hapus remot dari Pin 0 di Node 1)
+                  (Hapus remot dari Pin 0 di Dimmer ID 1)
 
 - UNPAIR_ALL    : UNPAIR_ALL dimmer
-                  (Hapus semua remot biasa di semua dimmer)
+                  (Hapus semua remot biasa di SEMUA alat dimmer)
 
 - UNPAIR_MASTER : UNPAIR_MASTER dimmer
-                  (Hapus remot Master di semua dimmer)
+                  (Hapus remot Master di SEMUA alat dimmer)
+
+- RESET         : RESET dimmer
+                  (Restart semua alat dimmer)
 
 
 -----------------------------------------
-2. PERINTAH MQTT (Kirim dari Web UI)
+2. PERINTAH MQTT (Kirim dari Web UI ke Gateway)
 -----------------------------------------
-Kirim teks JSON ini ke Topik Command.
-Contoh topik: smarthome/cmd
+Kirim teks format JSON ini ke topik: smarthome/cmd/#
 
 - SET (Atur 1 Pin):
 {
+  "type": "cmd",
+  "from": "gw",
+  "to": "dimmer",
+  "id": 1,
   "cmd": "set",
-  "role": "dimmer",
-  "node": 1,
   "p": 0,
   "v": 255
 }
 
-- MULTI (Atur Banyak Pin Sekaligus):
+- ALL (Matikan/Hidupkan SEMUA alat bersamaan):
 {
-  "cmd": "multi",
-  "role": "dimmer",
-  "node": 1,
-  "ch": [0, 1, 2],
-  "v": 255
-}
-
-- ALL (Atur Semua Node):
-{
+  "type": "cmd",
+  "from": "gw",
+  "to": "dimmer",
+  "id": 0,          <-- Angka 0 membuat semua alat menurut
   "cmd": "all",
-  "role": "dimmer",
   "v": 0
 }
 
-- REQ (Minta Status Terbaru):
+- REQ (Minta Update Status):
 {
-  "cmd": "req",
-  "role": "dimmer",
-  "node": 1
-}
-
-- PAIR (Mulai Pairing Remot):
-{
-  "cmd": "pair_start",
-  "role": "dimmer",
-  "node": 1,
-  "ch": 0
-}
-
-- RESET (Restart Node):
-{
-  "cmd": "reset",
-  "role": "dimmer",
-  "node": 1
+  "type": "cmd",
+  "from": "gw",
+  "to": "dimmer",
+  "id": 1,
+  "cmd": "req"
 }
 
 
 -----------------------------------------
-3. DATA MQTT MASUK (Feedback ke Web UI)
+3. FORMAT LAPORAN STATUS (Balasan dari Alat)
 -----------------------------------------
-Web UI Anda harus mendengarkan (Subscribe) ke topik Node ini untuk update realtime.
-Contoh topik: smarthome/node/1 (Angka 1 adalah NODE_ID)
+Saat lampu berubah, Dimmer akan lapor ke Gateway. Gateway akan meneruskannya ke Web UI dan Layar Nextion.
 
-Contoh data yang akan otomatis diterima dari Gateway saat lampu berubah:
+[Di MQTT Web UI]
+Web UI harus membaca (Subscribe) topik ini: smarthome/dimmer/1
+Isi pesan yang masuk akan sangat rapi:
 {
-  "node": 1,
+  "type": "status",
+  "from": "dimmer",
+  "id": 1,
   "ch": [
     {"p": 0, "v": 255},
-    {"p": 1, "v": 128},
-    {"p": 2, "v": 0},
-    {"p": 3, "v": 255},
-    {"p": 4, "v": 255},
-    {"p": 5, "v": 255}
+    {"p": 1, "v": 0},
+    {"p": 2, "v": 128}
   ]
 }
 
-=========================================
-Catatan Penting:
-Huruf besar dan kecil sangat berpengaruh. 
-Kata "dimmer" berbeda dengan "DIMMER".
-Pastikan nama "role" sama dengan DEVICE_ROLE di kode.
+[Di Layar Nextion / Serial LCD]
+Node LCD akan membaca JSON di atas dan memunculkan teks pendek ini secara otomatis agar mudah dibaca oleh layar Nextion:
+STATUS_dimmer_1_PIN_0=255
+STATUS_dimmer_1_PIN_1=0
+STATUS_dimmer_1_PIN_2=128
 =========================================
