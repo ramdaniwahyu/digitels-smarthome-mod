@@ -14,606 +14,332 @@
 // GLOBAL
 // ==============================
 int CURRENT_LOG_LEVEL = 2;
-
 AES128 aes128;
 Preferences prefs;
 
-// buffer decrypt
-static char decrypted_buffer[128];
-
-//MQTT
-
 WiFiClient espClient;
 PubSubClient mqtt(espClient);
-const char* mqtt_server = "broker.hivemq.com";
 
-// ==============================
-// NODE STORAGE (PERSISTENT)
-// ==============================
-struct NodeEntry {
-    uint8_t mac[6];
-};
+static char decrypted_buffer[256]; // Buffer diperbesar
+uint16_t msgCounter = 0;
 
-struct NodeState { 
-    int value[6];
-};
+struct NodeEntry { uint8_t mac[6]; };
+struct NodeState { int value[10]; }; 
 
-NodeState nodeState[MAX_NODE];
 NodeEntry nodes[MAX_NODE];
+NodeState nodeState[MAX_NODE];
 int nodeCount = 0;
 
-// ==============================
-// SEND QUEUE (NON BLOCKING)
-// ==============================
-struct SendItem {
+#define MAX_PENDING 20 
+struct PendingCmd {
+    uint16_t id;
     uint8_t mac[6];
-    uint8_t data[128];
-    size_t len;
+    String msg;
+    uint32_t lastSend;
+    uint8_t retry;
 };
 
-#define QUEUE_SIZE 10
-SendItem queue[QUEUE_SIZE];
+PendingCmd pending[MAX_PENDING];
+int pendingCount = 0;
 
-int qHead = 0;
-int qTail = 0;
+struct MqttItem {
+    String topic;
+    String payload;
+};
 
-// ==============================
-// SERIAL COMMAND
-// ==============================
-char serial_buffer[128];
+#define MQTT_QUEUE_SIZE 50
+MqttItem mqttQueue[MQTT_QUEUE_SIZE];
+volatile int mqttHead = 0, mqttTail = 0;
+char serial_buffer[256];
 SerialCommands serial_commands(&Serial, serial_buffer, sizeof(serial_buffer), "\n", " ");
 
 // ==============================
-// HELPER: ADD NODE (RAM + FLASH)
+// FUNGSI DASAR
 // ==============================
-
-void connectMQTT() {
-    while (!mqtt.connected()) {
-        if (mqtt.connect("gateway")) {
-            Serial.println("[MQTT] Connected");
-
-            mqtt.subscribe("smarthome/cmd/#");
-        } else {
-            delay(2000);
-        }
-    }
-}
-
-void connectWiFi()
-{
-    Serial.print("[WIFI] Connecting...");
-
+void connectWiFi() {
     WiFi.mode(WIFI_STA);
     WiFi.begin(WIFI_SSID, WIFI_PASS);
-
-    int retry = 0;
-
-    while (WiFi.status() != WL_CONNECTED) {
-        delay(500);
-        Serial.print(".");
-
-        if (retry++ > 20) {
-            Serial.println("\n[WIFI] Gagal connect, restart...");
-            ESP.restart();
-        }
-    }
-
-    Serial.println("\n[WIFI] Connected!");
-    Serial.print("[WIFI] IP: ");
-    Serial.println(WiFi.localIP());
+    while (WiFi.status() != WL_CONNECTED) { delay(300); }
+    esp_wifi_set_ps(WIFI_PS_NONE);
 }
 
-void saveNode(uint8_t *mac)
-{
-    // cek sudah ada
-    for (int i = 0; i < nodeCount; i++) {
-        if (memcmp(nodes[i].mac, mac, 6) == 0)
-            return;
+void connectMQTT() {
+    static uint32_t lastMqttRetry = 0;
+    if (mqtt.connected()) return;
+    if (millis() - lastMqttRetry < 5000) return;
+    
+    lastMqttRetry = millis();
+    String clientId = "GW_SmartHome_" + String(random(0xffff), HEX);
+    
+    if (mqtt.connect(clientId.c_str())) {
+        String topic = String(MQTT_BASE_TOPIC) + "/" + MQTT_CMD_TOPIC + "/#";
+        mqtt.subscribe(topic.c_str());
+        Serial.print("[MQTT] Terhubung sebagai: ");
+        Serial.println(clientId);
     }
+}
 
+void saveNode(uint8_t *mac) {
+    for (int i = 0; i < nodeCount; i++) {
+        if (memcmp(nodes[i].mac, mac, 6) == 0) return; 
+    }
     if (nodeCount >= MAX_NODE) return;
-
+    
     memcpy(nodes[nodeCount].mac, mac, 6);
-
     prefs.begin("nodes", false);
-
     char key[10];
     sprintf(key, "n%d", nodeCount);
-
     prefs.putBytes(key, mac, 6);
-    prefs.putUInt("count", nodeCount + 1);
-
-    prefs.end();
-
-    easyEspNow.addPeer(mac);
-
-    Serial.print("[GATEWAY] Node disimpan: ");
-    for (int i = 0; i < 6; i++) {
-        Serial.printf("%02X", mac[i]);
-        if (i < 5) Serial.print(":");
-    }
-    Serial.println();
-
     nodeCount++;
+    prefs.putUInt("count", nodeCount);
+    prefs.end();
+    easyEspNow.addPeer(mac);
 }
 
-// ==============================
-// LOAD NODE DARI FLASH
-// ==============================
-void loadNodes()
-{
+void loadNodes() {
     prefs.begin("nodes", true);
-
     nodeCount = prefs.getUInt("count", 0);
-
+    if (nodeCount > MAX_NODE) nodeCount = MAX_NODE;
     for (int i = 0; i < nodeCount; i++) {
         char key[10];
         sprintf(key, "n%d", i);
-
         prefs.getBytes(key, nodes[i].mac, 6);
         easyEspNow.addPeer(nodes[i].mac);
     }
-
     prefs.end();
-
-    Serial.printf("[GATEWAY] Loaded %d node(s)\n", nodeCount);
 }
 
-// ==============================
-// ENQUEUE SEND
-// ==============================
-bool enqueue(uint8_t *mac, uint8_t *data, size_t len)
-{
-    int next = (qHead + 1) % QUEUE_SIZE;
-    if (next == qTail) return false;
+void kirimJson(uint8_t *mac, String msg) {
+    size_t len = msg.length() + 1;
+    size_t pad = (16 - (len % 16)) % 16;
+    size_t total = len + pad;
+    uint8_t buff[256];
+    uint8_t cipher[256];
+    memset(buff, 0, sizeof(buff));
+    memcpy(buff, msg.c_str(), len);
+    for (size_t i = len; i < total; i++) buff[i] = pad;
+    for (int i = 0; i < total; i += 16) aes128.encryptBlock(cipher + i, buff + i);
+    esp_now_send(mac, cipher, total);
+}
 
-    memcpy(queue[qHead].mac, mac, 6);
-    memcpy(queue[qHead].data, data, len);
-    queue[qHead].len = len;
+void kirimDenganAck(uint8_t *mac, String msg) {
+    JsonDocument doc;
+    deserializeJson(doc, msg);
+    uint16_t id = msgCounter++;
+    doc["id"] = id;
+    String newMsg;
+    serializeJson(doc, newMsg);
+    kirimJson(mac, newMsg);
+    
+    if (pendingCount < MAX_PENDING) {
+        pending[pendingCount].id = id;
+        memcpy(pending[pendingCount].mac, mac, 6);
+        pending[pendingCount].msg = newMsg;
+        pending[pendingCount].lastSend = millis();
+        pending[pendingCount].retry = 0;
+        pendingCount++;
+    }
+}
 
-    qHead = next;
+void kirimSemuaDenganAck(String msg) {
+    for (int i = 0; i < nodeCount; i++) kirimDenganAck(nodes[i].mac, msg);
+}
+
+void processAck() {
+    for (int i = 0; i < pendingCount; i++) {
+        if (millis() - pending[i].lastSend > 500) { 
+            if (pending[i].retry >= 3) {
+                for (int j = i; j < pendingCount - 1; j++) pending[j] = pending[j + 1];
+                pendingCount--;
+                i--;
+                continue;
+            }
+            kirimJson(pending[i].mac, pending[i].msg);
+            pending[i].lastSend = millis();
+            pending[i].retry++;
+        }
+    }
+}
+
+bool enqueueMQTT(String topic, String payload) {
+    int next = (mqttHead + 1) % MQTT_QUEUE_SIZE;
+    if (next == mqttTail) return false;
+    mqttQueue[mqttHead] = {topic, payload};
+    mqttHead = next;
     return true;
 }
 
-// ==============================
-// PROCESS QUEUE (NON BLOCKING)
-// ==============================
-void processQueue()
-{
-    static uint32_t lastSend = 0;
-
-    if (qTail == qHead) return;
-
-    if (millis() - lastSend < 5) return;
-
-    lastSend = millis();
-
-    easyEspNow.send(
-        queue[qTail].mac,
-        queue[qTail].data,
-        queue[qTail].len
-    );
-
-    qTail = (qTail + 1) % QUEUE_SIZE;
-}
- 
-// ==============================
-// ENCRYPT + SEND
-// ==============================
-void kirim(uint8_t *mac, String msg)
-{
-    size_t len = msg.length() + 1;
-    size_t pad = 16 - (len % 16);
-    size_t total = len + pad;
-
-    uint8_t buff[128];
-    uint8_t cipher[128];
-
-    memset(buff, 0, sizeof(buff));
-    memcpy(buff, msg.c_str(), len);
-
-    for (size_t i = len; i < total; i++)
-        buff[i] = pad;
-
-    for (int i = 0; i < total; i += 16)
-        aes128.encryptBlock(cipher + i, buff + i);
-
-    enqueue(mac, cipher, total);
-}
-
-// ==============================
-// BROADCAST KE SEMUA NODE
-// ==============================
-void kirimKeSemua(String msg)
-{
-    for (int i = 0; i < nodeCount; i++) {
-        kirim(nodes[i].mac, msg);
+void processMQTTQueue() {
+    if (!mqtt.connected()) return;
+    int maxSend = 3; 
+    while (mqttTail != mqttHead && maxSend--) {
+        // Menggunakan mode Retain (true)
+        mqtt.publish(mqttQueue[mqttTail].topic.c_str(), mqttQueue[mqttTail].payload.c_str(), true);
+        mqttTail = (mqttTail + 1) % MQTT_QUEUE_SIZE;
     }
 }
 
 // ==============================
-// RECEIVE CALLBACK
+// SERIAL COMMAND HANDLERS
 // ==============================
-void onReceive(const uint8_t *senderMac, const uint8_t *data, int len, espnow_frame_recv_info_t *)
-{
-    // simpan node otomatis
-    saveNode((uint8_t*)senderMac);
+void cmd_set(SerialCommands *s) {
+    char *role = s->Next(); char *id = s->Next(); char *pin = s->Next(); char *val = s->Next();
+    if (!role || !id || !pin || !val) return;
+    JsonDocument d; d["cmd"] = "set"; d["role"] = role; d["node"] = atoi(id); d["p"] = atoi(pin); d["v"] = atoi(val);
+    String msg; serializeJson(d, msg); kirimSemuaDenganAck(msg);
+}
 
-    uint8_t dec[128];
+void cmd_multi(SerialCommands *s) {
+    char *role = s->Next(); char *id = s->Next();
+    if (!role || !id) return;
+    JsonDocument d; d["cmd"] = "multi"; d["role"] = role; d["node"] = atoi(id);
+    int count = 0; char *arg; JsonArray arr = d["ch"].to<JsonArray>();
+    while ((arg = s->Next()) != NULL && count < 10) { arr.add(atoi(arg)); count++; }
+    String msg; serializeJson(d, msg); kirimSemuaDenganAck(msg);
+}
+
+void cmd_all(SerialCommands *s) {
+    char *role = s->Next(); char *val = s->Next();
+    if (!role || !val) return;
+    JsonDocument d; d["cmd"] = "all"; d["role"] = role; d["v"] = atoi(val);
+    String msg; serializeJson(d, msg); kirimSemuaDenganAck(msg);
+}
+
+void cmd_pair(SerialCommands *s) {
+    char *role = s->Next(); char *id = s->Next(); char *ch = s->Next();
+    if (!role || !id || !ch) return;
+    JsonDocument d; d["cmd"] = "pair_start"; d["role"] = role; d["node"] = atoi(id); d["ch"] = atoi(ch);
+    String msg; serializeJson(d, msg); kirimSemuaDenganAck(msg);
+}
+
+void cmd_unpair(SerialCommands *s) {
+    char *role = s->Next(); char *id = s->Next(); char *ch = s->Next();
+    if (!role || !id || !ch) return;
+    JsonDocument d; d["cmd"] = "unpair"; d["role"] = role; d["node"] = atoi(id); d["ch"] = atoi(ch);
+    String msg; serializeJson(d, msg); kirimSemuaDenganAck(msg);
+}
+
+void cmd_unpair_all(SerialCommands *s) {
+    char *role = s->Next(); if (!role) return;
+    JsonDocument d; d["cmd"] = "unpair_all"; d["role"] = role;
+    String msg; serializeJson(d, msg); kirimSemuaDenganAck(msg);
+}
+
+void cmd_unpair_master(SerialCommands *s) {
+    char *role = s->Next(); if (!role) return;
+    JsonDocument d; d["cmd"] = "unpair_master"; d["role"] = role;
+    String msg; serializeJson(d, msg); kirimSemuaDenganAck(msg);
+}
+
+void cmd_reset(SerialCommands *s) {
+    char *role = s->Next();
+    JsonDocument d; d["cmd"] = "reset"; d["role"] = role ? role : "all";
+    String msg; serializeJson(d, msg); kirimSemuaDenganAck(msg);
+}
+
+void cmd_req(SerialCommands *s) {
+    char *role = s->Next();
+    JsonDocument d; d["cmd"] = "req"; d["role"] = role ? role : "all";
+    String msg; serializeJson(d, msg); kirimSemuaDenganAck(msg);
+}
+
+// ==============================
+// RECEIVE & CALLBACK
+// ==============================
+void onReceive(const uint8_t *mac, const uint8_t *data, int len, espnow_frame_recv_info_t *) {
+    uint8_t dec[256]; 
     memset(dec, 0, sizeof(dec));
 
-    for (int i = 0; i < len; i += 16)
-        aes128.decryptBlock(dec + i, data + i);
+    if (len <= 0 || len > 256 || len % 16 != 0) return;
 
-    memcpy(decrypted_buffer, dec, len);
-    decrypted_buffer[len] = '\0';
+    for (size_t i = 0; i < len; i += 16) aes128.decryptBlock(dec + i, data + i);
+
+    int safeLen = min(len, 255);
+    memcpy(decrypted_buffer, dec, safeLen);
+    decrypted_buffer[safeLen] = '\0';
 
     JsonDocument doc;
-
-    if (deserializeJson(doc, decrypted_buffer) != DeserializationError::Ok)
-        return;
-
-    // HELLO
-    if (doc["hello"] == true) {
-
-        Serial.println("[GATEWAY] Hello diterima");
-
-        JsonDocument req;
-        req["req"] = 1;
-
-        String msg;
-        serializeJson(req, msg);
-
-        kirim((uint8_t*)senderMac, msg);
-
+    if (deserializeJson(doc, decrypted_buffer) != DeserializationError::Ok) {
+        Serial.println("[DEBUG] Gagal baca JSON.");
         return;
     }
 
-    // STATUS ARRAY
-    if (doc.is<JsonArray>()) {
+    saveNode((uint8_t*)mac);
 
-        JsonArray arr = doc.as<JsonArray>();
+    if (doc["hello"] == true) {
+        kirimJson((uint8_t*)mac, "{\"cmd\":\"req\"}");
+        return;
+    }
 
-        // cari node index
-        int idx = -1;
-
-        for (int i = 0; i < nodeCount; i++) {
-            if (memcmp(nodes[i].mac, senderMac, 6) == 0) {
-                idx = i;
+    if (doc["ack"]) {
+        uint16_t id = doc["ack"];
+        for (int i = 0; i < pendingCount; i++) {
+            if (pending[i].id == id) {
+                for (int j = i; j < pendingCount - 1; j++) pending[j] = pending[j + 1];
+                pendingCount--;
                 break;
             }
         }
+        return;
+    }
 
-        if (idx == -1) return;
-
-        for (JsonObject obj : arr) {
-            int p = obj["p"];
-            int v = obj["v"];
-
-            nodeState[idx].value[p] = v;
-
-            Serial.printf("[SYNC] Node %d CH %d = %d\n", idx, p, v);
-        }
-
-        // ==============================
-        // FORMAT ULANG DATA MQTT
-        // ==============================
-        JsonDocument outDoc;
-
-        outDoc["node"] = idx;
-
-        JsonArray arrOut = outDoc["ch"].to<JsonArray>();
-
-        for (int i = 0; i < jumlahPin; i++) {
-
-            JsonObject o = arrOut.add<JsonObject>();
-
-            o["p"] = i;
-            o["v"] = nodeState[idx].value[i];
-        }
-
-        // ==============================
-        // SERIALIZE + PUBLISH
-        // ==============================
-        String out;
-        serializeJson(outDoc, out);
-
-        String topic = "smarthome/node/" + String(idx); 
-
-        if (mqtt.connected()) {
-            mqtt.publish(topic.c_str(), out.c_str());
-            Serial.print("[MQTT SEND] ");
+    // TERUSKAN LANGSUNG KE MQTT
+    if (doc["ch"]) {
+        int nodeId = doc["node"] | -1;
+        if (nodeId != -1) {
+            String out;
+            serializeJson(doc, out); 
+            String topic = String(MQTT_BASE_TOPIC) + "/" + MQTT_NODE_TOPIC + "/" + String(nodeId);
+            enqueueMQTT(topic, out);
+            
+            Serial.print("[MQTT] Diteruskan ke broker: ");
             Serial.println(out);
-        } else {
-            Serial.println("[MQTT] Tidak terkoneksi, skip publish");
         }
     }
 }
 
-// ==============================
-// COMMAND: SET PIN
-// ==============================
-void cmd_set(SerialCommands *sender)
-{
-    char *id  = sender->Next();
-    char *pin = sender->Next();
-    char *val = sender->Next();
-
-    if (!id || !pin || !val) {
-        Serial.println("Format: SET [ID] [PIN] [VALUE]");
-        return;
-    }
-
-    JsonDocument doc;
-    doc["target"] = atoi(id);
-    doc["p"] = atoi(pin);
-    doc["v"] = atoi(val);
-
-    String msg;
-    serializeJson(doc, msg);
-
-    Serial.print("[GATEWAY SEND] ");
-    Serial.println(msg);   // DEBUG
-
-    kirimKeSemua(msg);
-}
-
-// ==============================
-// COMMAND: ALL
-// ==============================
-void cmd_all(SerialCommands *sender)
-{
-    char *val = sender->Next();
-
-    if (!val) return;
-
-    JsonDocument doc;
-    doc["all"] = atoi(val);
-
-    String msg;
-    serializeJson(doc, msg);
-
-    kirimKeSemua(msg);
-}
-
-// ==============================
-// COMMAND: REQUEST STATUS
-// ==============================
-void cmd_req(SerialCommands *)
-{
-    kirimKeSemua("{\"req\":1}");
-}
-
-// ==============================
-// COMMAND: RESET NODE
-// ==============================
-void cmd_reset(SerialCommands *)
-{
-    kirimKeSemua("{\"cmd\":\"reset\"}");
-}
-
-// ==============================
-// COMMAND: RESET NODE
-// ==============================
-
-void cmd_multi(SerialCommands *sender)
-{
-    char *arg = sender->Next();
-
-    if (!arg) {
-        Serial.println("Format: MULTI [ID] [CH...] [VALUE]");
-        return;
-    }
-
-    int target = atoi(arg);
-
-    int channels[10];   // max 10 channel
-    int count = 0;
-
-    while ((arg = sender->Next()) != NULL && count < 10) {
-        channels[count++] = atoi(arg);
-    }
-
-    if (count < 2) {
-        Serial.println("Minimal 1 channel + value");
-        return;
-    }
-
-    int value = channels[count - 1];
-    count--; // terakhir adalah value
-
-    // ==============================
-    // JSON
-    // ==============================
-    JsonDocument doc;
-    doc["target"] = target;
-    doc["v"] = value;
-
-    JsonArray arr = doc["ch"].to<JsonArray>();
-
-    for (int i = 0; i < count; i++) {
-        arr.add(channels[i]);
-    }
-
-    String msg;
-    serializeJson(doc, msg);
-
-    Serial.print("[MULTI SEND] ");
-    Serial.println(msg);
-
-    kirimKeSemua(msg);
-}
-
-void cmd_pair(SerialCommands *sender)
-{
-    char *id = sender->Next();
-    char *ch = sender->Next();
-
-    if (!id || !ch) {
-        Serial.println("PAIR [NODE] [CH]");
-        return;
-    }
-
-    JsonDocument doc;
-    doc["cmd"] = "pair_start";
-    doc["target"] = atoi(id);
-    doc["ch"] = atoi(ch);
-
-    String msg;
-    serializeJson(doc, msg);
-
-    Serial.print("[PAIR SEND] ");
-    Serial.println(msg);
-
-    kirimKeSemua(msg);
-}
-
-void cmd_unpair(SerialCommands *sender)
-{
-    char *id = sender->Next();
-    char *ch = sender->Next();
-
-    if (!id || !ch) {
-        Serial.println("UNPAIR [NODE] [CH]");
-        return;
-    }
-
-    JsonDocument doc;
-    doc["cmd"] = "unpair";
-    doc["target"] = atoi(id);
-    doc["ch"] = atoi(ch);
-
-    String msg;
-    serializeJson(doc, msg);
-
-    Serial.println(msg);
-    kirimKeSemua(msg);
-}
-
-void cmd_unpair_all(SerialCommands *sender)
-{
-    char *id = sender->Next();
-
-    if (!id) return;
-
-    JsonDocument doc;
-    doc["cmd"] = "unpair_all";
-    doc["target"] = atoi(id);
-
-    String msg;
-    serializeJson(doc, msg);
-
-    kirimKeSemua(msg);
-}
-
-void cmd_unpair_master(SerialCommands *sender)
-{
-    char *id = sender->Next();
-
-    if (!id) return;
-
-    JsonDocument doc;
-    doc["cmd"] = "unpair_master";
-    doc["target"] = atoi(id);
-
-    String msg;
-    serializeJson(doc, msg);
-
-    kirimKeSemua(msg);
-}
-
-void mqttCallback(char* topic, byte* payload, unsigned int length)
-{
+void mqttCallback(char* topic, byte* payload, unsigned int length) {
     payload[length] = '\0';
-
-    String msg = (char*)payload;
-
-    Serial.print("[MQTT RX] ");
-    Serial.println(msg);
-
-    kirimKeSemua(msg); // langsung forward ke node
+    kirimSemuaDenganAck(String((char*)payload));
 }
 
-void kirimBeacon()
-{
-    JsonDocument doc;
-    doc["gw"] = true;
-
-    String msg;
-    serializeJson(doc, msg);
-
-    kirimKeSemua(msg);
-}
-
-// ==============================
-// COMMAND REGISTER
-// ==============================
-SerialCommand c1("SET", cmd_set);
-SerialCommand c2("ALL", cmd_all);
-SerialCommand c3("REQ", cmd_req);
-SerialCommand c4("RESET", cmd_reset);
-SerialCommand c5("MULTI", cmd_multi);
-SerialCommand c6("PAIR", cmd_pair);
-SerialCommand c7("UNPAIR", cmd_unpair);
-SerialCommand c8("UNPAIR_ALL", cmd_unpair_all); 
-SerialCommand c9("UNPAIR_MASTER", cmd_unpair_master);
-
-
-// ==============================
-// SETUP
-// ==============================
-void setup()
-{
+void setup() {
     Serial.begin(115200);
-
-    connectWiFi();
-    Serial.print("Gateway MAC: ");
+    Serial.print("MAC GATEWAY ASLI: ");
     Serial.println(WiFi.macAddress());
-
+    
+    connectWiFi();
     aes128.setKey(aesKey, 16);
-
-    if (easyEspNow.begin(ch, WIFI_IF_STA, 1, true)) {
-        easyEspNow.onDataReceived(onReceive);
-        Serial.println("ESP-NOW Ready");
-    }
-
-    // load node dari flash
+    easyEspNow.begin(ch, WIFI_IF_STA, 1, true);
+    easyEspNow.onDataReceived(onReceive);
     loadNodes();
-
-    //MQTT
-    mqtt.setServer(mqtt_server, 1883);
+    
+    mqtt.setServer(MQTT_BROKER, MQTT_PORT);
     mqtt.setCallback(mqttCallback);
+    mqtt.setBufferSize(512);
 
-    // register command
-    serial_commands.AddCommand(&c1);
-    serial_commands.AddCommand(&c2);
-    serial_commands.AddCommand(&c3);
-    serial_commands.AddCommand(&c4);
-    serial_commands.AddCommand(&c5);
-    serial_commands.AddCommand(&c6);
-    serial_commands.AddCommand(&c7);
-    serial_commands.AddCommand(&c8);
-    serial_commands.AddCommand(&c9);
+    serial_commands.AddCommand(new SerialCommand("SET", cmd_set));
+    serial_commands.AddCommand(new SerialCommand("MULTI", cmd_multi));
+    serial_commands.AddCommand(new SerialCommand("ALL", cmd_all));
+    serial_commands.AddCommand(new SerialCommand("PAIR", cmd_pair));
+    serial_commands.AddCommand(new SerialCommand("UNPAIR", cmd_unpair));
+    serial_commands.AddCommand(new SerialCommand("UNPAIR_ALL", cmd_unpair_all));
+    serial_commands.AddCommand(new SerialCommand("UNPAIR_MASTER", cmd_unpair_master));
+    serial_commands.AddCommand(new SerialCommand("RESET", cmd_reset));
+    serial_commands.AddCommand(new SerialCommand("REQ", cmd_req));
 
     Serial.println("Gateway Ready");
 }
 
-// ==============================
-// LOOP
-// ==============================
-void loop()
-{
-    static uint32_t t = 0;
-
-    if (millis() - t > 2000) {
-        t = millis();
-        kirimBeacon();
-    }
-    
-    serial_commands.ReadSerial();
-    processQueue();
-    if (!mqtt.connected())
-    connectMQTT();
-
+void loop() {
     mqtt.loop();
+    processMQTTQueue();
+    connectMQTT();
+    processAck();
+    static uint32_t tBeacon = 0;
+    if (millis() - tBeacon > 5000) {
+        tBeacon = millis();
+        for(int i=0; i<nodeCount; i++) kirimJson(nodes[i].mac, "{\"gw\":true}");
+    }
+    serial_commands.ReadSerial();
 }

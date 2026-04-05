@@ -4,17 +4,18 @@
 #include <Arduino.h>
 #include "RcSwitchReceiver.hpp"
 
+#define ROLE_DIMMER  "dimmer"
+#define ROLE_LCD     "lcd"
+#define ROLE_RADIO   "radio"
+
 // ==============================
 // WIFI & ESP-NOW
 // ==============================
-
 #define MAX_CHANNEL 13
 uint8_t ch = WiFi.channel();
 
 uint8_t fallbackChannels[] = {1, 6, 11};
 #define FALLBACK_COUNT 3
-
-
 
 const char* WIFI_SSID = "Mi TV";
 const char* WIFI_PASS = "803612016";
@@ -34,7 +35,7 @@ byte aesKey[16] = {
 // ==============================
 // PIN CONFIG
 // ==============================
-const int pinDimmer[] = {5, 4, 12, 27, 33, 32}; // 5, 4, 12, 27, 33, 32
+const int pinDimmer[] = {5, 4, 12, 27, 33, 32};
 const int jumlahPin = 6;
 
 #define RX433_DATA_PIN 25
@@ -57,10 +58,26 @@ static RcSwitchReceiver<RX433_DATA_PIN> rcSwitchReceiver;
 // ==============================
 static const RxProtocolTable<
   makeTimingSpec<1, 33, 20, 1, 31, 1, 3, 3, 1, false>,
-    makeTimingSpec<2, 350, 20, 1, 31, 1, 3, 3, 1, false>,
-    makeTimingSpec<3, 33, 20, 1, 10, 1, 3, 3, 1, false>,
-    makeTimingSpec<4, 33, 20, 30, 71, 4, 11, 9, 6, false>
+  makeTimingSpec<2, 350, 20, 1, 31, 1, 3, 3, 1, false>,
+  makeTimingSpec<3, 33, 20, 1, 10, 1, 3, 3, 1, false>,
+  makeTimingSpec<4, 33, 20, 30, 71, 4, 11, 9, 6, false>
 > rxProtocolTable;
 
+// ==============================
+// MQTT CONFIG
+// ==============================
+const char* MQTT_BROKER = "broker.hivemq.com";
+const int   MQTT_PORT   = 1883;
+
+// base topic
+const char* MQTT_BASE_TOPIC = "smarthome";
+
+// format topic
+const char* MQTT_NODE_TOPIC = "node";     // smarthome/node/0
+const char* MQTT_CH_TOPIC   = "ch";       // smarthome/node/0/ch/1
+const char* MQTT_CMD_TOPIC  = "cmd";      // smarthome/cmd/#
+
+// retain flag
+#define MQTT_RETAIN true
 
 #endif

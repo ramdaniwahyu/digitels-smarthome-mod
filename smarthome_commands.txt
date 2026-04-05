@@ -1,124 +1,119 @@
-SMART HOME COMMAND REFERENCE
-================================
+=========================================
+DAFTAR PERINTAH GATEWAY & NODE (DIMMER)
+=========================================
 
-==============================
-1. SERIAL COMMAND (GATEWAY)
-==============================
+-----------------------------------------
+1. PERINTAH SERIAL (Lewat Kabel USB)
+-----------------------------------------
+Ketik ini di Serial Monitor Gateway. 
+Pastikan pengaturan diset ke "Newline (\n)".
+Format Umum: PERINTAH [ROLE] [NODE_ID] [LAINNYA]
 
-SET [ID] [PIN] [VALUE]
-Example:
-SET 2 0 255
-→ Set channel 0 node 2 ke 255
+- SET   : SET dimmer 1 0 128
+          (Set Node 1, Pin 0, nilai 128 atau terang 50%)
 
-ALL [VALUE]
-Example:
-ALL 255
-→ Semua node semua channel nyala
+- MULTI : MULTI dimmer 1 0 1 2 255
+          (Set Node 1, Pin 0, 1, dan 2 menjadi 255 atau nyala penuh)
 
-REQ
-→ Request status semua node
+- ALL   : ALL dimmer 0
+          (Matikan semua pin di semua Node dimmer)
 
-RESET
-→ Reset semua node
+- REQ   : REQ dimmer 1
+          (Minta update status terbaru dari Node 1)
 
-MULTI [ID] [CH...] [VALUE]
-Example:
-MULTI 2 0 1 2 255
-→ Node 2 channel 0,1,2 = 255
+- RESET : RESET dimmer 1
+          (Restart / Reboot perangkat Node 1)
 
-PAIR [NODE] [CH]
-Example:
-PAIR 2 1
-→ Pair channel 1 node 2
+[Perintah Pairing Remot Radio]
+- PAIR          : PAIR dimmer 1 0
+                  (Buka mode pairing remot untuk Pin 0 di Node 1)
 
-UNPAIR [NODE] [CH]
-Example:
-UNPAIR 2 1
-→ Hapus pairing channel 1
+- UNPAIR        : UNPAIR dimmer 1 0
+                  (Hapus remot dari Pin 0 di Node 1)
 
-UNPAIR_ALL [NODE]
-Example:
-UNPAIR_ALL 2
-→ Hapus semua pairing channel
+- UNPAIR_ALL    : UNPAIR_ALL dimmer
+                  (Hapus semua remot biasa di semua dimmer)
 
-UNPAIR_MASTER [NODE]
-Example:
-UNPAIR_MASTER 2
-→ Hapus master remote
+- UNPAIR_MASTER : UNPAIR_MASTER dimmer
+                  (Hapus remot Master di semua dimmer)
 
 
-==============================
-2. MQTT COMMAND
-==============================
+-----------------------------------------
+2. PERINTAH MQTT (Kirim dari Web UI)
+-----------------------------------------
+Kirim teks JSON ini ke Topik Command.
+Contoh topik: smarthome/cmd
 
-TOPIC:
-smarthome/cmd
-
-------------------------------
-SET 1 CHANNEL
-------------------------------
-{"target":2,"p":0,"v":255}
-
-------------------------------
-SET ALL CHANNEL
-------------------------------
-{"target":2,"all":255}
-
-MATIKAN:
-{"target":2,"all":0}
-
-------------------------------
-MULTI CHANNEL
-------------------------------
-{"target":2,"ch":[0,1,2],"v":255}
-
-------------------------------
-REQUEST STATUS
-------------------------------
-{"target":2,"req":1}
-
-------------------------------
-RESET NODE
-------------------------------
-{"cmd":"reset","target":2}
-
-------------------------------
-PAIR CHANNEL
-------------------------------
-{"cmd":"pair_start","target":2,"ch":1}
-
-------------------------------
-UNPAIR CHANNEL
-------------------------------
-{"cmd":"unpair","target":2,"ch":1}
-
-------------------------------
-UNPAIR ALL
-------------------------------
-{"cmd":"unpair_all","target":2}
-
-------------------------------
-UNPAIR MASTER
-------------------------------
-{"cmd":"unpair_master","target":2}
-
-
-==============================
-3. MQTT OUTPUT (STATUS)
-==============================
-
-Topic:
-smarthome/node/X
-
-Example:
+- SET (Atur 1 Pin):
 {
-  "node": 2,
+  "cmd": "set",
+  "role": "dimmer",
+  "node": 1,
+  "p": 0,
+  "v": 255
+}
+
+- MULTI (Atur Banyak Pin Sekaligus):
+{
+  "cmd": "multi",
+  "role": "dimmer",
+  "node": 1,
+  "ch": [0, 1, 2],
+  "v": 255
+}
+
+- ALL (Atur Semua Node):
+{
+  "cmd": "all",
+  "role": "dimmer",
+  "v": 0
+}
+
+- REQ (Minta Status Terbaru):
+{
+  "cmd": "req",
+  "role": "dimmer",
+  "node": 1
+}
+
+- PAIR (Mulai Pairing Remot):
+{
+  "cmd": "pair_start",
+  "role": "dimmer",
+  "node": 1,
+  "ch": 0
+}
+
+- RESET (Restart Node):
+{
+  "cmd": "reset",
+  "role": "dimmer",
+  "node": 1
+}
+
+
+-----------------------------------------
+3. DATA MQTT MASUK (Feedback ke Web UI)
+-----------------------------------------
+Web UI Anda harus mendengarkan (Subscribe) ke topik Node ini untuk update realtime.
+Contoh topik: smarthome/node/1 (Angka 1 adalah NODE_ID)
+
+Contoh data yang akan otomatis diterima dari Gateway saat lampu berubah:
+{
+  "node": 1,
   "ch": [
-    {"p":0,"v":255},
-    {"p":1,"v":0}
+    {"p": 0, "v": 255},
+    {"p": 1, "v": 128},
+    {"p": 2, "v": 0},
+    {"p": 3, "v": 255},
+    {"p": 4, "v": 255},
+    {"p": 5, "v": 255}
   ]
 }
 
-==============================
-END OF FILE
-==============================
+=========================================
+Catatan Penting:
+Huruf besar dan kecil sangat berpengaruh. 
+Kata "dimmer" berbeda dengan "DIMMER".
+Pastikan nama "role" sama dengan DEVICE_ROLE di kode.
+=========================================
