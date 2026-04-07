@@ -8,6 +8,7 @@
 #include <ArduinoJson.h>
 #include <SerialCommands.h>
 #include <Preferences.h>
+#include <time.h>
 #include "../include/config.h"
 
 // ==============================
@@ -59,9 +60,29 @@ bool isPairingMode = false;
 uint32_t pairingEndTime = 0;
 #define PAIRING_DURATION 60000 
 
+// --- VARIABEL MODE PANTAU (MQTT) ---
+bool isMonitoring = false;
+uint32_t monitorTimeout = 0;
+#define MONITOR_DURATION 300000 // Otomatis mati setelah 5 menit (300.000 ms)
+
+//time
+const char* ntpServer = "pool.ntp.org";
+const long  gmtOffset_sec = 28800; // 28800 detik = GMT+8 (Waktu Indonesia Tengah / WITA)
+const int   daylightOffset_sec = 0;
+
 // ==============================
 // FUNGSI DASAR
 // ==============================
+
+// FUNGSI UNTUK MENGIRIM DATA KE NEXTION
+void sendToNextion(String objName, int value) {
+    Serial.print(objName);
+    Serial.print(".val=");
+    Serial.print(value);
+    Serial.write(0xFF);
+    Serial.write(0xFF);
+    Serial.write(0xFF);
+}
 
 void startPairingMode() {
     isPairingMode = true;
@@ -142,7 +163,7 @@ void kirimDenganAck(uint8_t *mac, String msg) {
     JsonDocument doc;
     deserializeJson(doc, msg);
     uint16_t id = msgCounter++;
-    doc["id_ack"] = id; // Ubah sedikit agar tidak bentrok dengan ID Node
+    doc["id_ack"] = id; 
     String newMsg;
     serializeJson(doc, newMsg);
     kirimJson(mac, newMsg);
@@ -195,7 +216,7 @@ void processMQTTQueue() {
 }
 
 // ==============================
-// SERIAL COMMAND HANDLERS (STANDAR BARU)
+// SERIAL COMMAND HANDLERS
 // ==============================
 void cmd_set(SerialCommands *s) {
     char *role = s->Next(); char *id = s->Next(); char *pin = s->Next(); char *val = s->Next();
@@ -209,34 +230,17 @@ void cmd_set(SerialCommands *s) {
 void cmd_multi(SerialCommands *s) {
     char *role = s->Next(); char *id = s->Next();
     if (!role || !id) return;
-
-    // 1. Kumpulkan semua angka yang diketik ke dalam wadah sementara
-    int temp[15];
-    int count = 0;
-    char *arg;
-    while ((arg = s->Next()) != NULL && count < 15) {
-        temp[count] = atoi(arg);
-        count++;
-    }
-
-    // Minimal harus ada 2 angka (1 nomor pin + 1 nilai terang)
+    
+    int temp[15]; int count = 0; char *arg;
+    while ((arg = s->Next()) != NULL && count < 15) { temp[count++] = atoi(arg); }
     if (count < 2) return;
 
     JsonDocument d; 
-    d["type"] = "cmd"; 
-    d["from"] = "gw"; 
-    d["to"] = role; 
-    d["id"] = atoi(id);
-    d["cmd"] = "multi"; 
+    d["type"] = "cmd"; d["from"] = "gw"; d["to"] = role; d["id"] = atoi(id);
+    d["cmd"] = "multi"; d["v"] = temp[count - 1];
     
-    // 2. Angka paling terakhir selalu dijadikan Nilai Terang (v)
-    d["v"] = temp[count - 1];
-
-    // 3. Sisanya (di depan) dijadikan daftar Pin (ch)
     JsonArray arr = d["ch"].to<JsonArray>();
-    for (int i = 0; i < count - 1; i++) {
-        arr.add(temp[i]);
-    }
+    for (int i = 0; i < count - 1; i++) arr.add(temp[i]);
     
     String msg; serializeJson(d, msg); kirimSemuaDenganAck(msg);
 }
@@ -245,7 +249,7 @@ void cmd_all(SerialCommands *s) {
     char *role = s->Next(); char *val = s->Next();
     if (!role || !val) return;
     JsonDocument d; 
-    d["type"] = "cmd"; d["from"] = "gw"; d["to"] = role; d["id"] = 0; // 0 = SEMUA
+    d["type"] = "cmd"; d["from"] = "gw"; d["to"] = role; d["id"] = 0; 
     d["cmd"] = "all"; d["v"] = atoi(val);
     String msg; serializeJson(d, msg); kirimSemuaDenganAck(msg);
 }
@@ -305,8 +309,29 @@ void cmd_start_pair(SerialCommands *s) {
     startPairingMode();
 }
 
+// PERINTAH MODE PANTAU (MONITOR ON / MONITOR OFF)
+void cmd_monitor(SerialCommands *s) {
+    char *arg = s->Next();
+    if (!arg) return;
+    
+    if (strcmp(arg, "ON") == 0) {
+        isMonitoring = true;
+        monitorTimeout = millis() + MONITOR_DURATION;
+        Serial.println("[MQTT] Mode Pantau AKTIF (Selama 5 Menit)");
+        
+        // Opsional: Langsung kirim REQ ALL agar dashboard dapat status terbaru seketika
+        JsonDocument d; 
+        d["type"] = "cmd"; d["from"] = "gw"; d["to"] = "all"; d["id"] = 0; d["cmd"] = "req"; 
+        String msg; serializeJson(d, msg); kirimSemuaDenganAck(msg);
+        
+    } else if (strcmp(arg, "OFF") == 0) {
+        isMonitoring = false;
+        Serial.println("[MQTT] Mode Pantau MATI");
+    }
+}
+
 // ==============================
-// RECEIVE & CALLBACK (STANDAR BARU)
+// RECEIVE & CALLBACK 
 // ==============================
 void onReceive(const uint8_t *mac, const uint8_t *data, int len, espnow_frame_recv_info_t *) {
     uint8_t dec[256]; 
@@ -333,13 +358,10 @@ void onReceive(const uint8_t *mac, const uint8_t *data, int len, espnow_frame_re
         if (!registered) return; 
     }
 
-    // BALASAN HELLO STANDAR BARU
     if (doc["hello"] == true) {
         JsonDocument reqDoc;
-        reqDoc["type"] = "cmd";
-        reqDoc["from"] = "gw";
-        reqDoc["to"] = doc["role"] | "all";
-        reqDoc["id"] = doc["node"] | 0;
+        reqDoc["type"] = "cmd"; reqDoc["from"] = "gw";
+        reqDoc["to"] = doc["role"] | "all"; reqDoc["id"] = doc["node"] | 0;
         reqDoc["cmd"] = "req";
         String reqStr; serializeJson(reqDoc, reqStr);
         kirimJson((uint8_t*)mac, reqStr);
@@ -360,7 +382,6 @@ void onReceive(const uint8_t *mac, const uint8_t *data, int len, espnow_frame_re
 
     String tipe = doc["type"] | "";
 
-    // 1. TERUSKAN PERINTAH DARI LCD KE DIMMER
     if (tipe == "cmd") {
         String forwardCmd; serializeJson(doc, forwardCmd);
         kirimSemuaDenganAck(forwardCmd);
@@ -368,7 +389,6 @@ void onReceive(const uint8_t *mac, const uint8_t *data, int len, espnow_frame_re
         return;
     }
 
-    // 2. TERUSKAN STATUS KE MQTT & LCD
     if (tipe == "status") {
         String fromRole = doc["from"] | "unknown";
         int nodeId = doc["id"] | -1;
@@ -376,22 +396,54 @@ void onReceive(const uint8_t *mac, const uint8_t *data, int len, espnow_frame_re
         if (nodeId != -1) {
             String out; serializeJson(doc, out); 
             
-            // Format Topik MQTT lebih rapi: smarthome/dimmer/1
-            String topic = String(MQTT_BASE_TOPIC) + "/" + fromRole + "/" + String(nodeId);
-            enqueueMQTT(topic, out);
-            
+            // 1. Teruskan ke Node LCD via ESP-NOW
             for (int i = 0; i < nodeCount; i++) {
                 if (memcmp(nodes[i].mac, mac, 6) != 0) kirimJson(nodes[i].mac, out); 
             }
-            Serial.println("[GATEWAY] Laporan Diteruskan ke MQTT & Node!");
+            
+            // 2. Teruskan ke MQTT HANYA JIKA Mode Pantau Aktif
+            if (isMonitoring) {
+                String topic = String(MQTT_BASE_TOPIC) + "/" + fromRole + "/" + String(nodeId);
+                enqueueMQTT(topic, out);
+            }
+
+            // --- 3. TAMBAHAN BARU: Update Layar Nextion di Gateway ---
+            for (JsonObject obj : doc["ch"].as<JsonArray>()) {
+                int p = obj["p"];
+                int v = obj["v"];
+                
+                String nextionVar = "";
+                if (fromRole == "dimmer") nextionVar = "d" + String(nodeId) + "_p" + String(p);
+                else if (fromRole == "relay") nextionVar = "r" + String(nodeId) + "_p" + String(p);
+                
+                if (nextionVar != "") sendToNextion(nextionVar, v);
+            }
+            // ---------------------------------------------------------
         }
     }
 }
 
 void mqttCallback(char* topic, byte* payload, unsigned int length) {
     payload[length] = '\0';
-    // Asumsi MQTT mengirim format JSON lengkap
-    kirimSemuaDenganAck(String((char*)payload));
+    String incomingMsg = String((char*)payload);
+    
+    // Jika MQTT mengirim perintah Monitor secara khusus
+    if (incomingMsg == "MONITOR ON") {
+        isMonitoring = true;
+        monitorTimeout = millis() + MONITOR_DURATION;
+        Serial.println("[MQTT] Mode Pantau diaktifkan via MQTT");
+        
+        JsonDocument d; d["type"] = "cmd"; d["from"] = "gw"; d["to"] = "all"; d["id"] = 0; d["cmd"] = "req"; 
+        String reqMsg; serializeJson(d, reqMsg); kirimSemuaDenganAck(reqMsg);
+    } 
+    else if (incomingMsg == "MONITOR OFF") {
+        isMonitoring = false;
+        Serial.println("[MQTT] Mode Pantau dimatikan via MQTT");
+    } 
+    // Pesan JSON biasa
+    else {
+        kirimSemuaDenganAck(incomingMsg);
+    }
 }
 
 void setup() {
@@ -400,6 +452,8 @@ void setup() {
     Serial.println(WiFi.macAddress());
     
     connectWiFi();
+    configTime(gmtOffset_sec, daylightOffset_sec, ntpServer);
+    Serial.println("[SYSTEM] Waktu Internet (NTP) dikonfigurasi.");
     aes128.setKey(aesKey, 16);
     easyEspNow.begin(ch, WIFI_IF_STA, 1, true);
     easyEspNow.addPeer(broadcastMac);
@@ -420,6 +474,7 @@ void setup() {
     serial_commands.AddCommand(new SerialCommand("UNPAIR_MASTER", cmd_unpair_master));
     serial_commands.AddCommand(new SerialCommand("RESET", cmd_reset));
     serial_commands.AddCommand(new SerialCommand("REQ", cmd_req));
+    serial_commands.AddCommand(new SerialCommand("MONITOR", cmd_monitor));
 
     Serial.println("Gateway Ready");
 }
@@ -430,6 +485,7 @@ void loop() {
     connectMQTT();
     processAck();
 
+    // Reset Pabrik & Tombol Pairing Fisik
     if (digitalRead(0) == LOW) {
         uint32_t pressTime = millis();
         while (digitalRead(0) == LOW) {
@@ -452,10 +508,51 @@ void loop() {
         Serial.println("[SYSTEM] Mode Pairing Berakhir (OFF).");
     }
 
+    // Beacon Pairing
     static uint32_t tBeacon = 0;
     if (isPairingMode && (millis() - tBeacon > 2000)) {
         tBeacon = millis();
         kirimJson(broadcastMac, "{\"gw\":true}");
+    }
+
+    // --- HEARTBEAT MQTT ---
+    static uint32_t lastHeartbeat = 0;
+    if (millis() - lastHeartbeat > 30000) { // Kirim tanda hidup tiap 30 detik
+        lastHeartbeat = millis();
+        enqueueMQTT(String(MQTT_BASE_TOPIC) + "/gw/heartbeat", "{\"status\":\"online\"}");
+    }
+
+    // --- SINKRONISASI JAM (Ubah ke 10 detik dulu untuk tes) ---
+    static uint32_t lastTimeSync = 0;
+    if (millis() - lastTimeSync > 10000) { // Kita tes tiap 10 detik agar cepat terlihat
+        lastTimeSync = millis();
+        struct tm timeinfo;
+        
+        if (getLocalTime(&timeinfo)) {
+            char timeStr[10];
+            strftime(timeStr, sizeof(timeStr), "%H:%M", &timeinfo);
+            
+            // LOG DEBUG: Agar kita tahu Gateway sukses ambil jam
+            Serial.printf("[SYSTEM] Mengirim jam ke network: %s\n", timeStr);
+            
+            JsonDocument d;
+            d["type"] = "time";
+            d["val"] = timeStr;
+            String msg; 
+            serializeJson(d, msg);
+            
+            // Kirim ke semua node
+            kirimSemuaDenganAck(msg);
+        } else {
+            // LOG ERROR: Jika muncul ini, berarti WiFi Gateway tidak ada internet
+            Serial.println("[ERROR] Gateway gagal ambil jam dari NTP (Cek Internet!)");
+        }
+    }
+
+    // --- TIMEOUT MODE PANTAU ---
+    if (isMonitoring && (millis() > monitorTimeout)) {
+        isMonitoring = false;
+        Serial.println("[SYSTEM] Mode Pantau dimatikan otomatis (Timeout 5 Menit).");
     }
 
     serial_commands.ReadSerial();

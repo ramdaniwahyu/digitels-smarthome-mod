@@ -35,6 +35,17 @@ uint32_t nodePairingTimeout = 0;
 // ==============================
 // FUNGSI ENKRIPSI & KIRIM
 // ==============================
+
+// FUNGSI UNTUK MENGIRIM DATA KE NEXTION
+void sendToNextion(String objName, int value) {
+    Serial.print(objName);
+    Serial.print(".val=");
+    Serial.print(value);
+    Serial.write(0xFF);
+    Serial.write(0xFF);
+    Serial.write(0xFF);
+}
+
 void sendEncrypted(uint8_t *mac, JsonDocument& doc) {
     String msg;
     serializeJson(doc, msg);
@@ -170,15 +181,30 @@ void onRecv(const uint8_t *mac, const uint8_t *data, int len, espnow_frame_recv_
             int p = obj["p"];
             int v = obj["v"];
             
-            // Format Nextion: STATUS_dimmer_1_PIN_0=255
-            Serial.print("STATUS_");
-            Serial.print(fromRole);
-            Serial.print("_");
-            Serial.print(nodeId);
-            Serial.print("_PIN_");
-            Serial.print(p);
-            Serial.print("=");
-            Serial.println(v);
+            // Membuat nama variabel sesuai format Nextion
+            // Contoh hasil: d1_p0 (Artinya: dimmer 1, pin 0)
+            String nextionVar = "";
+            if (fromRole == "dimmer") nextionVar = "d" + String(nodeId) + "_p" + String(p);
+            else if (fromRole == "relay") nextionVar = "r" + String(nodeId) + "_p" + String(p);
+            
+            // Kirim ke layar Nextion
+            if (nextionVar != "") {
+                sendToNextion(nextionVar, v);
+            }
+        }
+    }
+
+    else if (tipe == "time") {
+        String jam = doc["val"] | "";
+        if (jam != "") {
+            // Asumsi komponen teks di Nextion bernama "tJam"
+            // Karena ini teks (String), Nextion butuh tanda kutip ganda (\")
+            Serial.print("tJam.txt=\"");
+            Serial.print(jam);
+            Serial.print("\"");
+            Serial.write(0xFF);
+            Serial.write(0xFF);
+            Serial.write(0xFF);
         }
     }
 }
