@@ -12,7 +12,7 @@
 // ==============================
 // GLOBAL
 // ==============================
-#define NODE_ID 2 
+#define NODE_ID 3 
 #define DEVICE_ROLE ROLE_DIMMER 
 int CURRENT_LOG_LEVEL = 2;
 

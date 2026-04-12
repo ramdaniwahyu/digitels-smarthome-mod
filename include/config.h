@@ -65,16 +65,16 @@ static const RxProtocolTable<
 // ==============================
 // MQTT CONFIG
 // ==============================
-const char* MQTT_BROKER = "test.mosquitto.org";
+const char* MQTT_BROKER = "broker.hivemq.com";
 const int   MQTT_PORT   = 1883;
 
 // base topic
-const char* MQTT_BASE_TOPIC = "smarthome";
+const char* MQTT_BASE_TOPIC = "TUS";
 
 // format topic
-const char* MQTT_NODE_TOPIC = "node";     // smarthome/node/0
-const char* MQTT_CH_TOPIC   = "ch";       // smarthome/node/0/ch/1
-const char* MQTT_CMD_TOPIC  = "cmd";      // smarthome/cmd/#
+const char* MQTT_NODE_TOPIC = "node";     // TUS/node/0
+const char* MQTT_CH_TOPIC   = "ch";       // TUS/node/0/ch/1
+const char* MQTT_CMD_TOPIC  = "cmd";      // TUS/cmd/#
 
 // retain flag
 #define MQTT_RETAIN true

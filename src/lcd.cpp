@@ -194,11 +194,13 @@ void onRecv(const uint8_t *mac, const uint8_t *data, int len, espnow_frame_recv_
         }
     }
 
+    // JIKA TERIMA WAKTU (JAM & TANGGAL)
     else if (tipe == "time") {
-        String jam = doc["val"] | "";
+        String jam = doc["jam"] | "";
+        String tgl = doc["tgl"] | "";
+
+        // 1. Kirim Jam ke Nextion (tJam)
         if (jam != "") {
-            // Asumsi komponen teks di Nextion bernama "tJam"
-            // Karena ini teks (String), Nextion butuh tanda kutip ganda (\")
             Serial.print("tJam.txt=\"");
             Serial.print(jam);
             Serial.print("\"");
@@ -206,6 +208,17 @@ void onRecv(const uint8_t *mac, const uint8_t *data, int len, espnow_frame_recv_
             Serial.write(0xFF);
             Serial.write(0xFF);
         }
+
+        // 2. Kirim Tanggal ke Nextion (tTanggal)
+        if (tgl != "") {
+            Serial.print("tTanggal.txt=\"");
+            Serial.print(tgl);
+            Serial.print("\"");
+            Serial.write(0xFF);
+            Serial.write(0xFF);
+            Serial.write(0xFF);
+        }
+        return; 
     }
 }
 

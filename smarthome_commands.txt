@@ -1,108 +1,91 @@
-=========================================
-DAFTAR PERINTAH SMART HOME (PROTOKOL BARU)
-=========================================
+=========================================================
+BUKU SAKU PERINTAH SMART HOME (GATEWAY ESP32)
+Versi: 2.0 (Clean Code & Virtual Mapping)
+=========================================================
 
-Catatan Penting: 
-- Angka ID "0" berarti perintah ditujukan untuk SEMUA perangkat sekaligus.
-- Role menggunakan huruf kecil (contoh: "dimmer", "lcd").
+---------------------------------------------------------
+BAGIAN 1: PERINTAH MQTT (VIA HP / KOMPUTER)
+---------------------------------------------------------
+Gunakan aplikasi MQTT Client.
+Kirim semua pesan ke Topic: smarthome/gw/cmd
 
------------------------------------------
-1. PERINTAH SERIAL (Lewat Kabel USB / Layar Nextion)
------------------------------------------
-Ketik perintah ini di Serial Monitor atau kirim dari Nextion.
-Penting: Selalu akhiri perintah dengan Enter ("Newline" / \n).
+1. MAPPING LAMPU (Pendaftaran Pin Fisik ke Lampu Virtual)
+   Format JSON:
+   {"cmd":"map", "lamp":[ID_VIRTUAL], "role":"[ALAT]", "node":[ID_FISIK], "pin":[PIN_FISIK]}
+   Contoh: {"cmd":"map", "lamp":0, "role":"relay", "node":2, "pin":1}
 
-[KONTROL LAMPU]
-- SET   : SET dimmer 1 0 255
-          (Set alat Dimmer ID 1, Pin 0, jadi menyala penuh 255)
+2. KONTROL LAMPU HARIAN (Menggunakan ID Virtual)
+   Format JSON:
+   {"cmd":"set", "lamp":[ID_VIRTUAL], "v":[KECERAHAN 0-255]}
+   Contoh Nyala : {"cmd":"set", "lamp":0, "v":255}
+   Contoh Mati  : {"cmd":"set", "lamp":0, "v":0}
 
-- MULTI : MULTI dimmer 1 0 1 2 255
-          (Set alat Dimmer ID 1, Pin 0, 1, dan 2 jadi menyala penuh 255)
+3. TEST HARDWARE (Mencari Kabel/Pin Tanpa Mapping)
+   Format JSON:
+   {"cmd":"hw_set", "role":"[ALAT]", "node":[ID_FISIK], "pin":[PIN_FISIK], "v":[KECERAHAN]}
+   Contoh Nyala : {"cmd":"hw_set", "role":"relay", "node":0, "pin":2, "v":255}
+   Contoh Mati  : {"cmd":"hw_set", "role":"relay", "node":0, "pin":2, "v":0}
 
-- ALL   : ALL dimmer 0
-          (Matikan SEMUA alat dimmer di seluruh ruangan)
+4. KONTROL GLOBAL (Mereset atau Mematikan Semua)
+   Format JSON:
+   - Nyala Semua : {"type":"cmd", "from":"gw", "to":"all", "id":0, "cmd":"all", "v":255}
+   - Mati Semua  : {"type":"cmd", "from":"gw", "to":"all", "id":0, "cmd":"all", "v":0}
+   - Reset Semua : {"type":"cmd", "from":"gw", "to":"all", "id":0, "cmd":"reset"}
+   - Hapus Memori: {"type":"cmd", "from":"gw", "to":"all", "id":0, "cmd":"unpair_all"}
 
-- REQ   : REQ dimmer 1
-          (Minta laporan status terbaru dari Dimmer ID 1)
-
-[PAIRING JARINGAN (Hanya ketik di Gateway)]
-- START_PAIR : Buka pintu jaringan agar alat baru (Dimmer/LCD) bisa masuk. Aktif selama 1 menit.
-
-[PAIRING REMOT RADIO (RF 433)]
-- PAIR          : PAIR dimmer 1 0 
-                  (Mulai simpan remot baru untuk Pin 0 di Dimmer ID 1)
-
-- UNPAIR        : UNPAIR dimmer 1 0
-                  (Hapus remot dari Pin 0 di Dimmer ID 1)
-
-- UNPAIR_ALL    : UNPAIR_ALL dimmer
-                  (Hapus semua remot biasa di SEMUA alat dimmer)
-
-- UNPAIR_MASTER : UNPAIR_MASTER dimmer
-                  (Hapus remot Master di SEMUA alat dimmer)
-
-- RESET         : RESET dimmer
-                  (Restart semua alat dimmer)
+5. MODE PANTAU DETEKTIF (Monitor Status Log)
+   Format Teks Biasa (Bukan JSON):
+   - Nyalakan Pantau : MONITOR ON
+   - Matikan Pantau  : MONITOR OFF
 
 
------------------------------------------
-2. PERINTAH MQTT (Kirim dari Web UI ke Gateway)
------------------------------------------
-Kirim teks format JSON ini ke topik: smarthome/cmd/#
+---------------------------------------------------------
+BAGIAN 2: PERINTAH SERIAL (VIA KABEL USB ARDUINO IDE)
+---------------------------------------------------------
+Ketikkan perintah ini langsung di kolom input Serial Monitor Arduino IDE (Baudrate 115200). 
+Gunakan spasi sebagai pemisah.
 
-- SET (Atur 1 Pin):
-{
-  "type": "cmd",
-  "from": "gw",
-  "to": "dimmer",
-  "id": 1,
-  "cmd": "set",
-  "p": 0,
-  "v": 255
-}
+1. KONTROL LAMPU VIRTUAL
+   Format: LAMP [ID_VIRTUAL] [KECERAHAN]
+   Contoh: LAMP 0 255
 
-- ALL (Matikan/Hidupkan SEMUA alat bersamaan):
-{
-  "type": "cmd",
-  "from": "gw",
-  "to": "dimmer",
-  "id": 0,          <-- Angka 0 membuat semua alat menurut
-  "cmd": "all",
-  "v": 0
-}
+2. KONTROL HARDWARE LANGSUNG
+   Format: SET [ALAT] [ID_FISIK] [PIN_FISIK] [KECERAHAN]
+   Contoh: SET relay 0 2 255
 
-- REQ (Minta Update Status):
-{
-  "type": "cmd",
-  "from": "gw",
-  "to": "dimmer",
-  "id": 1,
-  "cmd": "req"
-}
+3. KONTROL HARDWARE MULTI-PIN SEKALIGUS
+   Format: MULTI [ALAT] [ID_FISIK] [PIN1] [PIN2] ... [KECERAHAN]
+   Contoh: MULTI relay 0 1 2 3 255 (Menyalakan Pin 1, 2, dan 3 di Node 0 sekaligus)
+
+4. MANAJEMEN SISTEM
+   - START_PAIR    : Mengaktifkan mode pencarian Node baru (1 menit).
+   - MONITOR ON    : Menyalakan log detektif di layar.
+   - MONITOR OFF   : Mematikan log detektif.
+   - REQ all 0     : Memaksa semua Node melaporkan status mereka saat ini.
+   - ALL relay 255 : Menyalakan semua alat bertipe relay.
 
 
------------------------------------------
-3. FORMAT LAPORAN STATUS (Balasan dari Alat)
------------------------------------------
-Saat lampu berubah, Dimmer akan lapor ke Gateway. Gateway akan meneruskannya ke Web UI dan Layar Nextion.
+---------------------------------------------------------
+BAGIAN 3: SANDI LAYAR NEXTION (TOUCH RELEASE EVENT)
+---------------------------------------------------------
+Masukkan sandi Hexadecimal ini ke dalam event "Touch Release" di Nextion Editor.
+Format baku: printh 23 02 54 [KODE_HEX]
 
-[Di MQTT Web UI]
-Web UI harus membaca (Subscribe) topik ini: smarthome/dimmer/1
-Isi pesan yang masuk akan sangat rapi:
-{
-  "type": "status",
-  "from": "dimmer",
-  "id": 1,
-  "ch": [
-    {"p": 0, "v": 255},
-    {"p": 1, "v": 0},
-    {"p": 2, "v": 128}
-  ]
-}
+KONTROL SISTEM:
+- printh 23 02 54 01  -> Semua Lampu HIGH (Terang Penuh)
+- printh 23 02 54 02  -> Semua Lampu OFF (Mati)
+- printh 23 02 54 03  -> Semua Lampu MIDDLE (Redup/Setengah)
+- printh 23 02 54 04  -> Restart Gateway & Node
+- printh 23 02 54 05  -> Hapus Semua Memori Pairing (UNPAIR ALL)
+- printh 23 02 54 06  -> Cek Status Jumlah Node Terhubung
 
-[Di Layar Nextion / Serial LCD]
-Node LCD akan membaca JSON di atas dan memunculkan teks pendek ini secara otomatis agar mudah dibaca oleh layar Nextion:
-STATUS_dimmer_1_PIN_0=255
-STATUS_dimmer_1_PIN_1=0
-STATUS_dimmer_1_PIN_2=128
-=========================================
+KONTROL LAMPU INDIVIDUAL (Harus di-Mapping dulu via MQTT!):
+- printh 23 02 54 0A  -> Tombol Lampu 0 (DAPUR_PENDANT)
+- printh 23 02 54 0B  -> Tombol Lampu 1 (DAPUR_CEILING)
+- printh 23 02 54 0C  -> Tombol Lampu 2 (DAPUR_WALL)
+- printh 23 02 54 0D  -> Tombol Lampu 3 (TAMU_WALL)
+- printh 23 02 54 0E  -> Tombol Lampu 4 (TAMU_CEILING)
+- printh 23 02 54 0F  -> Tombol Lampu 5 (TAMU_DINING)
+- printh 23 02 54 10  -> Tombol Lampu 6 (TAMU_TRACK)
+- printh 23 02 54 11  -> Tombol Lampu 7 (BALKON_CEILING)
+- printh 23 02 54 12  -> Tombol Lampu 8 (STORAGE_LIGHT)

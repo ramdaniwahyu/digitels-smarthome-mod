@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Smart Home Pro Web</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.0.1/mqttws31.min.js"></script>
+    <style>
+        body { font-family: Arial, sans-serif; background-color: #f4f4f9; padding: 20px; text-align: center;}
+        .card { background: white; padding: 20px; border-radius: 10px; max-width: 450px; margin: 0 auto; box-shadow: 0 4px 8px rgba(0,0,0,0.1); }
+        input, select { padding: 10px; margin: 5px; width: 85%; border: 1px solid #ccc; border-radius: 5px; font-weight: bold; box-sizing: border-box;}
+        button { padding: 10px 20px; margin: 10px 5px; cursor: pointer; border: none; border-radius: 5px; font-weight: bold; width: 85%;}
+        .btn-konek { background-color: #007bff; color: white; }
+        .btn-simpan { background-color: #6f42c1; color: white; }
+        .btn-on { background-color: #28a745; color: white; width: auto;}
+        .btn-off { background-color: #dc3545; color: white; width: auto;}
+        .lamp-box { border: 1px solid #eee; padding: 15px; margin-top: 15px; border-radius: 8px; }
+        .setting-box { background-color: #e9ecef; border: 2px dashed #adb5bd; }
+        #status { font-weight: bold; color: #dc3545; margin-bottom: 15px; font-size: 1.2em;}
+    </style>
+</head>
+<body>
+
+<div class="card">
+    <h2>🏠 Smart Home Pro</h2>
+    <div id="status">Status: Belum Terhubung</div>
+    
+    <input type="text" id="broker" value="test.mosquitto.org" placeholder="Alamat Broker">
+    <input type="number" id="port" value="8081" placeholder="Port WebSocket Aman">
+    <input type="text" id="topic" value="smarthome/gw/cmd" placeholder="Topik Perintah">
+    <button class="btn-konek" onclick="koneksiMQTT()">1. KONEK KE BROKER</button>
+
+    <div class="lamp-box setting-box">
+        <h3>⚙️ Setting Channel Lampu</h3>
+        <p style="font-size: 0.8em; color: #555;">Tentukan ID lampu fisik ke sistem virtual</p>
+        
+        <input type="number" id="mapLamp" placeholder="ID Lampu Virtual (Misal: 0)" min="0" max="8">
+        <select id="mapRole">
+            <option value="relay">Alat: Relay (On/Off)</option>
+            <option value="dimmer">Alat: Dimmer (Peredup)</option>
+        </select>
+        <input type="number" id="mapNode" placeholder="ID Node Fisik (Misal: 0 atau 1)" min="0">
+        <input type="number" id="mapPin" placeholder="Pin di Node (Misal: 1 atau 2)" min="1">
+        
+        <button class="btn-simpan" onclick="kirimMapping()">2. SIMPAN PEMETAAN KE ESP32</button>
+    </div>
+
+    <div class="lamp-box">
+        <h3>Lampu 0 (Dapur - Pendant)</h3>
+        <button class="btn-on" onclick="kirimPerintah(0, 255)">Nyala Penuh</button>
+        <button class="btn-on" style="background-color: #ffc107; color: black;" onclick="kirimPerintah(0, 128)">Redup</button>
+        <button class="btn-off" onclick="kirimPerintah(0, 0)">Matikan</button>
+    </div>
+
+    <div class="lamp-box">
+        <h3>Lampu 1 (Ruang Tamu - Ceiling)</h3>
+        <button class="btn-on" onclick="kirimPerintah(1, 255)">Nyala Penuh</button>
+        <button class="btn-off" onclick="kirimPerintah(1, 0)">Matikan</button>
+    </div>
+</div>
+
+<script>
+    let mqttClient;
+
+    function koneksiMQTT() {
+        const broker = document.getElementById("broker").value;
+        const port = Number(document.getElementById("port").value);
+        const clientId = "WebClient_" + Math.random().toString(16).substr(2, 8);
+
+        document.getElementById("status").innerText = "Menyambungkan...";
+        document.getElementById("status").style.color = "#ffc107"; 
+
+        mqttClient = new Paho.MQTT.Client(broker, port, clientId);
+
+        mqttClient.onConnectionLost = function (responseObject) {
+            document.getElementById("status").innerText = "Koneksi Putus!";
+            document.getElementById("status").style.color = "#dc3545"; 
+        };
+
+        const options = {
+            timeout: 3,
+            useSSL: true, // Wajib untuk port 8081 test.mosquitto.org
+            onSuccess: function () {
+                document.getElementById("status").innerText = "TERHUBUNG!";
+                document.getElementById("status").style.color = "#28a745"; 
+            },
+            onFailure: function (message) {
+                document.getElementById("status").innerText = "Gagal Konek!";
+                document.getElementById("status").style.color = "#dc3545"; 
+                alert("Koneksi Gagal! Pastikan internet stabil.");
+            }
+        };
+
+        mqttClient.connect(options);
+    }
+
+    // FUNGSI BARU: MENGIRIM PENGATURAN MAPPING
+    function kirimMapping() {
+        if (!mqttClient || !mqttClient.isConnected()) {
+            alert("Harap Konek ke Broker terlebih dahulu!");
+            return;
+        }
+
+        const topik = document.getElementById("topic").value;
+        const lamp = document.getElementById("mapLamp").value;
+        const role = document.getElementById("mapRole").value;
+        const node = document.getElementById("mapNode").value;
+        const pin = document.getElementById("mapPin").value;
+
+        // Cek apakah ada yang kosong
+        if (lamp === "" || node === "" || pin === "") {
+            alert("Lengkapi semua kolom setting channel!");
+            return;
+        }
+
+        // Format JSON untuk Mapping
+        const pesanJson = {
+            cmd: "map",
+            lamp: Number(lamp),
+            role: role,
+            node: Number(node),
+            pin: Number(pin)
+        };
+
+        const pesanMQTT = new Paho.MQTT.Message(JSON.stringify(pesanJson));
+        pesanMQTT.destinationName = topik;
+        mqttClient.send(pesanMQTT);
+        
+        alert(`Sukses! Pemetaan Lampu ${lamp} dikirim ke ESP32.`);
+    }
+
+    // FUNGSI MENGIRIM PERINTAH ON/OFF
+    function kirimPerintah(lampId, nilaiKecerahan) {
+        if (!mqttClient || !mqttClient.isConnected()) {
+            alert("Harap Konek ke Broker terlebih dahulu!");
+            return;
+        }
+
+        const topik = document.getElementById("topic").value;
+        const pesanJson = {
+            cmd: "set",
+            lamp: lampId,
+            v: nilaiKecerahan
+        };
+
+        const pesanMQTT = new Paho.MQTT.Message(JSON.stringify(pesanJson));
+        pesanMQTT.destinationName = topik;
+        mqttClient.send(pesanMQTT);
+    }
+</script>
+
+</body>
+</html>

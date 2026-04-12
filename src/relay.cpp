@@ -9,10 +9,11 @@
 #include <vector>
 #include "../include/config.h"
 
+
 // ==============================
 // GLOBAL
 // ==============================
-#define NODE_ID 1 // Pastikan ID ini berbeda dengan Node lainnya
+#define NODE_ID 2 // Pastikan ID ini berbeda dengan Node lainnya
 #define DEVICE_ROLE ROLE_RELAY 
 int CURRENT_LOG_LEVEL = 2;
 
@@ -223,13 +224,13 @@ void onRecv(const uint8_t *mac, const uint8_t *data, int len, espnow_frame_recv_
             int val = doc["v"];
             for (int i = 0; i < jumlahPinRelay; i++) updateRelay(i, val);
         } 
-        else if (cmd == "pair_start") {
-            pairingTarget = doc["ch"];
+        else if (cmd == "pair") {
+            pairingTarget = doc["p"]; // Diubah dari "ch" menjadi "p"
             pairState = PAIR_WAIT_RF;
             pairStartTime = millis();
             digitalWrite(STATUS_LED_PIN, HIGH);
-            Serial.println("[RF] Siap menerima sinyal remot baru...");
-        } 
+            Serial.printf("[RF] Siap menerima sinyal remot baru untuk Pin %d...\n", pairingTarget);
+        }
         else if (cmd == "rf") {
             uint32_t nilaiRF = doc["val"];
             Serial.printf("[NETWORK RF] Menerima ketukan remot %u dari WiFi!\n", nilaiRF);
