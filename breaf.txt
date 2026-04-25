@@ -1,0 +1,11 @@
+fitur dari sisi relay dan dimmer
+1. on dan OFF
+2. dimmer memiliki rentang untuk redup dan Terang
+3. memiliki feedback terhadap kondisi lampu saat ini
+4. ada receiver radio untuk on dan off lampu
+5. fitur pairing rf, reset modul, dan juga hapus pairing rf
+
+fitur gateway
+1. terkoneksi dengan espnow dengan setiap node
+2. terkoneksi dengan mqtt dan ota dengan internet
+3. memiliki fitur mapping lampu, fitur hapus mapping, pairing saklar

@@ -1,0 +1,47 @@
+=== DAFTAR SERIAL COMMAND NODE LCD ===
+Berikut adalah daftar perintah yang dapat dikirimkan melalui Serial Monitor (Baudrate 115200, akhiran \r\n atau Both NL & CR) ke node LCD.
+
+--- Kontrol Perangkat (Lampu & Grup) ---
+LAMP <lampId> <0|1|0-255>
+  Fungsi: Menghidupkan (255 / 1), mematikan (0), atau mengatur tingkat redup lampu (0-255) berdasarkan ID lampu.
+  Contoh: LAMP 0 255 (Menghidupkan lampu ID 0)
+
+GROUP <groupId> <0|1|0-255>
+  Fungsi: Menghidupkan atau mematikan seluruh lampu dalam satu grup secara serentak.
+  Contoh: GROUP 1 0 (Mematikan seluruh lampu di grup 1)
+
+SLIDER <sliderId> <0-255>
+  Fungsi: Mengatur nilai brightness dari sebuah slider zona ruangan.
+  Contoh: SLIDER 34 128 (Set brightness 50% untuk Master Zone)
+
+--- Konfigurasi Mapping di Gateway ---
+LOADMAP <lampId>
+  Fungsi: Meminta Gateway untuk mengirimkan konfigurasi map yang tersimpan untuk lampu tertentu. Data akan disimpan sementara (cache) di memori LCD.
+
+SAVEMAP <lampId> <role> <node> <pin> <group>
+  Fungsi: Menyimpan konfigurasi hardware ke suatu ID Lampu virtual di Gateway.
+  Contoh: SAVEMAP 0 relay 2 1 0 (Lampu 0 = module relay Node 2 Pin 1 Grup 0)
+
+CLEARMAP <lampId>
+  Fungsi: Menghapus/mengosongkan mapping untuk ID lampu tertentu dari Gateway.
+
+SHOWMAP
+  Fungsi: Menampilkan konfigurasi map (cache) yang sedang dimuat/aktif di layar LCD saat ini.
+
+--- Manajemen Sistem & Gateway ---
+PAIRGW       : Memerintahkan Gateway untuk masuk ke mode Pairing Node (terbuka untuk node baru) selama 60 detik.
+LISTNODE     : Meminta Gateway mencetak daftar semua node yang terdaftar/terhubung (dicetak ke layar/Serial).
+FACTORYALL   : Meminta Gateway untuk mengirimkan sinyal Factory Reset ke seluruh node, kemudian Gateway mereset dirinya sendiri.
+PAIRLCD      : Memulai proses scan WiFi dari LCD untuk mencari Gateway yang sedang berada di mode Pairing.
+CLEARALLSW   : Menghapus SELURUH memori remote RF433 di SEMUA modul aktuator secara global (seluruh rumah).
+
+--- Manajemen Node Aktuator (Target Berdasarkan Map yang di-Load) ---
+*Catatan: Jika param [lampId] dikosongkan, aksi akan memakai konfigurasi layar dari LOADMAP terakhir.*
+
+PAIRSW [lampId]       : Memerintahkan modul yang menaungi lampu terkait masuk mode Pairing Remote RF433.
+UNPAIRSW [lampId]     : Menghapus remote RF433 untuk channel/pin spesifik di modul lampu terkait.
+RESETNODE [lampId]    : Melakukan soft-restart/reboot pada modul lampu terkait.
+FACTORY [lampId]      : Melakukan Factory Reset (menghapus seluruh memori WiFi & RF) pada modul terkait.
+
+--- Lainnya ---
+HELP         : Menampilkan ringkasan seluruh perintah yang tersedia di Serial Monitor.
