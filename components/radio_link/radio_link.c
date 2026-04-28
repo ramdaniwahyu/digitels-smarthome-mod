@@ -128,7 +128,9 @@ static void rx_task(void *arg) {
     }
 }
 
-static void IRAM_ATTR on_send_cb(const uint8_t *mac_addr, esp_now_send_status_t status) {
+static void IRAM_ATTR on_send_cb(const esp_now_send_info_t *tx_info, esp_now_send_status_t status) {
+    (void)tx_info;
+    (void)status;
     s_ready_to_send = true;
 }
 

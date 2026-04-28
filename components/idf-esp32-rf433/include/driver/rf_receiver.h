@@ -16,6 +16,8 @@ extern "C" {
 #define RF_EVENT_STOP      BIT(RF_ACTION_STOP)
 #define RF_EVENT_CONTINUE  BIT(RF_ACTION_CONTINUE)
 
+struct parser_s;
+
 /**
 * @brief Data struct for code event
 */
@@ -71,6 +73,19 @@ esp_err_t rf_config(const rf_config_t *config);
 *     - ESP_OK Success
 */
 esp_err_t rf_driver_install(int intr_alloc_flags);
+
+/**
+* @brief Initialize RF driver with additional protocol parsers
+*
+* @param intr_alloc_flags Flags for the RF driver interrupt handler. Pass 0 for default flags.
+* @param parsers_num Number of custom parsers to add before starting the driver.
+* @param parsers Custom parser handles.
+*
+* @return
+*     - ESP_ERR_INVALID_ARG Parameter error
+*     - ESP_OK Success
+*/
+esp_err_t rf_driver_install_with_parsers(int intr_alloc_flags, int parsers_num, struct parser_s *parsers[]);
 
 /**
 * @brief Get events queue

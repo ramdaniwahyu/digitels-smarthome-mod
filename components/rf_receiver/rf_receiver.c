@@ -11,18 +11,8 @@
 
 // Menggunakan API bawaan idf-esp32-rf433
 #include "driver/rf_receiver.h"
+#include "rf433_pulse_parser.h"
 #include "rf433_types.h"
-
-// Deklarasi manual untuk mengakses pulse parser internal dari library idf-esp32-rf433
-typedef struct {
-    uint16_t id;
-    int sync_clk;
-    int bit_clk;
-    int code_bits_len;
-    bool inverted;
-} pulse_parser_config_t;
-
-extern parser_t *pulse_parser_new(const pulse_parser_config_t *config);
 
 #define TAG "RF_WRAP"
 #define RF_GPIO GPIO_NUM_25
@@ -80,7 +70,7 @@ bool rf_receiver_init(void) {
         pulse_parser_new(&cfg_proto4)
     };
 
-    err = rf_driver_install(3, parsers);
+    err = rf_driver_install_with_parsers(3, 3, parsers);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "rf_driver_install gagal: %d", err);
         return false;

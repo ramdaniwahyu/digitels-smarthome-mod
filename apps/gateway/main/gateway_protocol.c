@@ -658,3 +658,8 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
 
     cJSON_Delete(root);
 }
+
+void gw_protocol_set_pairing(bool enable) {
+    if (enable) start_pairing_mode();
+    else stop_pairing_mode();
+}

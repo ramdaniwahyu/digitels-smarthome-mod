@@ -1,15 +1,35 @@
 #include "crypto_port.h"
 
 #include <string.h>
-#include <mbedtls/aes.h>
+#include <psa/crypto.h>
 
-static uint8_t s_key[16];
+static psa_key_id_t s_key_id = PSA_KEY_ID_NULL;
 static bool s_inited = false;
 
 void crypto_port_init(const uint8_t *key16) {
     if (!key16) return;
-    memcpy(s_key, key16, 16);
-    s_inited = true;
+
+    s_inited = false;
+    if (s_key_id != PSA_KEY_ID_NULL) {
+        psa_destroy_key(s_key_id);
+        s_key_id = PSA_KEY_ID_NULL;
+    }
+
+    if (psa_crypto_init() != PSA_SUCCESS) {
+        return;
+    }
+
+    psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_ENCRYPT | PSA_KEY_USAGE_DECRYPT);
+    psa_set_key_algorithm(&attributes, PSA_ALG_ECB_NO_PADDING);
+    psa_set_key_type(&attributes, PSA_KEY_TYPE_AES);
+    psa_set_key_bits(&attributes, 128);
+
+    if (psa_import_key(&attributes, key16, 16, &s_key_id) == PSA_SUCCESS) {
+        s_inited = true;
+    }
+
+    psa_reset_key_attributes(&attributes);
 }
 
 int crypto_port_encrypt_padded(const char *plain, uint8_t *out, int out_sz) {
@@ -29,15 +49,20 @@ int crypto_port_encrypt_padded(const char *plain, uint8_t *out, int out_sz) {
         buf[i] = (uint8_t)pad;
     }
 
-    mbedtls_aes_context aes;
-    mbedtls_aes_init(&aes);
-    mbedtls_aes_setkey_enc(&aes, s_key, 128);
-
-    for (int i = 0; i < total; i += 16) {
-        mbedtls_aes_crypt_ecb(&aes, MBEDTLS_AES_ENCRYPT, buf + i, out + i);
+    size_t out_len = 0;
+    psa_status_t status = psa_cipher_encrypt(
+        s_key_id,
+        PSA_ALG_ECB_NO_PADDING,
+        buf,
+        (size_t)total,
+        out,
+        (size_t)out_sz,
+        &out_len
+    );
+    if (status != PSA_SUCCESS || out_len != (size_t)total) {
+        return -1;
     }
 
-    mbedtls_aes_free(&aes);
     return total;
 }
 
@@ -49,15 +74,19 @@ int crypto_port_decrypt_padded(const uint8_t *in, int in_len, char *out, int out
     uint8_t buf[256];
     memset(buf, 0, sizeof(buf));
 
-    mbedtls_aes_context aes;
-    mbedtls_aes_init(&aes);
-    mbedtls_aes_setkey_dec(&aes, s_key, 128);
-
-    for (int i = 0; i < in_len; i += 16) {
-        mbedtls_aes_crypt_ecb(&aes, MBEDTLS_AES_DECRYPT, in + i, buf + i);
+    size_t out_len = 0;
+    psa_status_t status = psa_cipher_decrypt(
+        s_key_id,
+        PSA_ALG_ECB_NO_PADDING,
+        in,
+        (size_t)in_len,
+        buf,
+        sizeof(buf),
+        &out_len
+    );
+    if (status != PSA_SUCCESS || out_len != (size_t)in_len) {
+        return -1;
     }
-
-    mbedtls_aes_free(&aes);
 
     memcpy(out, buf, in_len);
     out[in_len] = 0;

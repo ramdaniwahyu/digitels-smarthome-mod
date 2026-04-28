@@ -7,6 +7,10 @@
 #include "esp_log.h"
 #include "mqtt_client.h"
 #include "cJSON.h"
+#include "gateway_registry.h"
+#include "radio_link.h"
+
+extern void gw_protocol_set_pairing(bool enable);
 
 static const char *TAG = "GW_MQTT";
 
@@ -114,10 +118,10 @@ static void process_mqtt_command(const char *topic, const char *payload) {
 
     if (strncmp(topic, prefix, strlen(prefix)) != 0) {
         if (strcmp(topic, "home/cmd/gateway/pair/start") == 0) {
-            gw_mqtt_publish_pairing_state(1);
+            gw_protocol_set_pairing(true);
         }
         if (strcmp(topic, "home/cmd/gateway/pair/stop") == 0) {
-            gw_mqtt_publish_pairing_state(0);
+            gw_protocol_set_pairing(false);
         }
         return;
     }
@@ -153,6 +157,46 @@ static void process_mqtt_command(const char *topic, const char *payload) {
         int idx = atoi(suffix + 7);
         const char *act = strstr(suffix + 7, "/");
         if (act) handle_mqtt_map_rf(idx, act + 1, payload);
+        return;
+    }
+
+    // Format: TUS/cmd/node/<role>/<id>/<command>[/<param>]
+    // Contoh: TUS/cmd/node/dimmer/1/set/0 (Set channel 0), TUS/cmd/node/dimmer/1/pair/0 (Pair RF ch 0)
+    if (strncmp(suffix, "node/", 5) == 0) {
+        char role[16] = {0};
+        int node_id = 0;
+        char cmd[32] = {0};
+        int param = -1;
+        int parsed = sscanf(suffix + 5, "%15[^/]/%d/%31[^/]/%d", role, &node_id, cmd, &param);
+        
+        if (parsed >= 3) {
+            int idx = gw_find_node_by_role_id(role, node_id);
+            if (idx >= 0) {
+                node_entry_t *n = gw_node_at(idx);
+                if (n) {
+                    cJSON *cmd_out = cJSON_CreateObject();
+                    cJSON_AddStringToObject(cmd_out, "type", "cmd");
+                    cJSON_AddStringToObject(cmd_out, "from", "gw");
+                    cJSON_AddStringToObject(cmd_out, "to", role);
+                    cJSON_AddNumberToObject(cmd_out, "id", node_id);
+                    cJSON_AddStringToObject(cmd_out, "cmd", cmd);
+                    
+                    if (strcmp(cmd, "set") == 0 && parsed == 4) {
+                        cJSON_AddNumberToObject(cmd_out, "p", param);
+                        cJSON_AddNumberToObject(cmd_out, "v", parse_value_from_payload(payload));
+                    } else if (parsed == 4) {
+                        cJSON_AddNumberToObject(cmd_out, "p", param);
+                    }
+                    
+                    char *msg = cJSON_PrintUnformatted(cmd_out);
+                    cJSON_Delete(cmd_out);
+                    if (msg) {
+                        radio_link_send_queued(n->mac, msg, true);
+                        free(msg);
+                    }
+                }
+            }
+        }
         return;
     }
 }

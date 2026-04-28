@@ -15,11 +15,51 @@
 #include "esp_wifi.h"
 #include "esp_sntp.h"
 #include "esp_event.h"
+#include "driver/gpio.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #define GW_WIFI_CHANNEL 1
+#define PAIRING_BUTTON_GPIO     GPIO_NUM_0
+#define PAIRING_BUTTON_HOLD_MS  2000
 
 static uint8_t s_broadcast_mac[6] = {0xff,0xff,0xff,0xff,0xff,0xff};
 static uint8_t s_current_gw_channel = GW_WIFI_CHANNEL;
+
+static void button_task(void *arg) {
+    gpio_config_t io_conf = {
+        .pin_bit_mask = (1ULL << PAIRING_BUTTON_GPIO),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&io_conf);
+
+    uint32_t press_start_time = 0;
+    bool action_triggered = false;
+
+    printf("[GW] Button task started, monitoring GPIO%d for pairing\n", PAIRING_BUTTON_GPIO);
+
+    while (1) {
+        if (gpio_get_level(PAIRING_BUTTON_GPIO) == 0) { // Tombol ditekan (active low)
+            if (press_start_time == 0) {
+                press_start_time = xTaskGetTickCount() * portTICK_PERIOD_MS;
+                action_triggered = false;
+            } else {
+                uint32_t hold_duration = (xTaskGetTickCount() * portTICK_PERIOD_MS) - press_start_time;
+                if (hold_duration >= PAIRING_BUTTON_HOLD_MS && !action_triggered) {
+                    printf("[GW] Tombol pairing ditekan lama, mengaktifkan mode pairing...\n");
+                    action_triggered = true;
+                    gw_protocol_set_pairing(true);
+                }
+            }
+        } else {
+            press_start_time = 0;
+        }
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+}
 
 static const uint8_t s_aes_key[16] = {
     0x10, 0x22, 0x33, 0x44,
@@ -112,6 +152,8 @@ void app_main(void) {
     gw_rf_init();
     gw_rf_start();
     gw_sync_start();
+
+    xTaskCreate(button_task, "gw_button_task", 2048, NULL, 5, NULL);
 
     gw_print_registry();
 

@@ -27,41 +27,9 @@ static QueueHandle_t s_events_queue = NULL;
 static UBaseType_t s_parser_task_priority = 10;
 static uint8_t s_events_mask = RF_EVENT_START | RF_EVENT_CONTINUE | RF_EVENT_STOP;
 
-static parser_t *parsers[] = {
-#ifdef CONFIG_RF_MODULE_PROTOCOL_EV1527
-        NULL,
-#endif
-#ifdef CONFIG_RF_MODULE_PROTOCOL_KINGSERRY
-        NULL,
-#endif
-#ifdef CONFIG_RF_MODULE_PROTOCOL_2
-        NULL,
-#endif
-#ifdef CONFIG_RF_MODULE_PROTOCOL_3
-        NULL,
-#endif
-#ifdef CONFIG_RF_MODULE_PROTOCOL_4
-        NULL,
-#endif
-#ifdef CONFIG_RF_MODULE_PROTOCOL_5
-        NULL,
-#endif
-#ifdef CONFIG_RF_MODULE_PROTOCOL_HT6P20B
-        NULL,
-#endif
-#ifdef CONFIG_RF_MODULE_PROTOCOL_HS2303_PT
-        NULL,
-#endif
-#ifdef CONFIG_RF_MODULE_PROTOCOL_1BYONE
-        NULL,
-#endif
-#ifdef CONFIG_RF_MODULE_PROTOCOL_HT12E
-        NULL,
-#endif
-#ifdef CONFIG_RF_MODULE_PROTOCOL_SM5212
-        NULL,
-#endif
-};
+#define RF_MAX_PARSERS 16
+
+static parser_t *parsers[RF_MAX_PARSERS];
 static int parsers_num = 0;
 
 /*****************************************************************************
@@ -212,27 +180,30 @@ esp_err_t rf_config(const rf_config_t *config) {
     return ESP_OK;
 }
 
-void add_pulse_parser(const pulse_parser_config_t *config, const char *name) {
-    parser_t *parser = pulse_parser_new(config);
+static void add_parser(parser_t *parser, const char *name) {
     if (parser == NULL) {
         ESP_LOGE(TAG, "%s parser memory allocation error", name);
+    } else if (parsers_num >= RF_MAX_PARSERS) {
+        ESP_LOGE(TAG, "too many protocol parsers");
     } else {
         ESP_LOGI(TAG, "%s parser created", name);
         parsers[parsers_num++] = parser;
     }
 }
 
-void add_nec_parser() {
-    parser_t *parser = nec_parser_new();
-    if (parser == NULL) {
-        ESP_LOGE(TAG, "NEC parser memory allocation error");
-    } else {
-        ESP_LOGI(TAG, "NEC parser created");
-        parsers[parsers_num++] = parser;
-    }
+static void add_pulse_parser(const pulse_parser_config_t *config, const char *name) {
+    parser_t *parser = pulse_parser_new(config);
+    add_parser(parser, name);
 }
 
-esp_err_t rf_driver_install(int intr_alloc_flags) {
+#ifdef CONFIG_RF_MODULE_PROTOCOL_KINGSERRY
+static void add_nec_parser() {
+    parser_t *parser = nec_parser_new();
+    add_parser(parser, "NEC");
+}
+#endif
+
+static esp_err_t rf_driver_install_internal(int intr_alloc_flags, int custom_parsers_num, parser_t *custom_parsers[]) {
     RF_CHECK(s_events_queue == NULL, "driver already installed", ESP_ERR_INVALID_ARG);
 
     // create protocol parsers
@@ -289,6 +260,10 @@ esp_err_t rf_driver_install(int intr_alloc_flags) {
             .id = 0x5212, .sync_clk = 37, .bit_clk = 3, .code_bits_len = 24, .inverted = true,
     }, "SM5212");
 #endif
+    for (int n = 0; n < custom_parsers_num; n++) {
+        add_parser(custom_parsers[n], "CUSTOM");
+    }
+
     if (parsers_num == 0) {
         ESP_LOGW(TAG, "no protocols parsers created");
     }
@@ -310,4 +285,14 @@ esp_err_t rf_driver_install(int intr_alloc_flags) {
     ESP_ERROR_CHECK(gpio_install_isr_service(intr_alloc_flags));
     ESP_ERROR_CHECK(gpio_isr_handler_add(s_gpio_num, rf_isr_handler, NULL));
     return ESP_OK;
+}
+
+esp_err_t rf_driver_install(int intr_alloc_flags) {
+    return rf_driver_install_internal(intr_alloc_flags, 0, NULL);
+}
+
+esp_err_t rf_driver_install_with_parsers(int intr_alloc_flags, int custom_parsers_num, parser_t *custom_parsers[]) {
+    RF_CHECK(custom_parsers_num >= 0, "invalid parsers count", ESP_ERR_INVALID_ARG);
+    RF_CHECK(custom_parsers_num == 0 || custom_parsers != NULL, "invalid parsers", ESP_ERR_INVALID_ARG);
+    return rf_driver_install_internal(intr_alloc_flags, custom_parsers_num, custom_parsers);
 }
