@@ -1,0 +1,19 @@
+idf_component_register(
+    SRCS
+        "app_main.c"
+        "relay_logic.c"
+        "relay_store.c"
+    INCLUDE_DIRS
+        "."
+    REQUIRES
+        common_protocol
+        radio_link
+        storage_port
+        crypto_port
+        rf_receiver
+        esp_wifi
+        esp_event
+        esp_netif
+        nvs_flash
+        json
+)

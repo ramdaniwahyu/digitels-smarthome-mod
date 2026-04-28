@@ -1,0 +1,19 @@
+idf_component_register(
+    SRCS
+        "app_main.c"
+        "lcd_logic.c"
+        "lcd_store.c"
+    INCLUDE_DIRS
+        "."
+    REQUIRES
+        common_protocol
+        radio_link
+        storage_port
+        crypto_port
+        
+        esp_wifi
+        esp_event
+        esp_netif
+        nvs_flash
+        json
+)

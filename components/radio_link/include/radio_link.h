@@ -1,0 +1,26 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "esp_now.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef void (*radio_rx_handler_t)(const uint8_t *mac, const char *json_str);
+
+bool radio_link_init(uint8_t channel, radio_rx_handler_t handler);
+bool radio_link_restart(uint8_t channel);
+bool radio_link_set_channel(uint8_t channel);
+bool radio_link_add_peer(const uint8_t *mac);
+bool radio_link_remove_peer(const uint8_t *mac);
+
+bool radio_link_send_direct(const uint8_t *mac, const char *payload);
+bool radio_link_send_queued(const uint8_t *mac, const char *payload, bool high_priority);
+
+uint32_t radio_link_now_ms(void);
+
+#ifdef __cplusplus
+}
+#endif

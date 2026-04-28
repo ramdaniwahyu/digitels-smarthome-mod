@@ -1,0 +1,292 @@
+#include "radio_link.h"
+
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/queue.h"
+
+#include "esp_log.h"
+#include "esp_wifi.h"
+#include "esp_event.h"
+#include "esp_netif.h"
+
+#include "crypto_port.h"
+
+#define TAG "RADIO"
+
+#define RADIO_TX_QUEUE_LEN      64
+#define RADIO_RX_QUEUE_LEN      32
+#define RADIO_SEND_WAIT_MS      80
+
+typedef struct {
+    uint8_t mac[6];
+    char payload[256];
+    bool high_priority;
+} radio_tx_item_t;
+
+typedef struct {
+    uint8_t mac[6];
+    uint8_t data[256];
+    int len;
+} radio_rx_item_t;
+
+static QueueHandle_t s_tx_queue = NULL;
+static QueueHandle_t s_rx_queue = NULL;
+
+static volatile bool s_ready_to_send = true;
+static radio_rx_handler_t s_rx_handler = NULL;
+static uint8_t s_current_channel = 1;
+static bool s_wifi_ready = false;
+static bool s_espnow_ready = false;
+
+static uint32_t now_ms(void) {
+    return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+}
+
+uint32_t radio_link_now_ms(void) {
+    return now_ms();
+}
+
+static void wifi_init_once(void) {
+    if (s_wifi_ready) return;
+
+    esp_netif_init();
+    esp_event_loop_create_default();
+    esp_netif_create_default_wifi_sta();
+
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    esp_wifi_init(&cfg);
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    esp_wifi_start();
+    esp_wifi_set_ps(WIFI_PS_NONE);
+
+    s_wifi_ready = true;
+}
+
+static bool set_channel(uint8_t channel) {
+    if (!s_wifi_ready) wifi_init_once();
+
+    uint8_t primary;
+    wifi_second_chan_t second;
+    if (esp_wifi_get_channel(&primary, &second) == ESP_OK) {
+        if (primary == channel) return true;
+    }
+
+    esp_err_t err = esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE);
+    return err == ESP_OK;
+}
+
+bool radio_link_set_channel(uint8_t channel) {
+    s_current_channel = channel;
+    return set_channel(channel);
+}
+
+static void espnow_deinit_safe(void) {
+    if (s_espnow_ready) {
+        esp_now_deinit();
+        s_espnow_ready = false;
+    }
+}
+
+static void tx_task(void *arg) {
+    radio_tx_item_t item;
+    while (1) {
+        if (xQueueReceive(s_tx_queue, &item, portMAX_DELAY) == pdPASS) {
+            uint8_t out[256];
+            int len = crypto_port_encrypt_padded(item.payload, out, sizeof(out));
+            if (len <= 0) continue;
+
+            uint32_t start = now_ms();
+            while (!s_ready_to_send && (now_ms() - start) < RADIO_SEND_WAIT_MS) {
+                vTaskDelay(pdMS_TO_TICKS(1));
+            }
+
+            s_ready_to_send = false;
+            esp_err_t err = esp_now_send(item.mac, out, len);
+            if (err != ESP_OK) {
+                s_ready_to_send = true;
+                ESP_LOGW(TAG, "esp_now_send gagal: %d", err);
+            }
+        }
+    }
+}
+
+static void rx_task(void *arg) {
+    radio_rx_item_t item;
+    char json_str[256];
+
+    while (1) {
+        if (xQueueReceive(s_rx_queue, &item, portMAX_DELAY) == pdPASS) {
+            int n = crypto_port_decrypt_padded(item.data, item.len, json_str, sizeof(json_str));
+            if (n > 0 && s_rx_handler) {
+                s_rx_handler(item.mac, json_str);
+            }
+        }
+    }
+}
+
+static void IRAM_ATTR on_send_cb(const uint8_t *mac_addr, esp_now_send_status_t status) {
+    s_ready_to_send = true;
+}
+
+static void IRAM_ATTR on_recv_cb(const esp_now_recv_info_t *info, const uint8_t *data, int len) {
+    if (!info || !data || len <= 0 || len > 256) return;
+    if (!s_rx_queue) return;
+
+    radio_rx_item_t item;
+    memcpy(item.mac, info->src_addr, 6);
+    memcpy(item.data, data, len);
+    item.len = len;
+
+    BaseType_t hp = pdFALSE;
+    xQueueSendFromISR(s_rx_queue, &item, &hp);
+    if (hp == pdTRUE) {
+        portYIELD_FROM_ISR();
+    }
+}
+
+static bool espnow_init_on_current_channel(void) {
+    espnow_deinit_safe();
+
+    if (esp_now_init() != ESP_OK) {
+        ESP_LOGE(TAG, "esp_now_init gagal");
+        return false;
+    }
+
+    if (esp_now_register_send_cb(on_send_cb) != ESP_OK) {
+        ESP_LOGE(TAG, "register send cb gagal");
+        esp_now_deinit();
+        return false;
+    }
+
+    if (esp_now_register_recv_cb(on_recv_cb) != ESP_OK) {
+        ESP_LOGE(TAG, "register recv cb gagal");
+        esp_now_deinit();
+        return false;
+    }
+
+    s_espnow_ready = true;
+    return true;
+}
+
+bool radio_link_init(uint8_t channel, radio_rx_handler_t handler) {
+    s_rx_handler = handler;
+    s_current_channel = channel;
+
+    wifi_init_once();
+
+    if (!set_channel(channel)) {
+        ESP_LOGE(TAG, "set channel gagal: %u", channel);
+        return false;
+    }
+
+    if (!espnow_init_on_current_channel()) {
+        return false;
+    }
+
+    if (!s_tx_queue) {
+        s_tx_queue = xQueueCreate(RADIO_TX_QUEUE_LEN, sizeof(radio_tx_item_t));
+    }
+    if (!s_rx_queue) {
+        s_rx_queue = xQueueCreate(RADIO_RX_QUEUE_LEN, sizeof(radio_rx_item_t));
+    }
+
+    static bool tasks_started = false;
+    if (!tasks_started) {
+        xTaskCreate(tx_task, "radio_tx", 4096, NULL, 5, NULL);
+        xTaskCreate(rx_task, "radio_rx", 4096, NULL, 5, NULL);
+        tasks_started = true;
+    }
+
+    ESP_LOGI(TAG, "radio_link init OK ch=%u", channel);
+    return true;
+}
+
+bool radio_link_restart(uint8_t channel) {
+    s_current_channel = channel;
+
+    wifi_init_once();
+
+    esp_now_deinit();
+    s_espnow_ready = false;
+
+    vTaskDelay(pdMS_TO_TICKS(10));
+
+    if (!set_channel(channel)) {
+        ESP_LOGE(TAG, "restart set channel gagal: %u", channel);
+        return false;
+    }
+
+    if (!espnow_init_on_current_channel()) {
+        return false;
+    }
+
+    ESP_LOGI(TAG, "radio_link restart OK ch=%u", channel);
+    return true;
+}
+
+bool radio_link_add_peer(const uint8_t *mac) {
+    if (!mac) return false;
+
+    if (esp_now_is_peer_exist(mac)) return true;
+
+    esp_now_peer_info_t peer;
+    memset(&peer, 0, sizeof(peer));
+    memcpy(peer.peer_addr, mac, 6);
+    peer.channel = 0;
+    peer.ifidx = WIFI_IF_STA;
+    peer.encrypt = false;
+
+    esp_err_t err = esp_now_add_peer(&peer);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "add peer gagal: %d", err);
+        return false;
+    }
+
+    return true;
+}
+
+bool radio_link_remove_peer(const uint8_t *mac) {
+    if (!mac) return false;
+    if (!esp_now_is_peer_exist(mac)) return true;
+
+    return esp_now_del_peer(mac) == ESP_OK;
+}
+
+bool radio_link_send_direct(const uint8_t *mac, const char *payload) {
+    if (!mac || !payload) return false;
+
+    uint8_t out[256];
+    int len = crypto_port_encrypt_padded(payload, out, sizeof(out));
+    if (len <= 0) return false;
+
+    uint32_t start = now_ms();
+    while (!s_ready_to_send && (now_ms() - start) < RADIO_SEND_WAIT_MS) {
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+
+    s_ready_to_send = false;
+    esp_err_t err = esp_now_send(mac, out, len);
+    if (err != ESP_OK) {
+        s_ready_to_send = true;
+        ESP_LOGW(TAG, "send direct gagal: %d", err);
+        return false;
+    }
+
+    return true;
+}
+
+bool radio_link_send_queued(const uint8_t *mac, const char *payload, bool high_priority) {
+    if (!mac || !payload || !s_tx_queue) return false;
+
+    radio_tx_item_t item;
+    memset(&item, 0, sizeof(item));
+    memcpy(item.mac, mac, 6);
+    strncpy(item.payload, payload, sizeof(item.payload) - 1);
+    item.high_priority = high_priority;
+
+    return xQueueSend(s_tx_queue, &item, pdMS_TO_TICKS(80)) == pdPASS;
+}
