@@ -252,6 +252,16 @@ static void start_pairing_mode(void) {
     s_pairing_mode = true;
     s_pairing_end_ms = radio_link_now_ms() + PAIRING_DURATION_MS;
     gw_mqtt_publish_pairing_state(1);
+
+    /* Broadcast a pairing request so unpaired nodes quickly capture the gateway MAC and pair */
+    uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
+    cJSON *req = proto_make_req("gw", "all", 0);
+    char *msg = proto_print_unformatted(req);
+    cJSON_Delete(req);
+    if (msg) {
+        radio_link_send_queued(bcast, msg, true);
+        free(msg);
+    }
 }
 
 static void stop_pairing_mode(void) {

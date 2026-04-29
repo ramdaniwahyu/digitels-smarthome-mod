@@ -24,8 +24,6 @@ static bool s_rf_pairing_mode = false;
 static int s_rf_pairing_channel = -1;
 static uint32_t s_rf_pairing_timeout = 0;
 
-extern bool radio_link_restart(int channel);
-
 typedef struct {
     uint8_t mac[6];
     char json_str[256];
@@ -120,24 +118,30 @@ static void node_rx_task(void *arg) {
             cJSON *root = cJSON_Parse(item.json_str);
             if (root) {
                 cJSON *jtype = cJSON_GetObjectItem(root, "type");
-                if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "req") == 0) {
-                    cJSON *jfrom = cJSON_GetObjectItem(root, "from");
-                    if (cJSON_IsString(jfrom) && strcmp(jfrom->valuestring, "gw") == 0 && !s_gw_paired) {
-                        memcpy(s_gw_mac, item.mac, 6);
-                        s_gw_paired = true;
-                        node_storage_save_gw_mac(s_gw_mac);
-                        node_storage_save_gw_channel(s_current_channel); // Kunci channel ini!
-                        radio_link_add_peer(s_gw_mac);
-                        ESP_LOGI(TAG, "Berhasil Pairing ke Gateway di Channel %d!", s_current_channel);
-                    }
+                cJSON *jcmd = cJSON_GetObjectItem(root, "cmd");
+                cJSON *jfrom = cJSON_GetObjectItem(root, "from");
+
+                /* Pairing: gateway sends a cmd with cmd=="req". Accept it and save gateway MAC */
+                if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0 &&
+                    cJSON_IsString(jcmd) && strcmp(jcmd->valuestring, "req") == 0 &&
+                    cJSON_IsString(jfrom) && strcmp(jfrom->valuestring, "gw") == 0 &&
+                    !s_gw_paired) {
+
+                    memcpy(s_gw_mac, item.mac, 6);
+                    s_gw_paired = true;
+                    node_storage_save_gw_mac(s_gw_mac);
+                    node_storage_save_gw_channel(s_current_channel); // Kunci channel ini!
+                    radio_link_add_peer(s_gw_mac);
+                    ESP_LOGI(TAG, "Berhasil Pairing ke Gateway di Channel %d!", s_current_channel);
                 }
-                
+
+                /* Command execution only from paired gateway */
                 if (s_gw_paired && memcmp(s_gw_mac, item.mac, 6) == 0) {
-                    cJSON *jcmd = cJSON_GetObjectItem(root, "cmd");
                     if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0 && cJSON_IsString(jcmd)) {
                         execute_cmd(jcmd->valuestring, root);
                     }
                 }
+
                 cJSON_Delete(root);
             }
         }
@@ -145,12 +149,14 @@ static void node_rx_task(void *arg) {
 }
 
 static void node_tick_task(void *arg) {
+    uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
     while (1) {
         if (!s_gw_paired) {
             s_current_channel++;
             if (s_current_channel > 13) s_current_channel = 1;
             ESP_LOGI(TAG, "Mencari gateway di channel %d...", s_current_channel);
             radio_link_restart(s_current_channel);
+            radio_link_add_peer(bcast);
             vTaskDelay(pdMS_TO_TICKS(100)); // Beri waktu chip radio mengunci frekuensi
             send_hello_packet();
             vTaskDelay(pdMS_TO_TICKS(900)); // Pindah channel setiap 1 detik
@@ -173,12 +179,17 @@ void node_protocol_init(void) {
     }
     if (node_storage_load_gw_mac(s_gw_mac)) {
         s_gw_paired = true;
-        radio_link_add_peer(s_gw_mac);
     }
     node_storage_load_rf(s_rf_routes);
 }
 
 void node_protocol_start(void) {
+    uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
+    radio_link_add_peer(bcast);
+    if (s_gw_paired) {
+        radio_link_add_peer(s_gw_mac);
+    }
+
     xTaskCreate(node_rx_task, "node_rx", 4096, NULL, 6, NULL);
     xTaskCreate(node_tick_task, "node_tick", 4096, NULL, 5, NULL);
 }
