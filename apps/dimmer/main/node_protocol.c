@@ -202,7 +202,21 @@ void node_protocol_process_json(const uint8_t *mac, const char *json_str) {
 }
 
 void node_protocol_process_rf(uint32_t code) {
-    // ... [Logika RF lokal seperti dibahas, potong kode demi responsivitas] ...
+    if (s_rf_pairing_mode) {
+        for (int i = 0; i < MAX_LOCAL_RF_ROUTES; i++) {
+            if (!s_rf_routes[i].used) {
+                s_rf_routes[i].used = true;
+                s_rf_routes[i].channel = s_rf_pairing_channel;
+                s_rf_routes[i].code = code;
+                node_storage_save_rf(s_rf_routes);
+                ESP_LOGI(TAG, "RF Code %lu dipasangkan ke channel %d", code, s_rf_pairing_channel);
+                s_rf_pairing_mode = false;
+                break;
+            }
+        }
+        return; // Hentikan proses jika sedang mode pairing
+    }
+
     for (int i = 0; i < MAX_LOCAL_RF_ROUTES; i++) {
         if (s_rf_routes[i].used && s_rf_routes[i].code == code) {
             int target = dimmer_pwm_get(s_rf_routes[i].channel) > 0 ? 0 : 255;
@@ -211,4 +225,11 @@ void node_protocol_process_rf(uint32_t code) {
             break;
         }
     }
+}
+
+void node_protocol_start_rf_pairing(int channel) {
+    s_rf_pairing_mode = true;
+    s_rf_pairing_channel = channel;
+    s_rf_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(60000);
+    ESP_LOGI(TAG, "Mode Pairing RF Aktif untuk Channel %d (via Tombol)", channel);
 }

@@ -11,8 +11,6 @@
 
 // Menggunakan API bawaan idf-esp32-rf433
 #include "driver/rf_receiver.h"
-#include "rf433_pulse_parser.h"
-#include "rf433_types.h"
 
 #define TAG "RF_WRAP"
 #define RF_GPIO GPIO_NUM_25
@@ -36,41 +34,7 @@ bool rf_receiver_init(void) {
         return false;
     }
 
-    // --- INJEKSI PROTOKOL CUSTOM ---
-    // Protokol 1 & 2 (Sync {1,31}=32, Bit {1,3}/{3,1}=4)
-    static const pulse_parser_config_t cfg_proto1 = {
-        .id = 1,
-        .sync_clk = 32,
-        .bit_clk = 4,
-        .code_bits_len = 24,
-        .inverted = false
-    };
-
-    // Protokol 3 (Sync {1,10}=11, Bit {1,3}/{3,1}=4)
-    static const pulse_parser_config_t cfg_proto3 = {
-        .id = 3,
-        .sync_clk = 11,
-        .bit_clk = 4,
-        .code_bits_len = 24,
-        .inverted = false
-    };
-
-    // Protokol 4 Super Custom (Sync {30,71}=101, Bit {4,11}/{9,6}=15)
-    static const pulse_parser_config_t cfg_proto4 = {
-        .id = 4,
-        .sync_clk = 101,
-        .bit_clk = 15,
-        .code_bits_len = 24,
-        .inverted = false
-    };
-
-    parser_t *parsers[] = {
-        pulse_parser_new(&cfg_proto1),
-        pulse_parser_new(&cfg_proto3),
-        pulse_parser_new(&cfg_proto4)
-    };
-
-    err = rf_driver_install_with_parsers(3, 3, parsers);
+    err = rf_driver_install(0); // Menggunakan protokol bawaan Kconfig
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "rf_driver_install gagal: %d", err);
         return false;
@@ -97,8 +61,15 @@ bool rf_receiver_available(void) {
     if (s_has_event) return true;
 
     if (xQueueReceive(s_events, &s_last_event, portMAX_DELAY) == pdPASS) {
-        s_has_event = true;
-        return true;
+        // Hanya ambil event START (pertama kali ditekan) untuk mencegah eksekusi berulang (double toggle)
+        if (s_last_event.action == RF_ACTION_START) {
+            ESP_LOGI(TAG, "RF Sinyal Diterima! Code: %llu", s_last_event.raw_code);
+            s_has_event = true;
+            return true;
+        } else {
+            // Abaikan aksi CONTINUE / STOP
+            return false;
+        }
     }
 
     return false;
@@ -112,6 +83,11 @@ uint32_t rf_receiver_read(void) {
 uint16_t rf_receiver_protocol(void) {
     if (!s_has_event) return 0;
     return s_last_event.protocol;
+}
+
+uint8_t rf_receiver_bits(void) {
+    if (!s_has_event) return 0;
+    return s_last_event.bits;
 }
 
 void rf_receiver_reset(void) {

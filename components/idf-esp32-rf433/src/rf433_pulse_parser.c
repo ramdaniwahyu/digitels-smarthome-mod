@@ -83,7 +83,7 @@ static inline bool parse_next_tick(pulse_parser_t *p,  rf_event_t *event) {
         p->runtime.captured.data |= 0x1;
     }
     p->runtime.captured.bits++;  // potentially, we can capture more bits than needed due to noise (e.g. sync missed)
-    if (p->runtime.captured.bits > p->config.code_bits_len) {  // data overflow
+    if (p->runtime.captured.bits > 64) {  // data overflow
         return reset(&p->runtime, event);
     }
     return false;

@@ -20,9 +20,7 @@ static const char *TAG = "rf433";
     }
 
 static gpio_num_t s_gpio_num = GPIO_NUM_NC;
-static size_t s_pulses_queue_size = 256;
 static size_t s_events_queue_size = 5;
-static QueueHandle_t s_pulses_queue = NULL;
 static QueueHandle_t s_events_queue = NULL;
 static UBaseType_t s_parser_task_priority = 10;
 static uint8_t s_events_mask = RF_EVENT_START | RF_EVENT_CONTINUE | RF_EVENT_STOP;
@@ -32,39 +30,7 @@ static uint8_t s_events_mask = RF_EVENT_START | RF_EVENT_CONTINUE | RF_EVENT_STO
 static parser_t *parsers[RF_MAX_PARSERS];
 static int parsers_num = 0;
 
-/*****************************************************************************
- * Task for parsing pulses from RF module
- *****************************************************************************/
 
-static void IRAM_ATTR rf_parser_task(void *arg) {
-    ESP_LOGI(TAG, "start parsers task");
-
-    pulse_t pulse;
-    rf_event_t event;
-    bool queue_full = false;
-    for (;;) {
-        if (xQueueReceive(s_pulses_queue, &pulse, portMAX_DELAY)) {
-            // feed pulses to protocol parsers
-            for (int n = 0; n < parsers_num; n++) {
-                if (parsers[n]->input(parsers[n], &pulse, &event)) {
-                    if (!(s_events_mask & BIT(event.action))) {
-                        continue;
-                    }
-                    UBaseType_t res = xQueueSend(s_events_queue, &event, 500 / portTICK_PERIOD_MS);
-                    if (res == pdFALSE) {
-                        if (!queue_full) {
-                            ESP_LOGE(TAG, "events queue is full");
-                        }
-                        queue_full = true;
-                    } else {
-                        queue_full = false;
-                    }
-                }
-            }
-        }
-    }
-    vTaskDelete(NULL);
-}
 
 /*****************************************************************************
  * Interrupt for getting pulses from RF module
@@ -75,7 +41,6 @@ static void IRAM_ATTR rf_isr_handler(void *arg) {
     static int last_level = -1;
     static uint32_t valid_pulse_start = 0;
     static int valid_level = -1;
-    static bool queue_full = false;
 
     uint32_t now_us = esp_timer_get_time();
     int level = gpio_get_level(s_gpio_num);
@@ -96,15 +61,13 @@ static void IRAM_ATTR rf_isr_handler(void *arg) {
     last_edge_time = now_us;
     last_level = level;
 
-    // --- TRUE HARDWARE-LIKE DEBOUNCE FILTER ---
-    // Mengabaikan noise < 80us secara utuh. Algoritma ini "menjahit" glitch
-    // sehingga urutan High/Low sinyal saklar kinetik asli dijamin tidak rusak.
-    if (duration < 80) {
+    // Filter noise mikroskopik (< 5us) yang mungkin di-generate oleh jitter IO ESP32 sendiri
+    // Tanpa filter agresif agar sinyal asli tidak hancur saat ada dip/noise kecil.
+    if (duration < 5) {
         return;
     }
 
     if (valid_level == level) {
-        // Glitch (noise SYN480R) berhasil diredam dan level tegangan kembali ke state valid.
         return;
     }
 
@@ -116,20 +79,16 @@ static void IRAM_ATTR rf_isr_handler(void *arg) {
     valid_pulse_start = now_us;
 
     BaseType_t hp_task_awoken = pdFALSE;
+    rf_event_t event;
 
-    if (queue_full) {
-        pulse_t reset_pulse = { .time_us = 0, .level = 0 };
-        xQueueSendFromISR(s_pulses_queue, &reset_pulse, &hp_task_awoken);
-    }
-
-    BaseType_t res = xQueueSendFromISR(s_pulses_queue, &pulse, &hp_task_awoken);
-    if (res == pdFALSE) {
-        if (!queue_full) { // report only once
-            esp_rom_printf("%s: pulses queue is full\n", TAG);
+    // Parse langsung di dalam ISR (seperti rc-switch asli)
+    // Ini menghilangkan bottleneck FreeRTOS queue yang bisa overflow saat noise tinggi.
+    for (int n = 0; n < parsers_num; n++) {
+        if (parsers[n]->input(parsers[n], &pulse, &event)) {
+            if ((s_events_mask & BIT(event.action))) {
+                xQueueSendFromISR(s_events_queue, &event, &hp_task_awoken);
+            }
         }
-        queue_full = true;
-    } else {
-        queue_full = false;
     }
 
     if (hp_task_awoken) {
@@ -167,16 +126,13 @@ esp_err_t rf_config(const rf_config_t *config) {
     if (config->events_queue_size != 0) {
         s_events_queue_size = config->events_queue_size;
     }
-    if (config->pulses_queue_size != 0) {
-        s_pulses_queue_size = config->pulses_queue_size;
-    }
     if (config->parser_task_priority != 0) {
         s_parser_task_priority = config->parser_task_priority;
     }
     s_events_mask = config->events;
 
-    ESP_LOGI(TAG, "Pulses queue: %d | Events queue: %d | Events Mask: 0x%01x",
-             config->pulses_queue_size, config->events_queue_size, s_events_mask);
+    ESP_LOGI(TAG, "Events queue: %d | Events Mask: 0x%01x",
+             config->events_queue_size, s_events_mask);
     return ESP_OK;
 }
 
@@ -270,16 +226,6 @@ static esp_err_t rf_driver_install_internal(int intr_alloc_flags, int custom_par
 
     // create events queue
     s_events_queue = xQueueCreate(s_events_queue_size, sizeof(rf_event_t));
-    s_pulses_queue = xQueueCreate(s_pulses_queue_size, sizeof(pulse_t));
-
-    // start parsers task
-#ifdef CONFIG_RF_MODULE_TASK_PINNED_TO_CORE
-    xTaskCreatePinnedToCore(rf_parser_task, "rf_parser",
-            2048, NULL, s_parser_task_priority, NULL, CONFIG_RF_MODULE_TASK_PINNED_TO_CORE);
-#else
-    xTaskCreate(rf_parser_task, "rf_parser",
-                2048, NULL, s_parser_task_priority, NULL);
-#endif // CONFIG_RF_MODULE_TASK_PINNED_TO_CORE
 
     // setup GPIO interrupt
     ESP_ERROR_CHECK(gpio_install_isr_service(intr_alloc_flags));

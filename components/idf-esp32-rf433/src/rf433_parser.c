@@ -75,7 +75,7 @@ inline parser_pulse_action_t next_pulse(parser_runtime_t *p, const pulse_t *puls
  *    true if event prepared
  */
 inline bool register_code(parser_runtime_t *p, rf_event_t *event) {
-    if (p->captured.bits != p->config.code_bits_len) {
+    if (p->captured.bits < 10) {
         return false; // usually that means we must reset the state
     }
     if (p->codes_num == 0) {
