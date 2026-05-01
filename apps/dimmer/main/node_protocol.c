@@ -74,6 +74,14 @@ void node_protocol_reset_pairing(void) {
     send_hello_packet();
 }
 
+void node_protocol_reset_all_rf(void) {
+    for (int i = 0; i < MAX_LOCAL_RF_ROUTES; i++) {
+        s_rf_routes[i].used = false;
+    }
+    node_storage_save_rf(s_rf_routes);
+    ESP_LOGI(TAG, "Semua pairing RF Saklar Kinetik telah dihapus!");
+}
+
 static void execute_cmd(const char *cmd, cJSON *root) {
     if (strcmp(cmd, "set") == 0) {
         int p = cJSON_GetObjectItem(root, "p") ? cJSON_GetObjectItem(root, "p")->valueint : -1;
@@ -203,15 +211,29 @@ void node_protocol_process_json(const uint8_t *mac, const char *json_str) {
 
 void node_protocol_process_rf(uint32_t code) {
     if (s_rf_pairing_mode) {
+        bool updated = false;
         for (int i = 0; i < MAX_LOCAL_RF_ROUTES; i++) {
-            if (!s_rf_routes[i].used) {
-                s_rf_routes[i].used = true;
+            if (s_rf_routes[i].used && s_rf_routes[i].code == code) {
                 s_rf_routes[i].channel = s_rf_pairing_channel;
-                s_rf_routes[i].code = code;
                 node_storage_save_rf(s_rf_routes);
-                ESP_LOGI(TAG, "RF Code %lu dipasangkan ke channel %d", code, s_rf_pairing_channel);
+                ESP_LOGI(TAG, "RF Code %lu diupdate ke channel %d", code, s_rf_pairing_channel);
                 s_rf_pairing_mode = false;
+                updated = true;
                 break;
+            }
+        }
+        
+        if (!updated) {
+            for (int i = 0; i < MAX_LOCAL_RF_ROUTES; i++) {
+                if (!s_rf_routes[i].used) {
+                    s_rf_routes[i].used = true;
+                    s_rf_routes[i].channel = s_rf_pairing_channel;
+                    s_rf_routes[i].code = code;
+                    node_storage_save_rf(s_rf_routes);
+                    ESP_LOGI(TAG, "RF Code %lu dipasangkan ke channel %d", code, s_rf_pairing_channel);
+                    s_rf_pairing_mode = false;
+                    break;
+                }
             }
         }
         return; // Hentikan proses jika sedang mode pairing

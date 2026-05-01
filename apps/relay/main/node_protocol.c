@@ -1,0 +1,259 @@
+#include "node_protocol.h"
+#include "node_storage.h"
+#include "relay_gpio.h"
+#include "radio_link.h"
+#include "cJSON.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/queue.h"
+#include "esp_log.h"
+#include "esp_system.h"
+#include <string.h>
+
+#ifndef CONFIG_DIGITELS_NODE_ID
+#define CONFIG_DIGITELS_NODE_ID 1
+#endif
+
+static const char *TAG = "RELAY_PROTO";
+static uint8_t s_gw_mac[6] = {0};
+static bool s_gw_paired = false;
+static uint8_t s_current_channel = 1;
+
+static node_rf_route_t s_rf_routes[MAX_LOCAL_RF_ROUTES];
+static bool s_rf_pairing_mode = false;
+static int s_rf_pairing_channel = -1;
+static uint32_t s_rf_pairing_timeout = 0;
+
+typedef struct {
+    uint8_t mac[6];
+    char json_str[256];
+} node_rx_item_t;
+
+static QueueHandle_t s_node_rx_queue = NULL;
+
+void node_protocol_send_status(void) {
+    if (!s_gw_paired) return;
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "type", "status");
+    cJSON_AddStringToObject(root, "from", "relay");
+    cJSON_AddNumberToObject(root, "id", CONFIG_DIGITELS_NODE_ID);
+    
+    cJSON *arr = cJSON_AddArrayToObject(root, "ch");
+    for (int i = 0; i < RELAY_CHANNELS; i++) {
+        cJSON *item = cJSON_CreateObject();
+        cJSON_AddNumberToObject(item, "p", i);
+        cJSON_AddNumberToObject(item, "v", relay_gpio_get(i));
+        cJSON_AddItemToArray(arr, item);
+    }
+
+    char *msg = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (msg) {
+        radio_link_send_queued(s_gw_mac, msg, false);
+        cJSON_free(msg);
+    }
+}
+
+static void send_hello_packet(void) {
+    uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "hello", true);
+    cJSON_AddStringToObject(root, "role", "relay");
+    cJSON_AddNumberToObject(root, "node", CONFIG_DIGITELS_NODE_ID);
+    char *msg = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (msg) { radio_link_send_queued(bcast, msg, false); cJSON_free(msg); }
+}
+
+void node_protocol_reset_pairing(void) {
+    node_storage_erase_gw_mac();
+    s_gw_paired = false;
+    memset(s_gw_mac, 0, 6);
+    ESP_LOGI(TAG, "Pairing di-reset secara halus. Mengirim broadcast hello...");
+    send_hello_packet();
+}
+
+void node_protocol_reset_all_rf(void) {
+    for (int i = 0; i < MAX_LOCAL_RF_ROUTES; i++) {
+        s_rf_routes[i].used = false;
+    }
+    node_storage_save_rf(s_rf_routes);
+    ESP_LOGI(TAG, "Semua pairing RF Saklar Kinetik telah dihapus!");
+}
+
+static void execute_cmd(const char *cmd, cJSON *root) {
+    if (strcmp(cmd, "set") == 0) {
+        int p = cJSON_GetObjectItem(root, "p") ? cJSON_GetObjectItem(root, "p")->valueint : -1;
+        int v = cJSON_GetObjectItem(root, "v") ? cJSON_GetObjectItem(root, "v")->valueint : -1;
+        if (p >= 0 && v >= 0) {
+            relay_gpio_set(p, v);
+            node_protocol_send_status();
+        }
+    } else if (strcmp(cmd, "reset") == 0) {
+        esp_restart();
+    } else if (strcmp(cmd, "factory_reset") == 0) {
+        node_storage_factory_reset();
+        esp_restart();
+    } else if (strcmp(cmd, "unpair_gw") == 0) {
+        node_protocol_reset_pairing(); // Gunakan soft reset alih-alih restart hardware
+    } else if (strcmp(cmd, "pair") == 0) { // Pair RF
+        int p = cJSON_GetObjectItem(root, "p") ? cJSON_GetObjectItem(root, "p")->valueint : -1;
+        if (p >= 0) {
+            s_rf_pairing_mode = true;
+            s_rf_pairing_channel = p;
+            s_rf_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(60000);
+            ESP_LOGI(TAG, "Mode Pairing RF Aktif untuk Channel %d", p);
+        }
+    } else if (strcmp(cmd, "unpair") == 0) { // Unpair RF ch
+        int p = cJSON_GetObjectItem(root, "p") ? cJSON_GetObjectItem(root, "p")->valueint : -1;
+        if (p >= 0) {
+            for (int i = 0; i < MAX_LOCAL_RF_ROUTES; i++) {
+                if (s_rf_routes[i].used && s_rf_routes[i].channel == p) s_rf_routes[i].used = false;
+            }
+            node_storage_save_rf(s_rf_routes);
+        }
+    } else if (strcmp(cmd, "unpair_all") == 0) {
+        for (int i = 0; i < MAX_LOCAL_RF_ROUTES; i++) s_rf_routes[i].used = false;
+        node_storage_save_rf(s_rf_routes);
+    }
+}
+
+static void node_rx_task(void *arg) {
+    node_rx_item_t item;
+    while (1) {
+        if (xQueueReceive(s_node_rx_queue, &item, portMAX_DELAY) == pdPASS) {
+            cJSON *root = cJSON_Parse(item.json_str);
+            if (root) {
+                cJSON *jtype = cJSON_GetObjectItem(root, "type");
+                cJSON *jcmd = cJSON_GetObjectItem(root, "cmd");
+                cJSON *jfrom = cJSON_GetObjectItem(root, "from");
+
+                /* Pairing: gateway sends a cmd with cmd=="req". Accept it and save gateway MAC */
+                if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0 &&
+                    cJSON_IsString(jcmd) && strcmp(jcmd->valuestring, "req") == 0 &&
+                    cJSON_IsString(jfrom) && strcmp(jfrom->valuestring, "gw") == 0 &&
+                    !s_gw_paired) {
+
+                    memcpy(s_gw_mac, item.mac, 6);
+                    s_gw_paired = true;
+                    node_storage_save_gw_mac(s_gw_mac);
+                    node_storage_save_gw_channel(s_current_channel); // Kunci channel ini!
+                    radio_link_add_peer(s_gw_mac);
+                    ESP_LOGI(TAG, "Berhasil Pairing ke Gateway di Channel %d!", s_current_channel);
+                }
+
+                /* Command execution only from paired gateway */
+                if (s_gw_paired && memcmp(s_gw_mac, item.mac, 6) == 0) {
+                    if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0 && cJSON_IsString(jcmd)) {
+                        execute_cmd(jcmd->valuestring, root);
+                    }
+                }
+
+                cJSON_Delete(root);
+            }
+        }
+    }
+}
+
+static void node_tick_task(void *arg) {
+    uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
+    while (1) {
+        if (!s_gw_paired) {
+            s_current_channel++;
+            if (s_current_channel > 13) s_current_channel = 1;
+            ESP_LOGI(TAG, "Mencari gateway di channel %d...", s_current_channel);
+            radio_link_restart(s_current_channel);
+            radio_link_add_peer(bcast);
+            vTaskDelay(pdMS_TO_TICKS(100)); // Beri waktu chip radio mengunci frekuensi
+            send_hello_packet();
+            vTaskDelay(pdMS_TO_TICKS(900)); // Pindah channel setiap 1 detik
+        } else {
+            node_protocol_send_status();
+            vTaskDelay(pdMS_TO_TICKS(30000));
+        }
+
+        if (s_rf_pairing_mode && xTaskGetTickCount() > s_rf_pairing_timeout) {
+            s_rf_pairing_mode = false;
+            ESP_LOGW(TAG, "Timeout Pairing RF");
+        }
+    }
+}
+
+void node_protocol_init(void) {
+    s_node_rx_queue = xQueueCreate(16, sizeof(node_rx_item_t));
+    if (!node_storage_load_gw_channel(&s_current_channel)) {
+        s_current_channel = 1;
+    }
+    if (node_storage_load_gw_mac(s_gw_mac)) {
+        s_gw_paired = true;
+    }
+    node_storage_load_rf(s_rf_routes);
+}
+
+void node_protocol_start(void) {
+    uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
+    radio_link_add_peer(bcast);
+    if (s_gw_paired) {
+        radio_link_add_peer(s_gw_mac);
+    }
+
+    xTaskCreate(node_rx_task, "node_rx", 4096, NULL, 6, NULL);
+    xTaskCreate(node_tick_task, "node_tick", 4096, NULL, 5, NULL);
+}
+
+void node_protocol_process_json(const uint8_t *mac, const char *json_str) {
+    node_rx_item_t item;
+    memcpy(item.mac, mac, 6);
+    strncpy(item.json_str, json_str, sizeof(item.json_str) - 1);
+    xQueueSend(s_node_rx_queue, &item, 0);
+}
+
+void node_protocol_process_rf(uint32_t code) {
+    if (s_rf_pairing_mode) {
+        bool updated = false;
+        // Cari apakah kode sudah pernah dipairing sebelumnya, jika ya, timpa (update) channel-nya
+        for (int i = 0; i < MAX_LOCAL_RF_ROUTES; i++) {
+            if (s_rf_routes[i].used && s_rf_routes[i].code == code) {
+                s_rf_routes[i].channel = s_rf_pairing_channel;
+                node_storage_save_rf(s_rf_routes);
+                ESP_LOGI(TAG, "RF Code %lu diupdate ke channel %d", code, s_rf_pairing_channel);
+                s_rf_pairing_mode = false;
+                updated = true;
+                break;
+            }
+        }
+        
+        // Jika belum ada, cari slot yang masih kosong
+        if (!updated) {
+            for (int i = 0; i < MAX_LOCAL_RF_ROUTES; i++) {
+                if (!s_rf_routes[i].used) {
+                    s_rf_routes[i].used = true;
+                    s_rf_routes[i].channel = s_rf_pairing_channel;
+                    s_rf_routes[i].code = code;
+                    node_storage_save_rf(s_rf_routes);
+                    ESP_LOGI(TAG, "RF Code %lu dipasangkan ke channel %d", code, s_rf_pairing_channel);
+                    s_rf_pairing_mode = false;
+                    break;
+                }
+            }
+        }
+        return; // Hentikan proses jika sedang mode pairing
+    }
+
+    for (int i = 0; i < MAX_LOCAL_RF_ROUTES; i++) {
+        if (s_rf_routes[i].used && s_rf_routes[i].code == code) {
+            int target = relay_gpio_get(s_rf_routes[i].channel) > 0 ? 0 : 255;
+            relay_gpio_set(s_rf_routes[i].channel, target);
+            node_protocol_send_status();
+            break;
+        }
+    }
+}
+
+void node_protocol_start_rf_pairing(int channel) {
+    s_rf_pairing_mode = true;
+    s_rf_pairing_channel = channel;
+    s_rf_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(60000);
+    ESP_LOGI(TAG, "Mode Pairing RF Aktif untuk Channel %d (via Tombol)", channel);
+}
