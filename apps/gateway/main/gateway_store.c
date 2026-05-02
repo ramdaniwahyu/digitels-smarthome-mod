@@ -116,3 +116,28 @@ void gw_store_factory_reset_local(void) {
 
     ESP_LOGI(TAG, "factory reset local selesai");
 }
+
+void gw_store_load_room_name(char *name_out, int max_len) {
+    if (!name_out || max_len <= 0) return;
+    name_out[0] = '\0';
+    
+    nvs_handle_t h;
+    if (nvs_open("gw_cfg", NVS_READONLY, &h) != ESP_OK) return;
+    
+    size_t req = max_len;
+    if (nvs_get_str(h, "room_name", name_out, &req) != ESP_OK) {
+        name_out[0] = '\0';
+    }
+    nvs_close(h);
+}
+
+void gw_store_save_room_name(const char *name) {
+    if (!name) return;
+    
+    nvs_handle_t h;
+    if (nvs_open("gw_cfg", NVS_READWRITE, &h) != ESP_OK) return;
+    
+    nvs_set_str(h, "room_name", name);
+    nvs_commit(h);
+    nvs_close(h);
+}

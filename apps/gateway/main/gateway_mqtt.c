@@ -9,6 +9,7 @@
 #include "cJSON.h"
 #include "gateway_registry.h"
 #include "radio_link.h"
+#include "gateway_store.h"
 
 extern void gw_protocol_set_pairing(bool enable);
 
@@ -127,6 +128,23 @@ static void process_mqtt_command(const char *topic, const char *payload) {
         if (strcmp(topic, "home/cmd/gateway/pair/stop") == 0) {
             gw_protocol_set_pairing(false);
         }
+        if (strcmp(topic, "home/cmd/gateway/room/set_room_name") == 0) {
+            gw_store_save_room_name(payload);
+            ESP_LOGI(TAG, "Room name updated to: %s", payload);
+            
+            // Broadcast the room name immediately to LCDs
+            cJSON *resp = cJSON_CreateObject();
+            cJSON_AddStringToObject(resp, "type", "cfg_resp");
+            cJSON_AddStringToObject(resp, "resp", "room_name");
+            cJSON_AddStringToObject(resp, "name", payload);
+            char *msg = cJSON_PrintUnformatted(resp);
+            cJSON_Delete(resp);
+            if (msg) {
+                uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
+                radio_link_send_queued(bcast, msg, true);
+                free(msg);
+            }
+        }
         return;
     }
 
@@ -228,6 +246,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
 
             esp_mqtt_client_subscribe(s_mqtt, "home/cmd/gateway/pair/start", 0);
             esp_mqtt_client_subscribe(s_mqtt, "home/cmd/gateway/pair/stop", 0);
+            esp_mqtt_client_subscribe(s_mqtt, "digitels/gw/set_room_name", 0);
             break;
         }
 

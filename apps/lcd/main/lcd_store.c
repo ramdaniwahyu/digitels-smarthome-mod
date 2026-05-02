@@ -60,3 +60,23 @@ void lcd_store_factory_reset(void) {
     lcd_store_erase_gw_mac();
     ESP_LOGW(TAG, "LCD Factory reset complete!");
 }
+
+bool lcd_store_load_room_name(char *name_out, int max_len) {
+    if (!name_out || max_len <= 0) return false;
+    nvs_handle_t h;
+    if (nvs_open("node", NVS_READONLY, &h) != ESP_OK) return false;
+    size_t req = max_len;
+    esp_err_t err = nvs_get_str(h, "room_name", name_out, &req);
+    nvs_close(h);
+    return err == ESP_OK;
+}
+
+void lcd_store_save_room_name(const char *name) {
+    if (!name) return;
+    nvs_handle_t h;
+    if (nvs_open("node", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_str(h, "room_name", name);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}

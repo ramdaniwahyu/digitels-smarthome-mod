@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
+#include <time.h>
 
 #define ACK_TIMEOUT_MS       450
 #define ACK_RETRY_MAX        6
@@ -144,12 +145,42 @@ static void retry_pending_tick(void) {
 }
 
 static void protocol_tick_task(void *arg) {
+    uint32_t last_time_broadcast = 0;
     while (1) {
         retry_pending_tick();
 
         if (s_pairing_mode && radio_link_now_ms() > s_pairing_end_ms) {
             s_pairing_mode = false;
             gw_mqtt_publish_pairing_state(0);
+        }
+
+        uint32_t now = radio_link_now_ms();
+        if (now - last_time_broadcast >= 60000) {
+            last_time_broadcast = now;
+            
+            time_t t_now;
+            struct tm timeinfo;
+            time(&t_now);
+            localtime_r(&t_now, &timeinfo);
+            
+            char t_str[16];
+            char d_str[16];
+            strftime(t_str, sizeof(t_str), "%H:%M", &timeinfo);
+            strftime(d_str, sizeof(d_str), "%Y-%m-%d", &timeinfo);
+            
+            cJSON *resp = cJSON_CreateObject();
+            cJSON_AddStringToObject(resp, "type", "time");
+            cJSON_AddStringToObject(resp, "time", t_str);
+            cJSON_AddStringToObject(resp, "date", d_str);
+            cJSON_AddBoolToObject(resp, "wifi", true); // assume connected if task is running normally
+            
+            char *msg = cJSON_PrintUnformatted(resp);
+            cJSON_Delete(resp);
+            if (msg) {
+                uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
+                radio_link_send_queued(bcast, msg, false);
+                free(msg);
+            }
         }
 
         vTaskDelay(pdMS_TO_TICKS(RETRY_TICK_MS));
@@ -356,6 +387,23 @@ static void handle_cfg_from_lcd(const uint8_t *mac, cJSON *root) {
         cJSON *jlamp = cJSON_GetObjectItem(root, "lamp");
         if (cJSON_IsNumber(jlamp)) {
             send_lamp_map_resp(mac, jlamp->valueint);
+        }
+        return;
+    }
+
+    if (strcmp(cmd, "get_room_name") == 0) {
+        char rname[64];
+        gw_store_load_room_name(rname, sizeof(rname));
+        
+        cJSON *resp = cJSON_CreateObject();
+        cJSON_AddStringToObject(resp, "type", "cfg_resp");
+        cJSON_AddStringToObject(resp, "resp", "room_name");
+        cJSON_AddStringToObject(resp, "name", rname);
+        char *msg = cJSON_PrintUnformatted(resp);
+        cJSON_Delete(resp);
+        if (msg) {
+            radio_link_send_direct(mac, msg);
+            free(msg);
         }
         return;
     }

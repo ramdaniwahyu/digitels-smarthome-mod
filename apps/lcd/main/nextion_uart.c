@@ -6,11 +6,12 @@
 #include <string.h>
 
 #define NEXTION_UART_NUM UART_NUM_2
-#define NEXTION_BAUD_RATE 9600
+#define NEXTION_BAUD_RATE 115200
 #define RX_BUF_SIZE 1024
 
 static const char *TAG = "NEXTION";
 static nextion_touch_cb_t s_touch_cb = NULL;
+static nextion_str_cb_t s_str_cb = NULL;
 
 static void nextion_rx_task(void *arg) {
     uint8_t *data = (uint8_t *) malloc(RX_BUF_SIZE);
@@ -38,6 +39,13 @@ static void nextion_rx_task(void *arg) {
                     if (s_touch_cb) {
                         s_touch_cb(page, comp, pressed);
                     }
+                } else if (data[0] >= 0x20 && data[0] <= 0x7E) {
+                    // Cek apakah ini string ASCII biasa (dikirim dari printh atau prints)
+                    data[buffer_index - 3] = '\0'; // Null terminator menggantikan 0xFF pertama
+                    ESP_LOGI(TAG, "String received: %s", (char *)data);
+                    if (s_str_cb) {
+                        s_str_cb((char *)data);
+                    }
                 }
                 
                 // Reset buffer untuk pesan berikutnya
@@ -53,8 +61,9 @@ static void nextion_rx_task(void *arg) {
     free(data);
 }
 
-bool nextion_init(int tx_pin, int rx_pin, nextion_touch_cb_t cb) {
-    s_touch_cb = cb;
+bool nextion_init(int tx_pin, int rx_pin, nextion_touch_cb_t touch_cb, nextion_str_cb_t str_cb) {
+    s_touch_cb = touch_cb;
+    s_str_cb = str_cb;
 
     uart_config_t uart_config = {
         .baud_rate = NEXTION_BAUD_RATE,
