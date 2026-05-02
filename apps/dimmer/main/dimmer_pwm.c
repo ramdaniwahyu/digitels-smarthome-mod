@@ -1,7 +1,7 @@
 #include "dimmer_pwm.h"
 #include "driver/ledc.h"
 
-static const int DIMMER_PINS[DIMMER_CHANNELS] = {4, 5, 12, 27, 32, 33};
+static const int DIMMER_PINS[DIMMER_CHANNELS] = {5, 4, 12, 27, 32, 33};
 static int s_dimmer_values[DIMMER_CHANNELS] = {0};
 
 void dimmer_pwm_init(void) {

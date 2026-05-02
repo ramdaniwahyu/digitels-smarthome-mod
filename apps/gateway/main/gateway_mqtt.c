@@ -181,10 +181,20 @@ static void process_mqtt_command(const char *topic, const char *payload) {
                     cJSON_AddNumberToObject(cmd_out, "id", node_id);
                     cJSON_AddStringToObject(cmd_out, "cmd", cmd);
                     
-                    if (strcmp(cmd, "set") == 0 && parsed == 4) {
-                        cJSON_AddNumberToObject(cmd_out, "p", param);
+                    if (strcmp(cmd, "set") == 0) {
+                        if (parsed >= 4) {
+                            cJSON_AddNumberToObject(cmd_out, "p", param);
+                        } else {
+                            cJSON *payload_json = cJSON_Parse(payload);
+                            if (payload_json && cJSON_HasObjectItem(payload_json, "p")) {
+                                cJSON_AddItemToObject(cmd_out, "p", cJSON_Duplicate(cJSON_GetObjectItem(payload_json, "p"), 1));
+                            } else {
+                                cJSON_AddNumberToObject(cmd_out, "p", -1);
+                            }
+                            if (payload_json) cJSON_Delete(payload_json);
+                        }
                         cJSON_AddNumberToObject(cmd_out, "v", parse_value_from_payload(payload));
-                    } else if (parsed == 4) {
+                    } else if (parsed >= 4) {
                         cJSON_AddNumberToObject(cmd_out, "p", param);
                     }
                     

@@ -1,0 +1,147 @@
+=========================================================
+PANDUAN PERINTAH MQTT UNTUK SMART HOME GATEWAY
+=========================================================
+Sistem ini menggunakan protokol komunikasi MQTT untuk menghubungkan Gateway dengan aplikasi atau dashboard eksternal (seperti Home Assistant, Node-RED, aplikasi kustom).
+
+Informasi Koneksi Broker:
+- Broker URI : mqtt://broker.hivemq.com (Bisa diganti di gateway_mqtt.c)
+- Port       : 1883
+- Base Topic : TUS
+
+Semua perintah kontrol (Command) diawali dengan:
+TUS/cmd/
+
+Sedangkan status balasan (Feedback/State) diawali dengan:
+TUS/state/
+
+
+---------------------------------------------------------
+1. KONTROL LANGSUNG KE NODE (DIMMER & RELAY)
+---------------------------------------------------------
+Format Topik: TUS/cmd/node/<role>/<id>/<command>/<channel_atau_parameter>
+Contoh Role : dimmer, relay
+Contoh ID   : 1, 2, 3 (tergantung konfigurasi node)
+
+A. Mengontrol Lampu ON / OFF / Redup (Command: set)
+- Topik   : TUS/cmd/node/dimmer/1/set/0
+- Payload : 255 (ON penuh), 0 (OFF), atau nilai redup (contoh: 128 untuk 50%)
+- Deskripsi: Mengontrol channel 0 pada dimmer ID 1.
+
+Fitur Multi-Channel & All-Channel:
+- Topik   : TUS/cmd/node/dimmer/1/set ATAU TUS/cmd/node/dimmer/1/set/-1
+- Payload : 255 (atau 0)
+- Deskripsi: Mengontrol seluruh channel sekaligus pada node tersebut (karena channel diset ke -1, atau tidak disertakan di topik).
+- Payload JSON : {"p": [0, 2], "v": 255}
+- Deskripsi: Menghidupkan channel 0 dan 2 saja secara serentak.
+
+B. Mengaktifkan Mode Pairing Kinetik per Channel (Command: pair)
+- Topik   : TUS/cmd/node/dimmer/1/pair/0
+- Payload : (kosongkan atau kirim karakter bebas)
+- Deskripsi: Memasukkan dimmer ID 1 channel 0 ke mode pairing saklar kinetik. Siap menerima tombol remote selama 60 detik.
+
+C. Menghapus Pairing RF Kinetik Tertentu (Command: unpair)
+- Topik   : TUS/cmd/node/dimmer/1/unpair/0
+- Payload : (kosongkan)
+- Deskripsi: Menghapus semua memori remote kinetik yang terhubung khusus di channel 0 pada dimmer ID 1.
+
+D. Menghapus Semua Pairing RF Kinetik (Command: unpair_all)
+- Topik   : TUS/cmd/node/dimmer/1/unpair_all/-1
+- Payload : (kosongkan)
+- Deskripsi: Mereset seluruh memori remote kinetik di node tersebut.
+
+E. Restart & Factory Reset Node
+- Restart (Reboot) Node:
+  Topik: TUS/cmd/node/dimmer/1/reset/-1
+- Factory Reset Node:
+  Topik: TUS/cmd/node/dimmer/1/factory_reset/-1
+
+
+---------------------------------------------------------
+2. KONTROL VIRTUAL LAMP DAN GROUP
+---------------------------------------------------------
+Fitur ini menggunakan sistem "Mapping" di Gateway sehingga Anda cukup mengontrol nomor lampu virtual tanpa perlu tahu itu terhubung ke node/role apa.
+
+A. Kontrol Satu Lampu Virtual
+- Topik   : TUS/cmd/lamp/0/set
+- Payload : 255 (atau teks "ON"), 0 (atau teks "OFF"), atau angka redup 1-254.
+- Deskripsi: Mengontrol lampu virtual dengan ID 0.
+
+B. Kontrol Satu Grup Lampu Virtual
+- Topik   : TUS/cmd/group/1/set
+- Payload : 255 (atau teks "ON"), 0 (atau teks "OFF"), atau angka redup 1-254.
+- Deskripsi: Mengontrol seluruh lampu yang dimasukkan ke dalam grup 1.
+
+
+---------------------------------------------------------
+3. PENGATURAN MAPPING (KONFIGURASI DARI APLIKASI/LCD)
+---------------------------------------------------------
+Gateway menyimpan rute memori untuk Lampu Virtual dan RF Kinetik global.
+
+A. Menyambungkan (Map) Lampu Virtual ke Node Fisik
+- Topik   : TUS/cmd/map/lamp/0/set
+- Payload JSON:
+  {
+    "role": "dimmer",
+    "node": 1,
+    "pin": 0,
+    "group": 1
+  }
+- Deskripsi: Mengatur lampu virtual ID 0 agar merujuk ke Dimmer ID 1 Channel 0, dan masuk ke Grup 1.
+
+B. Menghapus Map Lampu Virtual
+- Topik   : TUS/cmd/map/lamp/0/clear
+- Payload : (kosong)
+
+C. Menyambungkan (Map) RF Kinetik Global
+- Topik   : TUS/cmd/map/rf/0/set
+- Payload JSON:
+  {
+    "code": 1234567,
+    "targetType": 1,
+    "targetId": 0,
+    "value": 254,
+    "mode": 1,
+    "mirrorRole": "dimmer",
+    "mirrorNode": 1,
+    "mirrorPin": 0
+  }
+- Deskripsi: Menyimpan aturan bahwa jika saklar RF dengan kode 1234567 ditekan, Gateway akan menjalankan aksi tertentu.
+
+
+---------------------------------------------------------
+4. MODE PAIRING NODE BARU (KE GATEWAY)
+---------------------------------------------------------
+Untuk menerima perangkat Node baru (Dimmer/Relay) masuk ke dalam ekosistem Gateway.
+
+A. Mulai Mode Pairing Gateway
+- Topik   : home/cmd/gateway/pair/start
+- Payload : (kosong)
+- Deskripsi: Gateway membuka sinyal pendaftaran. Dimmer yang belum terhubung akan otomatis ditemukan dan dimasukkan ke daftar node.
+
+B. Hentikan Mode Pairing Gateway
+- Topik   : home/cmd/gateway/pair/stop
+- Payload : (kosong)
+
+
+---------------------------------------------------------
+5. TOPIK STATUS DAN FEEDBACK (SUBSCRIBE/BACA)
+---------------------------------------------------------
+Gunakan topik ini untuk membaca status sistem secara real-time.
+
+A. Membaca Status Lampu Virtual
+- Topik   : TUS/state/lamp/0
+- Payload JSON: {"lamp": 0, "value": 255, "on": true}
+
+B. Membaca Status Grup Lampu
+- Topik   : TUS/state/group/1
+- Payload JSON: {"group": 1, "value": 255, "on": true}
+
+C. Membaca Status Pendaftaran (Pairing Mode) Gateway
+- Topik   : home/state/gateway/pair
+- Payload JSON: {"active": 1}
+
+D. Event Saklar RF (Notifikasi Tombol Ditekan)
+- Topik   : TUS/event/rf
+- Payload JSON: {"code": 1234567}
+- Deskripsi: Muncul otomatis setiap kali ada sinyal RF yang diterima Gateway (jika modul penerima RF dipasang di Gateway).
+=========================================================

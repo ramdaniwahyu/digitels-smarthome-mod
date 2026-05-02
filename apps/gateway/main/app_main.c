@@ -97,6 +97,11 @@ static void wifi_event_handler(void* arg, esp_event_base_t event_base, int32_t e
     } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
         printf("[GW] WiFi Terputus dari router. Mencoba Reconnecting...\n");
         esp_wifi_connect();
+    } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
+        ip_event_got_ip_t* event = (ip_event_got_ip_t*) event_data;
+        printf("[GW] Mendapatkan IP Address: " IPSTR "\n", IP2STR(&event->ip_info.ip));
+        // Mulai MQTT setelah dapat IP untuk menghindari error DNS
+        gw_mqtt_start();
     }
 }
 
@@ -134,7 +139,8 @@ void app_main(void) {
     };
 
     // Daftarkan event handler sebelum connect
-    esp_event_handler_instance_register(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, &wifi_event_handler, NULL, NULL);
+    esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_event_handler, NULL, NULL);
+    esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &wifi_event_handler, NULL, NULL);
 
     esp_wifi_set_config(WIFI_IF_STA, &wifi_config);
     esp_wifi_connect();
@@ -148,7 +154,6 @@ void app_main(void) {
 
     gw_protocol_start();
     gw_mqtt_init();
-    gw_mqtt_start();
     gw_rf_init();
     gw_rf_start();
     gw_sync_start();

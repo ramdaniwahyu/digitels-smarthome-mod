@@ -24,6 +24,9 @@ static bool s_rf_pairing_mode = false;
 static int s_rf_pairing_channel = -1;
 static uint32_t s_rf_pairing_timeout = 0;
 
+static bool s_gw_pairing_mode = false;
+static uint32_t s_gw_pairing_timeout = 0;
+
 typedef struct {
     uint8_t mac[6];
     char json_str[256];
@@ -70,7 +73,9 @@ void node_protocol_reset_pairing(void) {
     node_storage_erase_gw_mac();
     s_gw_paired = false;
     memset(s_gw_mac, 0, 6);
-    ESP_LOGI(TAG, "Pairing di-reset secara halus. Mengirim broadcast hello...");
+    s_gw_pairing_mode = true;
+    s_gw_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(120000); // 2 menit timeout
+    ESP_LOGI(TAG, "Pairing di-reset secara halus. Masuk mode pairing gateway 2 menit...");
     send_hello_packet();
 }
 
@@ -84,11 +89,31 @@ void node_protocol_reset_all_rf(void) {
 
 static void execute_cmd(const char *cmd, cJSON *root) {
     if (strcmp(cmd, "set") == 0) {
-        int p = cJSON_GetObjectItem(root, "p") ? cJSON_GetObjectItem(root, "p")->valueint : -1;
+        cJSON *p_item = cJSON_GetObjectItem(root, "p");
         int v = cJSON_GetObjectItem(root, "v") ? cJSON_GetObjectItem(root, "v")->valueint : -1;
-        if (p >= 0 && v >= 0) {
-            relay_gpio_set(p, v);
-            node_protocol_send_status();
+        
+        if (v >= 0 && p_item != NULL) {
+            if (cJSON_IsArray(p_item)) {
+                int arr_size = cJSON_GetArraySize(p_item);
+                for (int i = 0; i < arr_size; i++) {
+                    cJSON *ch_item = cJSON_GetArrayItem(p_item, i);
+                    if (cJSON_IsNumber(ch_item) && ch_item->valueint >= 0) {
+                        relay_gpio_set(ch_item->valueint, v);
+                    }
+                }
+                node_protocol_send_status();
+            } else if (cJSON_IsNumber(p_item)) {
+                int p = p_item->valueint;
+                if (p >= 0) {
+                    relay_gpio_set(p, v);
+                    node_protocol_send_status();
+                } else if (p == -1) {
+                    for (int i = 0; i < RELAY_CHANNELS; i++) {
+                        relay_gpio_set(i, v);
+                    }
+                    node_protocol_send_status();
+                }
+            }
         }
     } else if (strcmp(cmd, "reset") == 0) {
         esp_restart();
@@ -137,6 +162,7 @@ static void node_rx_task(void *arg) {
 
                     memcpy(s_gw_mac, item.mac, 6);
                     s_gw_paired = true;
+                    s_gw_pairing_mode = false; // Matikan mode pairing gateway
                     node_storage_save_gw_mac(s_gw_mac);
                     node_storage_save_gw_channel(s_current_channel); // Kunci channel ini!
                     radio_link_add_peer(s_gw_mac);
@@ -160,14 +186,25 @@ static void node_tick_task(void *arg) {
     uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
     while (1) {
         if (!s_gw_paired) {
-            s_current_channel++;
-            if (s_current_channel > 13) s_current_channel = 1;
-            ESP_LOGI(TAG, "Mencari gateway di channel %d...", s_current_channel);
-            radio_link_restart(s_current_channel);
-            radio_link_add_peer(bcast);
-            vTaskDelay(pdMS_TO_TICKS(100)); // Beri waktu chip radio mengunci frekuensi
-            send_hello_packet();
-            vTaskDelay(pdMS_TO_TICKS(900)); // Pindah channel setiap 1 detik
+            if (s_gw_pairing_mode) {
+                s_current_channel++;
+                if (s_current_channel > 13) s_current_channel = 1;
+                ESP_LOGI(TAG, "Mencari gateway di channel %d...", s_current_channel);
+                radio_link_restart(s_current_channel);
+                radio_link_add_peer(bcast);
+                vTaskDelay(pdMS_TO_TICKS(100)); // Beri waktu chip radio mengunci frekuensi
+                send_hello_packet();
+                
+                if (xTaskGetTickCount() > s_gw_pairing_timeout) {
+                    ESP_LOGW(TAG, "Timeout mencari gateway, mode pairing dihentikan.");
+                    s_gw_pairing_mode = false;
+                } else {
+                    vTaskDelay(pdMS_TO_TICKS(1400)); // Pindah channel setiap 1.5 detik (100+1400)
+                }
+            } else {
+                // Tidak dalam mode pairing gateway, standby saja
+                vTaskDelay(pdMS_TO_TICKS(1000));
+            }
         } else {
             node_protocol_send_status();
             vTaskDelay(pdMS_TO_TICKS(30000));
@@ -187,6 +224,10 @@ void node_protocol_init(void) {
     }
     if (node_storage_load_gw_mac(s_gw_mac)) {
         s_gw_paired = true;
+    } else {
+        // Jika belum pairing saat boot, otomatis masuk mode pairing gateway
+        s_gw_pairing_mode = true;
+        s_gw_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(120000);
     }
     node_storage_load_rf(s_rf_routes);
 }
