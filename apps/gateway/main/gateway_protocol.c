@@ -575,6 +575,22 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
         return;
     }
 
+    if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "control") == 0) {
+        cJSON *jtarget = cJSON_GetObjectItem(root, "target");
+        cJSON *jid = cJSON_GetObjectItem(root, "id");
+        cJSON *jval = cJSON_GetObjectItem(root, "value");
+
+        if (cJSON_IsString(jtarget) && cJSON_IsNumber(jid) && cJSON_IsNumber(jval)) {
+            if (strcmp(jtarget->valuestring, "lamp") == 0) {
+                gw_control_lamp_virtual(jid->valueint, jval->valueint);
+            } else if (strcmp(jtarget->valuestring, "group") == 0) {
+                gw_control_group(jid->valueint, jval->valueint);
+            }
+        }
+        cJSON_Delete(root);
+        return;
+    }
+
     cJSON *jevent = cJSON_GetObjectItem(root, "event");
     if (cJSON_IsString(jevent) && strcmp(jevent->valuestring, "pair_ok") == 0) {
         cJSON *jfrom = cJSON_GetObjectItem(root, "from");

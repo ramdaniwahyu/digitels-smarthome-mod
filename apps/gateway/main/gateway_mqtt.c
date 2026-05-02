@@ -72,9 +72,13 @@ static void handle_mqtt_map_lamp(int lamp_id, const char *action, const char *pa
         if (cJSON_IsNumber(jpin))  routes[lamp_id].pin = jpin->valueint;
         if (cJSON_IsNumber(jgrp))  routes[lamp_id].group_id = jgrp->valueint;
 
+        ESP_LOGI(TAG, "Lampu Virtual %d di-mapping ke %s Node %d Pin %d", lamp_id, routes[lamp_id].role, routes[lamp_id].node_id, routes[lamp_id].pin);
+        gw_routes_save_to_store();
         cJSON_Delete(d);
     } else if (strcmp(action, "clear") == 0) {
         memset(&routes[lamp_id], 0, sizeof(lamp_route_t));
+        ESP_LOGI(TAG, "Mapping Lampu Virtual %d dihapus", lamp_id);
+        gw_routes_save_to_store();
     }
 }
 

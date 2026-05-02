@@ -3,6 +3,7 @@ idf_component_register(
         "app_main.c"
         "lcd_logic.c"
         "lcd_store.c"
+        "nextion_uart.c"
     INCLUDE_DIRS
         "."
     REQUIRES
@@ -15,5 +16,6 @@ idf_component_register(
         esp_event
         esp_netif
         nvs_flash
-        json
+        cjson
+        esp_driver_uart
 )

@@ -77,12 +77,29 @@ void gw_control_lamp_virtual(int lamp_id, int value) {
     if (lamp_id < 0 || lamp_id >= MAX_LAMPS) return;
     if (!s_routes[lamp_id].assigned) return;
 
+    if (value == 254) {
+        value = (s_routes[lamp_id].last_state > 0) ? 0 : 255;
+    }
+
     if (send_set_command_to_route(&s_routes[lamp_id], value)) {
         s_routes[lamp_id].last_state = value;
     }
 }
 
 void gw_control_group(int group_id, int value) {
+    if (value == 254) {
+        bool any_on = false;
+        for (int i = 0; i < MAX_LAMPS; i++) {
+            if (s_routes[i].assigned &&
+                s_routes[i].group_id == group_id &&
+                s_routes[i].last_state > 0) {
+                any_on = true;
+                break;
+            }
+        }
+        value = any_on ? 0 : 255;
+    }
+
     for (int i = 0; i < MAX_LAMPS; i++) {
         if (!s_routes[i].assigned) continue;
         if (s_routes[i].group_id == group_id) {
@@ -102,32 +119,9 @@ void gw_execute_rf_route(const rf_route_t *route) {
     if (!route) return;
 
     if (route->target_type == RF_LAMP) {
-        int lamp_id = route->target_id;
-        if (lamp_id >= 0 && lamp_id < MAX_LAMPS && s_routes[lamp_id].assigned) {
-            int target = route->value;
-            if (route->value == 254) {
-                target = (s_routes[lamp_id].last_state > 0) ? 0 : 255;
-            }
-            gw_control_lamp_virtual(lamp_id, target);
-        }
+        gw_control_lamp_virtual(route->target_id, route->value);
     } else if (route->target_type == RF_GROUP) {
-        int group_id = route->target_id;
-        int target = route->value;
-
-        if (route->value == 254) {
-            bool any_on = false;
-            for (int i = 0; i < MAX_LAMPS; i++) {
-                if (s_routes[i].assigned &&
-                    s_routes[i].group_id == group_id &&
-                    s_routes[i].last_state > 0) {
-                    any_on = true;
-                    break;
-                }
-            }
-            target = any_on ? 0 : 255;
-        }
-
-        gw_control_group(group_id, target);
+        gw_control_group(route->target_id, route->value);
     }
 }
 
