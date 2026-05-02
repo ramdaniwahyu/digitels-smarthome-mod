@@ -290,5 +290,6 @@ bool radio_link_send_queued(const uint8_t *mac, const char *payload, bool high_p
     strncpy(item.payload, payload, sizeof(item.payload) - 1);
     item.high_priority = high_priority;
 
+    (void)high_priority;
     return xQueueSend(s_tx_queue, &item, pdMS_TO_TICKS(80)) == pdPASS;
 }

@@ -10,6 +10,7 @@
 #include "gateway_mqtt.h"
 #include "gateway_rf.h"
 #include "gateway_sync.h"
+#include "digitels_config.h"
 #include "radio_link.h"
 #include "crypto_port.h"
 #include "esp_wifi.h"
@@ -19,12 +20,12 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-#define GW_WIFI_CHANNEL 1
 #define PAIRING_BUTTON_GPIO     GPIO_NUM_0
 #define PAIRING_BUTTON_HOLD_MS  2000
 
 static uint8_t s_broadcast_mac[6] = {0xff,0xff,0xff,0xff,0xff,0xff};
-static uint8_t s_current_gw_channel = GW_WIFI_CHANNEL;
+static uint8_t s_current_gw_channel = DIGITELS_GW_WIFI_CHANNEL;
+static digitels_runtime_config_t s_runtime_cfg;
 
 static void button_task(void *arg) {
     gpio_config_t io_conf = {
@@ -60,13 +61,6 @@ static void button_task(void *arg) {
         vTaskDelay(pdMS_TO_TICKS(50));
     }
 }
-
-static const uint8_t s_aes_key[16] = {
-    0x10, 0x22, 0x33, 0x44,
-    0x55, 0x66, 0x77, 0x88,
-    0x90, 0xAB, 0xBC, 0xCD,
-    0xDE, 0xEF, 0x12, 0x34
-};
 
 static void gateway_radio_rx_handler(const uint8_t *mac, const char *json_str) {
     printf("[RADIO RX] Data dari %02X:%02X:%02X:%02X:%02X:%02X -> %s\n",
@@ -108,9 +102,11 @@ static void wifi_event_handler(void* arg, esp_event_base_t event_base, int32_t e
 void app_main(void) {
     printf("[GW] boot\n");
 
-    crypto_port_init(s_aes_key);
-
     gw_store_init();
+    digitels_config_load(&s_runtime_cfg, DIGITELS_DEVICE_GATEWAY);
+    s_current_gw_channel = s_runtime_cfg.gw_channel;
+    crypto_port_init(s_runtime_cfg.aes_key);
+
     gw_registry_init();
     gw_registry_load_from_store();
     gw_routes_init();
@@ -118,7 +114,7 @@ void app_main(void) {
     gw_protocol_init();
     gw_sync_init();
 
-    if (!radio_link_init(GW_WIFI_CHANNEL, gateway_radio_rx_handler)) {
+    if (!radio_link_init(s_runtime_cfg.gw_channel, gateway_radio_rx_handler)) {
         printf("[GW] radio init gagal\n");
         return;
     }
@@ -133,10 +129,14 @@ void app_main(void) {
     // Hubungkan ke router WiFi untuk akses MQTT dan SNTP
     wifi_config_t wifi_config = {
         .sta = {
-            .ssid = "Mi TV",
-            .password = "803612016",
+            .ssid = "",
+            .password = "",
         },
     };
+    strncpy((char *)wifi_config.sta.ssid, s_runtime_cfg.wifi_ssid, sizeof(wifi_config.sta.ssid));
+    strncpy((char *)wifi_config.sta.password, s_runtime_cfg.wifi_password, sizeof(wifi_config.sta.password));
+    wifi_config.sta.ssid[sizeof(wifi_config.sta.ssid) - 1] = '\0';
+    wifi_config.sta.password[sizeof(wifi_config.sta.password) - 1] = '\0';
 
     // Daftarkan event handler sebelum connect
     esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_event_handler, NULL, NULL);
@@ -147,9 +147,9 @@ void app_main(void) {
 
     // Konfigurasi SNTP agar waktu untuk pengiriman ke LCD selalu akurat
     esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
-    esp_sntp_setservername(0, "pool.ntp.org");
+    esp_sntp_setservername(0, DIGITELS_SNTP_SERVER);
     esp_sntp_init();
-    setenv("TZ", "WIB-7", 1);
+    setenv("TZ", s_runtime_cfg.timezone, 1);
     tzset();
 
     gw_protocol_start();
@@ -157,6 +157,7 @@ void app_main(void) {
     gw_rf_init();
     gw_rf_start();
     gw_sync_start();
+    digitels_config_console_start(DIGITELS_DEVICE_GATEWAY);
 
     xTaskCreate(button_task, "gw_button_task", 2048, NULL, 5, NULL);
 

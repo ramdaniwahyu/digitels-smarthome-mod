@@ -1,0 +1,355 @@
+#include "digitels_config.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "nvs.h"
+
+static const char *CFG_NS = "digitels";
+
+static digitels_runtime_config_t s_cfg;
+static digitels_device_role_t s_role = DIGITELS_DEVICE_GATEWAY;
+static bool s_loaded = false;
+
+static int default_node_id_for_role(digitels_device_role_t role) {
+    switch (role) {
+        case DIGITELS_DEVICE_LCD: return DIGITELS_DEFAULT_LCD_NODE_ID;
+        case DIGITELS_DEVICE_RELAY: return DIGITELS_DEFAULT_RELAY_NODE_ID;
+        case DIGITELS_DEVICE_DIMMER: return DIGITELS_DEFAULT_DIMMER_NODE_ID;
+        case DIGITELS_DEVICE_GATEWAY:
+        default:
+            return 0;
+    }
+}
+
+static void load_defaults(digitels_runtime_config_t *cfg, digitels_device_role_t role) {
+    memset(cfg, 0, sizeof(*cfg));
+    digitels_default_aes_key(cfg->aes_key);
+    strncpy(cfg->wifi_ssid, DIGITELS_WIFI_SSID, sizeof(cfg->wifi_ssid) - 1);
+    strncpy(cfg->wifi_password, DIGITELS_WIFI_PASSWORD, sizeof(cfg->wifi_password) - 1);
+    strncpy(cfg->room_name, DIGITELS_DEFAULT_ROOM_NAME, sizeof(cfg->room_name) - 1);
+    strncpy(cfg->timezone, DIGITELS_TIMEZONE, sizeof(cfg->timezone) - 1);
+    cfg->node_id = default_node_id_for_role(role);
+    cfg->gw_channel = DIGITELS_GW_WIFI_CHANNEL;
+}
+
+static void nvs_get_str_or_keep(nvs_handle_t h, const char *key, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return;
+    size_t req = out_sz;
+    if (nvs_get_str(h, key, out, &req) != ESP_OK) {
+        out[out_sz - 1] = '\0';
+    }
+}
+
+void digitels_config_load(digitels_runtime_config_t *cfg, digitels_device_role_t role) {
+    digitels_runtime_config_t tmp;
+    load_defaults(&tmp, role);
+
+    nvs_handle_t h;
+    if (nvs_open(CFG_NS, NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_str_or_keep(h, "ssid", tmp.wifi_ssid, sizeof(tmp.wifi_ssid));
+        nvs_get_str_or_keep(h, "pass", tmp.wifi_password, sizeof(tmp.wifi_password));
+        nvs_get_str_or_keep(h, "room", tmp.room_name, sizeof(tmp.room_name));
+        nvs_get_str_or_keep(h, "tz", tmp.timezone, sizeof(tmp.timezone));
+
+        int32_t node_id = tmp.node_id;
+        if (nvs_get_i32(h, "node_id", &node_id) == ESP_OK) tmp.node_id = node_id;
+
+        uint8_t gw_ch = tmp.gw_channel;
+        if (nvs_get_u8(h, "gw_ch", &gw_ch) == ESP_OK) tmp.gw_channel = gw_ch;
+
+        size_t aes_len = sizeof(tmp.aes_key);
+        nvs_get_blob(h, "aes", tmp.aes_key, &aes_len);
+        nvs_close(h);
+    }
+
+    s_cfg = tmp;
+    s_role = role;
+    s_loaded = true;
+
+    if (cfg) *cfg = s_cfg;
+}
+
+const digitels_runtime_config_t *digitels_config_current(void) {
+    if (!s_loaded) {
+        digitels_config_load(NULL, s_role);
+    }
+    return &s_cfg;
+}
+
+int digitels_config_get_node_id(int fallback) {
+    const digitels_runtime_config_t *cfg = digitels_config_current();
+    return cfg->node_id > 0 ? cfg->node_id : fallback;
+}
+
+void digitels_config_load_room_name(char *name_out, int max_len) {
+    if (!name_out || max_len <= 0) return;
+    name_out[0] = '\0';
+
+    nvs_handle_t h;
+    if (nvs_open(CFG_NS, NVS_READONLY, &h) != ESP_OK) return;
+
+    size_t req = (size_t)max_len;
+    if (nvs_get_str(h, "room", name_out, &req) != ESP_OK) {
+        name_out[0] = '\0';
+    }
+    nvs_close(h);
+}
+
+static bool open_rw(nvs_handle_t *h) {
+    return nvs_open(CFG_NS, NVS_READWRITE, h) == ESP_OK;
+}
+
+static void save_string_key(const char *key, const char *value, char *runtime, size_t runtime_sz) {
+    nvs_handle_t h;
+    if (!open_rw(&h)) {
+        printf("ERR: NVS open failed\n");
+        return;
+    }
+    nvs_set_str(h, key, value);
+    nvs_commit(h);
+    nvs_close(h);
+
+    if (runtime && runtime_sz > 0) {
+        strncpy(runtime, value, runtime_sz - 1);
+        runtime[runtime_sz - 1] = '\0';
+    }
+    printf("OK: saved\n");
+}
+
+static void save_compat_room_name(const char *value) {
+    save_string_key("room", value, s_cfg.room_name, sizeof(s_cfg.room_name));
+
+    nvs_handle_t h;
+    if (nvs_open("gw_cfg", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_str(h, "room_name", value);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    if (nvs_open("node", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_str(h, "room_name", value);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+static int hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static bool parse_aes_hex(const char *hex, uint8_t out[16]) {
+    char clean[33];
+    int n = 0;
+
+    for (const char *p = hex; *p; p++) {
+        if (*p == ':' || *p == '-' || isspace((unsigned char)*p)) continue;
+        if (!isxdigit((unsigned char)*p) || n >= 32) return false;
+        clean[n++] = *p;
+    }
+
+    if (n != 32) return false;
+    clean[32] = '\0';
+
+    for (int i = 0; i < 16; i++) {
+        int hi = hex_nibble(clean[i * 2]);
+        int lo = hex_nibble(clean[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return false;
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+    return true;
+}
+
+static void print_hex_key(const uint8_t key[16]) {
+    for (int i = 0; i < 16; i++) {
+        printf("%02X", key[i]);
+    }
+}
+
+static void print_config(void) {
+    const digitels_runtime_config_t *cfg = digitels_config_current();
+    printf("\nDigitels runtime config:\n");
+    printf("  ssid      : %s\n", cfg->wifi_ssid);
+    printf("  password  : %s\n", cfg->wifi_password[0] ? "********" : "");
+    printf("  room_name : %s\n", cfg->room_name);
+    printf("  timezone  : %s\n", cfg->timezone);
+    printf("  node_id   : %d\n", cfg->node_id);
+    printf("  gw_channel: %d\n", cfg->gw_channel);
+    printf("  aes       : ");
+    print_hex_key(cfg->aes_key);
+    printf("\n\n");
+}
+
+static void print_help(void) {
+    printf("\nDigitels serial config commands:\n");
+    printf("  help\n");
+    printf("  show\n");
+    printf("  set room_name <text>\n");
+    printf("  set ssid <text>\n");
+    printf("  set password <text>\n");
+    printf("  set aes <32 hex chars>\n");
+    printf("  set node_id <number>\n");
+    printf("  set timezone <TZ string>    contoh: WITA-8\n");
+    printf("  set gw_channel <1-13>\n");
+    printf("  reset_config\n");
+    printf("  reboot\n");
+    printf("\nCatatan: AES, WiFi, node_id, dan gw_channel perlu reboot.\n\n");
+}
+
+static void trim_newline(char *line) {
+    size_t len = strlen(line);
+    while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+        line[--len] = '\0';
+    }
+}
+
+static char *skip_spaces(char *s) {
+    while (*s && isspace((unsigned char)*s)) s++;
+    return s;
+}
+
+static void handle_set_command(char *args) {
+    char *key = strtok(args, " ");
+    char *value = strtok(NULL, "");
+    if (!key || !value) {
+        printf("ERR: use set <key> <value>\n");
+        return;
+    }
+
+    value = skip_spaces(value);
+
+    if (strcmp(key, "room_name") == 0 || strcmp(key, "room") == 0) {
+        save_compat_room_name(value);
+    } else if (strcmp(key, "ssid") == 0 || strcmp(key, "wifi_ssid") == 0) {
+        save_string_key("ssid", value, s_cfg.wifi_ssid, sizeof(s_cfg.wifi_ssid));
+        printf("INFO: reboot required for WiFi change\n");
+    } else if (strcmp(key, "password") == 0 || strcmp(key, "wifi_password") == 0) {
+        save_string_key("pass", value, s_cfg.wifi_password, sizeof(s_cfg.wifi_password));
+        printf("INFO: reboot required for WiFi change\n");
+    } else if (strcmp(key, "timezone") == 0 || strcmp(key, "tz") == 0) {
+        save_string_key("tz", value, s_cfg.timezone, sizeof(s_cfg.timezone));
+        printf("INFO: reboot required for timezone change\n");
+    } else if (strcmp(key, "node_id") == 0) {
+        int id = atoi(value);
+        if (id < 0 || id > 255) {
+            printf("ERR: node_id must be 0..255\n");
+            return;
+        }
+
+        nvs_handle_t h;
+        if (!open_rw(&h)) {
+            printf("ERR: NVS open failed\n");
+            return;
+        }
+        nvs_set_i32(h, "node_id", id);
+        nvs_commit(h);
+        nvs_close(h);
+        s_cfg.node_id = id;
+        printf("OK: saved. Reboot required for node_id change\n");
+    } else if (strcmp(key, "gw_channel") == 0) {
+        int ch = atoi(value);
+        if (ch < 1 || ch > 13) {
+            printf("ERR: gw_channel must be 1..13\n");
+            return;
+        }
+
+        nvs_handle_t h;
+        if (!open_rw(&h)) {
+            printf("ERR: NVS open failed\n");
+            return;
+        }
+        nvs_set_u8(h, "gw_ch", (uint8_t)ch);
+        nvs_commit(h);
+        nvs_close(h);
+        s_cfg.gw_channel = (uint8_t)ch;
+        printf("OK: saved. Reboot required for channel change\n");
+    } else if (strcmp(key, "aes") == 0 || strcmp(key, "aes_key") == 0) {
+        uint8_t key16[16];
+        if (!parse_aes_hex(value, key16)) {
+            printf("ERR: AES must be 32 hex chars, example 102233445566778890ABBCCDDEEF1234\n");
+            return;
+        }
+
+        nvs_handle_t h;
+        if (!open_rw(&h)) {
+            printf("ERR: NVS open failed\n");
+            return;
+        }
+        nvs_set_blob(h, "aes", key16, sizeof(key16));
+        nvs_commit(h);
+        nvs_close(h);
+        memcpy(s_cfg.aes_key, key16, sizeof(key16));
+        printf("OK: saved. Reboot all paired devices with the same AES key\n");
+    } else {
+        printf("ERR: unknown key: %s\n", key);
+    }
+}
+
+static void reset_config(void) {
+    nvs_handle_t h;
+    if (!open_rw(&h)) {
+        printf("ERR: NVS open failed\n");
+        return;
+    }
+    nvs_erase_all(h);
+    nvs_commit(h);
+    nvs_close(h);
+    digitels_config_load(NULL, s_role);
+    printf("OK: config reset to firmware defaults. Reboot recommended\n");
+}
+
+static void console_task(void *arg) {
+    (void)arg;
+    char line[160];
+
+    printf("\nDigitels serial config ready. Type 'help'.\n> ");
+    fflush(stdout);
+
+    while (1) {
+        if (!fgets(line, sizeof(line), stdin)) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+
+        trim_newline(line);
+        char *cmd = skip_spaces(line);
+        if (*cmd == '\0') {
+            printf("> ");
+            fflush(stdout);
+            continue;
+        }
+
+        if (strcmp(cmd, "help") == 0) {
+            print_help();
+        } else if (strcmp(cmd, "show") == 0) {
+            print_config();
+        } else if (strncmp(cmd, "set ", 4) == 0) {
+            handle_set_command(cmd + 4);
+        } else if (strcmp(cmd, "reset_config") == 0) {
+            reset_config();
+        } else if (strcmp(cmd, "reboot") == 0) {
+            printf("Rebooting...\n");
+            fflush(stdout);
+            vTaskDelay(pdMS_TO_TICKS(200));
+            esp_restart();
+        } else {
+            printf("ERR: unknown command. Type 'help'.\n");
+        }
+
+        printf("> ");
+        fflush(stdout);
+    }
+}
+
+void digitels_config_console_start(digitels_device_role_t role) {
+    s_role = role;
+    if (!s_loaded) digitels_config_load(NULL, role);
+    xTaskCreate(console_task, "digitels_console", 4096, NULL, 2, NULL);
+}

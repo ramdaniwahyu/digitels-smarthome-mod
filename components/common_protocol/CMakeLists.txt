@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "proto.c"
+    SRCS "proto.c" "digitels_config.c"
     INCLUDE_DIRS "include"
-    REQUIRES cjson
+    REQUIRES cjson nvs_flash esp_system freertos
 )

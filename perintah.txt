@@ -144,4 +144,101 @@ D. Event Saklar RF (Notifikasi Tombol Ditekan)
 - Topik   : TUS/event/rf
 - Payload JSON: {"code": 1234567}
 - Deskripsi: Muncul otomatis setiap kali ada sinyal RF yang diterima Gateway (jika modul penerima RF dipasang di Gateway).
+
+
+---------------------------------------------------------
+6. KONFIGURASI VIA SERIAL MONITOR
+---------------------------------------------------------
+Gateway, LCD, Relay, dan Dimmer memiliki command serial yang sama untuk mengubah konfigurasi runtime.
+Gunakan Serial Monitor ESP-IDF/Arduino/terminal pada baud rate firmware, lalu tekan Enter setelah command.
+
+Command dasar:
+- help
+  Menampilkan daftar command.
+
+- show
+  Menampilkan konfigurasi yang sedang dipakai/dimuat dari NVS.
+
+- reboot
+  Restart perangkat.
+
+- reset_config
+  Menghapus konfigurasi runtime di namespace NVS "digitels" dan kembali ke default firmware.
+  Setelah reset_config, lakukan reboot.
+
+A. Mengubah Nama Room
+- Format:
+  set room_name <nama room>
+- Contoh:
+  set room_name Living Room
+- Catatan:
+  Pada Gateway, nama ini akan dipakai sebagai fallback jika belum ada room_name dari MQTT.
+  Pada LCD, nama ini bisa menjadi fallback lokal jika belum ada cache room dari gateway.
+
+B. Mengubah SSID WiFi Gateway
+- Format:
+  set ssid <nama wifi>
+- Contoh:
+  set ssid Rumah WITA
+- Setelah command ini, jalankan:
+  reboot
+
+C. Mengubah Password WiFi Gateway
+- Format:
+  set password <password wifi>
+- Contoh:
+  set password 12345678
+- Setelah command ini, jalankan:
+  reboot
+
+D. Mengubah AES Key
+- Format:
+  set aes <32 karakter hex>
+- Contoh:
+  set aes 102233445566778890ABBCCDDEEF1234
+- Bisa juga memakai pemisah spasi/titik dua:
+  set aes 10:22:33:44:55:66:77:88:90:AB:BC:CD:DE:EF:12:34
+- Penting:
+  Semua perangkat yang saling berkomunikasi harus memakai AES key yang sama.
+  Setelah mengubah AES key, lakukan reboot pada semua perangkat terkait.
+
+E. Mengubah Node ID
+- Format:
+  set node_id <nomor>
+- Contoh untuk LCD:
+  set node_id 5
+- Contoh untuk Relay/Dimmer:
+  set node_id 1
+- Setelah command ini, jalankan:
+  reboot
+- Catatan:
+  Jika node sudah pernah terdaftar di gateway dengan ID lama, lakukan pairing ulang atau sesuaikan mapping.
+
+F. Mengubah Timezone
+- Format:
+  set timezone <TZ string>
+- Contoh WITA:
+  set timezone WITA-8
+- Contoh WIB:
+  set timezone WIB-7
+- Setelah command ini, jalankan:
+  reboot
+
+G. Mengubah Channel Gateway Default
+- Format:
+  set gw_channel <1-13>
+- Contoh:
+  set gw_channel 6
+- Setelah command ini, jalankan:
+  reboot
+- Catatan:
+  Gateway tetap dapat mengikuti channel router saat WiFi tersambung.
+  Setting ini adalah channel awal ESP-NOW saat boot.
+
+Contoh Sesi Serial:
+show
+set room_name Master Bedroom
+set timezone WITA-8
+set node_id 5
+reboot
 =========================================================

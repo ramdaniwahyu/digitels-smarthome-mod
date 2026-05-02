@@ -2,6 +2,8 @@
 #include "node_storage.h"
 #include "relay_gpio.h"
 #include "radio_link.h"
+#include "digitels_config.h"
+#include "proto.h"
 #include "cJSON.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -11,7 +13,7 @@
 #include <string.h>
 
 #ifndef CONFIG_DIGITELS_NODE_ID
-#define CONFIG_DIGITELS_NODE_ID 1
+#define CONFIG_DIGITELS_NODE_ID DIGITELS_DEFAULT_RELAY_NODE_ID
 #endif
 
 static const char *TAG = "RELAY_PROTO";
@@ -26,6 +28,8 @@ static uint32_t s_rf_pairing_timeout = 0;
 
 static bool s_gw_pairing_mode = false;
 static uint32_t s_gw_pairing_timeout = 0;
+static uint16_t s_recent_gw_cmd_ids[16];
+static uint8_t s_recent_gw_cmd_idx = 0;
 
 typedef struct {
     uint8_t mac[6];
@@ -34,13 +38,40 @@ typedef struct {
 
 static QueueHandle_t s_node_rx_queue = NULL;
 
+static int node_id(void) {
+    return digitels_config_get_node_id(CONFIG_DIGITELS_NODE_ID);
+}
+
+static void send_ack_fast(const uint8_t *mac, uint16_t ack_id) {
+    cJSON *ack = proto_make_ack(ack_id);
+    char *msg = cJSON_PrintUnformatted(ack);
+    cJSON_Delete(ack);
+
+    if (msg) {
+        radio_link_send_direct(mac, msg);
+        cJSON_free(msg);
+    }
+}
+
+static bool remember_gw_cmd_id(uint16_t cmd_id) {
+    for (int i = 0; i < 16; i++) {
+        if (s_recent_gw_cmd_ids[i] == cmd_id) {
+            return false;
+        }
+    }
+
+    s_recent_gw_cmd_ids[s_recent_gw_cmd_idx] = cmd_id;
+    s_recent_gw_cmd_idx = (s_recent_gw_cmd_idx + 1) % 16;
+    return true;
+}
+
 void node_protocol_send_status(void) {
     if (!s_gw_paired) return;
 
     cJSON *root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "type", "status");
     cJSON_AddStringToObject(root, "from", "relay");
-    cJSON_AddNumberToObject(root, "id", CONFIG_DIGITELS_NODE_ID);
+    cJSON_AddNumberToObject(root, "id", node_id());
     
     cJSON *arr = cJSON_AddArrayToObject(root, "ch");
     for (int i = 0; i < RELAY_CHANNELS; i++) {
@@ -63,7 +94,7 @@ static void send_hello_packet(void) {
     cJSON *root = cJSON_CreateObject();
     cJSON_AddBoolToObject(root, "hello", true);
     cJSON_AddStringToObject(root, "role", "relay");
-    cJSON_AddNumberToObject(root, "node", CONFIG_DIGITELS_NODE_ID);
+    cJSON_AddNumberToObject(root, "node", node_id());
     char *msg = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     if (msg) { radio_link_send_queued(bcast, msg, false); cJSON_free(msg); }
@@ -153,6 +184,14 @@ static void node_rx_task(void *arg) {
                 cJSON *jtype = cJSON_GetObjectItem(root, "type");
                 cJSON *jcmd = cJSON_GetObjectItem(root, "cmd");
                 cJSON *jfrom = cJSON_GetObjectItem(root, "from");
+                cJSON *jid_ack = cJSON_GetObjectItem(root, "id_ack");
+                bool execute_packet = true;
+
+                if (cJSON_IsNumber(jid_ack)) {
+                    uint16_t cmd_id = (uint16_t)jid_ack->valueint;
+                    send_ack_fast(item.mac, cmd_id);
+                    execute_packet = remember_gw_cmd_id(cmd_id);
+                }
 
                 /* Pairing: gateway sends a cmd with cmd=="req". Accept it and save gateway MAC */
                 if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0 &&
@@ -170,7 +209,7 @@ static void node_rx_task(void *arg) {
                 }
 
                 /* Command execution only from paired gateway */
-                if (s_gw_paired && memcmp(s_gw_mac, item.mac, 6) == 0) {
+                if (execute_packet && s_gw_paired && memcmp(s_gw_mac, item.mac, 6) == 0) {
                     if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0 && cJSON_IsString(jcmd)) {
                         execute_cmd(jcmd->valuestring, root);
                     }

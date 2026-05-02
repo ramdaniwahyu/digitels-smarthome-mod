@@ -3,17 +3,16 @@
 #include "nextion_uart.h"
 #include "cJSON.h"
 #include "lcd_store.h"
+#include "digitels_config.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <string.h>
 #include <stdlib.h>
 
 #ifndef CONFIG_DIGITELS_NODE_ID
-#define CONFIG_DIGITELS_NODE_ID 5 // Misal ID LCD adalah 5
+#define CONFIG_DIGITELS_NODE_ID DIGITELS_DEFAULT_LCD_NODE_ID
 #endif
 
-#define NEXTION_TX_PIN 17
-#define NEXTION_RX_PIN 16
 #define SLIDER_MIDDLE_VALUE 128
 
 static const char *TAG = "lcd_logic";
@@ -22,6 +21,10 @@ static bool s_gw_paired = false;
 static bool s_gw_pairing_mode = false;
 static uint32_t s_gw_pairing_timeout = 0;
 static uint8_t s_current_channel = 1;
+
+static int lcd_node_id(void) {
+    return digitels_config_get_node_id(CONFIG_DIGITELS_NODE_ID);
+}
 
 typedef struct {
     const char *alias;
@@ -188,7 +191,7 @@ static void send_hello_packet(void) {
     cJSON *root = cJSON_CreateObject();
     cJSON_AddBoolToObject(root, "hello", true);
     cJSON_AddStringToObject(root, "role", "lcd");
-    cJSON_AddNumberToObject(root, "node", CONFIG_DIGITELS_NODE_ID);
+    cJSON_AddNumberToObject(root, "node", lcd_node_id());
     char *msg = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     if (msg) { radio_link_send_queued(bcast, msg, false); free(msg); }
@@ -292,8 +295,10 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
             } else if (strcmp(jresp->valuestring, "room_name") == 0) {
                 cJSON *jname = cJSON_GetObjectItem(root, "name");
                 if (cJSON_IsString(jname)) {
-                    lcd_store_save_room_name(jname->valuestring);
-                    update_room_name_display(jname->valuestring);
+                    if (jname->valuestring[0] != '\0') {
+                        lcd_store_save_room_name(jname->valuestring);
+                        update_room_name_display(jname->valuestring);
+                    }
                 }
             } else if (strcmp(jresp->valuestring, "reset_node") == 0) {
                 nextion_log("Node Di-restart");
@@ -612,11 +617,16 @@ void lcd_logic_init(void) {
         ESP_LOGI(TAG, "Gateway MAC tidak ditemukan. Masuk mode pairing 2 menit.");
     }
 
-    nextion_init(NEXTION_TX_PIN, NEXTION_RX_PIN, on_nextion_touch, on_nextion_str);
+    nextion_init(DIGITELS_LCD_NEXTION_TX_PIN, DIGITELS_LCD_NEXTION_RX_PIN, on_nextion_touch, on_nextion_str);
 
     char room_name[64];
     if (lcd_store_load_room_name(room_name, sizeof(room_name))) {
         update_room_name_display(room_name);
+    } else {
+        const digitels_runtime_config_t *cfg = digitels_config_current();
+        if (cfg->room_name[0] != '\0') {
+            update_room_name_display(cfg->room_name);
+        }
     }
 
     request_room_name_from_gateway();

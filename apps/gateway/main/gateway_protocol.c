@@ -10,6 +10,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "esp_log.h"
 #include "cJSON.h"
 #include <string.h>
 #include <stdio.h>
@@ -21,6 +22,8 @@
 #define ACK_RETRY_MAX        6
 #define RETRY_TICK_MS        20
 #define PAIRING_DURATION_MS  60000UL
+
+static const char *TAG = "GW_PROTO";
 
 typedef struct {
     uint16_t id;
@@ -101,12 +104,13 @@ static void remove_pending_by_ack(uint16_t id, const uint8_t *mac) {
             s_pending[i].id == id &&
             mac_equal(s_pending[i].mac, mac)) {
             s_pending[i].used = false;
+            ESP_LOGD(TAG, "ACK diterima id=%u", id);
             return;
         }
     }
 }
 
-static bool send_json_with_ack(const uint8_t *mac, cJSON *root) {
+bool gw_protocol_send_json_with_ack(const uint8_t *mac, cJSON *root) {
     uint16_t id = s_msg_counter++;
     if (s_msg_counter == 0) s_msg_counter = 1;
 
@@ -132,6 +136,7 @@ static void retry_pending_tick(void) {
 
         if ((now - s_pending[i].last_send_ms) > ACK_TIMEOUT_MS) {
             if (s_pending[i].retry >= ACK_RETRY_MAX) {
+                ESP_LOGW(TAG, "ACK timeout id=%u, command dibatalkan", s_pending[i].id);
                 s_pending[i].used = false;
                 continue;
             }
@@ -139,6 +144,7 @@ static void retry_pending_tick(void) {
             radio_link_send_queued(s_pending[i].mac, s_pending[i].msg, true);
             s_pending[i].last_send_ms = now;
             s_pending[i].retry++;
+            ESP_LOGW(TAG, "Retry command id=%u percobaan=%u", s_pending[i].id, s_pending[i].retry);
             break;
         }
     }
@@ -189,7 +195,7 @@ static void protocol_tick_task(void *arg) {
 
 static void send_req_to_node(const uint8_t *mac, const char *role, int node_id) {
     cJSON *req = proto_make_req("gw", role, node_id);
-    send_json_with_ack(mac, req);
+    gw_protocol_send_json_with_ack(mac, req);
     cJSON_Delete(req);
 }
 
@@ -543,7 +549,7 @@ static void handle_cfg_from_lcd(const uint8_t *mac, cJSON *root) {
             cJSON_AddStringToObject(cmd_out, "cmd", "factory_reset");
         }
 
-        send_json_with_ack(n->mac, cmd_out);
+        gw_protocol_send_json_with_ack(n->mac, cmd_out);
         cJSON_Delete(cmd_out);
 
         if (strcmp(cmd, "unpair_rf_channel") == 0 && cJSON_IsNumber(jch)) {

@@ -1,41 +1,65 @@
 #include "gateway_routes.h"
 #include "gateway_registry.h"
+#include "gateway_protocol.h"
 #include "gateway_store.h"
 #include "radio_link.h"
 #include "proto.h"
 
 #include <string.h>
 #include <stdlib.h>
+#include "esp_log.h"
 #include "cJSON.h"
+
+static const char *TAG = "GW_ROUTES";
 
 static lamp_route_t s_routes[MAX_LAMPS];
 static rf_route_t s_rf_routes[MAX_RF_ROUTES];
 
-static bool send_set_command_to_route(const lamp_route_t *r, int value) {
-    if (!r) return false;
+static bool send_set_command_to_node(const char *role, int node_id, const int *pins, int pin_count, int value) {
+    if (!role || !pins || pin_count <= 0) return false;
 
-    int idx = gw_find_node_by_role_id(r->role, r->node_id);
-    if (idx < 0) return false;
+    int idx = gw_find_node_by_role_id(role, node_id);
+    if (idx < 0) {
+        ESP_LOGW(TAG, "Node tujuan tidak ditemukan role=%s node=%d", role, node_id);
+        return false;
+    }
 
     node_entry_t *node = gw_node_at(idx);
-    if (!node) return false;
+    if (!node) {
+        ESP_LOGW(TAG, "Entry node invalid index=%d role=%s node=%d", idx, role, node_id);
+        return false;
+    }
 
     cJSON *root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "type", "cmd");
     cJSON_AddStringToObject(root, "from", "gw");
-    cJSON_AddStringToObject(root, "to", r->role);
-    cJSON_AddNumberToObject(root, "id", r->node_id);
+    cJSON_AddStringToObject(root, "to", role);
+    cJSON_AddNumberToObject(root, "id", node_id);
     cJSON_AddStringToObject(root, "cmd", "set");
-    cJSON_AddNumberToObject(root, "p", r->pin);
+    if (pin_count == 1) {
+        cJSON_AddNumberToObject(root, "p", pins[0]);
+    } else {
+        cJSON *arr = cJSON_AddArrayToObject(root, "p");
+        for (int i = 0; i < pin_count; i++) {
+            cJSON_AddItemToArray(arr, cJSON_CreateNumber(pins[i]));
+        }
+    }
     cJSON_AddNumberToObject(root, "v", value);
 
-    char *msg = proto_print_unformatted(root);
+    bool ok = gw_protocol_send_json_with_ack(node->mac, root);
+    ESP_LOGI(TAG, "Kirim route role=%s node=%d pins=%d value=%d ke %02X:%02X:%02X:%02X:%02X:%02X ok=%d",
+             role, node_id, pin_count, value,
+             node->mac[0], node->mac[1], node->mac[2], node->mac[3], node->mac[4], node->mac[5],
+             ok ? 1 : 0);
     cJSON_Delete(root);
-
-    if (!msg) return false;
-    bool ok = radio_link_send_queued(node->mac, msg, true);
-    free(msg);
     return ok;
+}
+
+static bool send_set_command_to_route(const lamp_route_t *r, int value) {
+    if (!r) return false;
+
+    int pin = r->pin;
+    return send_set_command_to_node(r->role, r->node_id, &pin, 1, value);
 }
 
 void gw_routes_init(void) {
@@ -75,7 +99,10 @@ int gw_find_lamp_by_role_node_pin(const char *role, int node_id, int pin) {
 
 void gw_control_lamp_virtual(int lamp_id, int value) {
     if (lamp_id < 0 || lamp_id >= MAX_LAMPS) return;
-    if (!s_routes[lamp_id].assigned) return;
+    if (!s_routes[lamp_id].assigned) {
+        ESP_LOGW(TAG, "Lamp virtual %d belum dimapping", lamp_id);
+        return;
+    }
 
     if (value == 254) {
         value = (s_routes[lamp_id].last_state > 0) ? 0 : 255;
@@ -100,10 +127,31 @@ void gw_control_group(int group_id, int value) {
         value = any_on ? 0 : 255;
     }
 
+    bool sent[MAX_LAMPS];
+    memset(sent, 0, sizeof(sent));
+
     for (int i = 0; i < MAX_LAMPS; i++) {
-        if (!s_routes[i].assigned) continue;
-        if (s_routes[i].group_id == group_id) {
-            gw_control_lamp_virtual(i, value);
+        if (sent[i] || !s_routes[i].assigned || s_routes[i].group_id != group_id) continue;
+
+        int pins[MAX_LAMPS];
+        int lamp_ids[MAX_LAMPS];
+        int count = 0;
+
+        for (int j = i; j < MAX_LAMPS; j++) {
+            if (sent[j] || !s_routes[j].assigned || s_routes[j].group_id != group_id) continue;
+            if (strcmp(s_routes[j].role, s_routes[i].role) != 0) continue;
+            if (s_routes[j].node_id != s_routes[i].node_id) continue;
+
+            pins[count] = s_routes[j].pin;
+            lamp_ids[count] = j;
+            count++;
+            sent[j] = true;
+        }
+
+        if (send_set_command_to_node(s_routes[i].role, s_routes[i].node_id, pins, count, value)) {
+            for (int k = 0; k < count; k++) {
+                s_routes[lamp_ids[k]].last_state = value;
+            }
         }
     }
 }

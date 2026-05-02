@@ -4,6 +4,7 @@
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "esp_log.h"
+#include "digitels_config.h"
 
 static const char *TAG = "GW_STORE";
 
@@ -122,11 +123,22 @@ void gw_store_load_room_name(char *name_out, int max_len) {
     name_out[0] = '\0';
     
     nvs_handle_t h;
-    if (nvs_open("gw_cfg", NVS_READONLY, &h) != ESP_OK) return;
+    if (nvs_open("gw_cfg", NVS_READONLY, &h) != ESP_OK) {
+        digitels_config_load_room_name(name_out, max_len);
+        if (name_out[0] == '\0') {
+            strncpy(name_out, DIGITELS_DEFAULT_ROOM_NAME, max_len - 1);
+            name_out[max_len - 1] = '\0';
+        }
+        return;
+    }
     
     size_t req = max_len;
     if (nvs_get_str(h, "room_name", name_out, &req) != ESP_OK) {
-        name_out[0] = '\0';
+        digitels_config_load_room_name(name_out, max_len);
+        if (name_out[0] == '\0') {
+            strncpy(name_out, DIGITELS_DEFAULT_ROOM_NAME, max_len - 1);
+            name_out[max_len - 1] = '\0';
+        }
     }
     nvs_close(h);
 }
@@ -140,4 +152,10 @@ void gw_store_save_room_name(const char *name) {
     nvs_set_str(h, "room_name", name);
     nvs_commit(h);
     nvs_close(h);
+
+    if (nvs_open("digitels", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_str(h, "room", name);
+        nvs_commit(h);
+        nvs_close(h);
+    }
 }
