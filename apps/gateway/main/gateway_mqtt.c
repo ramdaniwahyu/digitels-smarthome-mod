@@ -22,6 +22,24 @@ static const char *TAG = "GW_MQTT";
 
 static esp_mqtt_client_handle_t s_mqtt = NULL;
 
+static void broadcast_room_name(const char *name) {
+    if (!name) return;
+
+    cJSON *resp = cJSON_CreateObject();
+    cJSON_AddStringToObject(resp, "type", "cfg_resp");
+    cJSON_AddStringToObject(resp, "resp", "room_name");
+    cJSON_AddStringToObject(resp, "name", name);
+
+    char *msg = cJSON_PrintUnformatted(resp);
+    cJSON_Delete(resp);
+
+    if (msg) {
+        uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
+        radio_link_send_queued(bcast, msg, true);
+        free(msg);
+    }
+}
+
 static void mqtt_publish_json(const char *topic, cJSON *root) {
     if (!s_mqtt || !root || !topic) return;
 
@@ -51,6 +69,41 @@ static int parse_value_from_payload(const char *payload) {
     if (strcmp(payload, "OFF") == 0 || strcmp(payload, "off") == 0) return 0;
 
     return atoi(payload);
+}
+
+static void handle_mqtt_room_name(const char *payload) {
+    if (!payload) return;
+
+    char room_name[64];
+    room_name[0] = '\0';
+
+    cJSON *root = cJSON_Parse(payload);
+    if (root) {
+        if (cJSON_IsString(root)) {
+            strncpy(room_name, root->valuestring, sizeof(room_name) - 1);
+            room_name[sizeof(room_name) - 1] = '\0';
+        } else {
+            cJSON *jname = cJSON_GetObjectItem(root, "name");
+            if (!cJSON_IsString(jname)) jname = cJSON_GetObjectItem(root, "room");
+            if (!cJSON_IsString(jname)) jname = cJSON_GetObjectItem(root, "room_name");
+            if (!cJSON_IsString(jname)) jname = cJSON_GetObjectItem(root, "value");
+
+            if (cJSON_IsString(jname)) {
+                strncpy(room_name, jname->valuestring, sizeof(room_name) - 1);
+                room_name[sizeof(room_name) - 1] = '\0';
+            }
+        }
+        cJSON_Delete(root);
+    }
+
+    if (room_name[0] == '\0') {
+        strncpy(room_name, payload, sizeof(room_name) - 1);
+        room_name[sizeof(room_name) - 1] = '\0';
+    }
+
+    gw_store_save_room_name(room_name);
+    ESP_LOGI(TAG, "Room name updated to: %s", room_name);
+    broadcast_room_name(room_name);
 }
 
 static void handle_mqtt_map_lamp(int lamp_id, const char *action, const char *payload) {
@@ -128,22 +181,10 @@ static void process_mqtt_command(const char *topic, const char *payload) {
         if (strcmp(topic, "home/cmd/gateway/pair/stop") == 0) {
             gw_protocol_set_pairing(false);
         }
-        if (strcmp(topic, "home/cmd/gateway/room/set_room_name") == 0) {
-            gw_store_save_room_name(payload);
-            ESP_LOGI(TAG, "Room name updated to: %s", payload);
-            
-            // Broadcast the room name immediately to LCDs
-            cJSON *resp = cJSON_CreateObject();
-            cJSON_AddStringToObject(resp, "type", "cfg_resp");
-            cJSON_AddStringToObject(resp, "resp", "room_name");
-            cJSON_AddStringToObject(resp, "name", payload);
-            char *msg = cJSON_PrintUnformatted(resp);
-            cJSON_Delete(resp);
-            if (msg) {
-                uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
-                radio_link_send_queued(bcast, msg, true);
-                free(msg);
-            }
+        if (strcmp(topic, "home/cmd/gateway/room") == 0 ||
+            strcmp(topic, "home/cmd/gateway/room/set_room_name") == 0 ||
+            strcmp(topic, "digitels/gw/set_room_name") == 0) {
+            handle_mqtt_room_name(payload);
         }
         return;
     }
@@ -179,6 +220,13 @@ static void process_mqtt_command(const char *topic, const char *payload) {
         int idx = atoi(suffix + 7);
         const char *act = strstr(suffix + 7, "/");
         if (act) handle_mqtt_map_rf(idx, act + 1, payload);
+        return;
+    }
+
+    if (strcmp(suffix, "gateway/room") == 0 ||
+        strcmp(suffix, "gateway/room/set_room_name") == 0 ||
+        strcmp(suffix, "gateway/set_room_name") == 0) {
+        handle_mqtt_room_name(payload);
         return;
     }
 
@@ -246,6 +294,8 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
 
             esp_mqtt_client_subscribe(s_mqtt, "home/cmd/gateway/pair/start", 0);
             esp_mqtt_client_subscribe(s_mqtt, "home/cmd/gateway/pair/stop", 0);
+            esp_mqtt_client_subscribe(s_mqtt, "home/cmd/gateway/room", 0);
+            esp_mqtt_client_subscribe(s_mqtt, "home/cmd/gateway/room/set_room_name", 0);
             esp_mqtt_client_subscribe(s_mqtt, "digitels/gw/set_room_name", 0);
             break;
         }

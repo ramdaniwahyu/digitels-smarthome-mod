@@ -164,9 +164,9 @@ static void protocol_tick_task(void *arg) {
             localtime_r(&t_now, &timeinfo);
             
             char t_str[16];
-            char d_str[16];
+            char d_str[32];
             strftime(t_str, sizeof(t_str), "%H:%M", &timeinfo);
-            strftime(d_str, sizeof(d_str), "%Y-%m-%d", &timeinfo);
+            strftime(d_str, sizeof(d_str), "%A, %d %B %Y", &timeinfo);
             
             cJSON *resp = cJSON_CreateObject();
             cJSON_AddStringToObject(resp, "type", "time");
@@ -532,7 +532,7 @@ static void handle_cfg_from_lcd(const uint8_t *mac, cJSON *root) {
             if (cJSON_IsNumber(jch)) cJSON_AddNumberToObject(cmd_out, "p", jch->valueint);
         } else if (strcmp(cmd, "unpair_rf_channel") == 0) {
             cJSON_AddStringToObject(cmd_out, "cmd", "unpair");
-            if (cJSON_IsNumber(jch)) cJSON_AddNumberToObject(cmd_out, "ch", jch->valueint);
+            if (cJSON_IsNumber(jch)) cJSON_AddNumberToObject(cmd_out, "p", jch->valueint);
         } else if (strcmp(cmd, "unpair_rf_all") == 0) {
             cJSON_AddStringToObject(cmd_out, "cmd", "unpair_all");
         } else if (strcmp(cmd, "unpair_rf_master") == 0) {

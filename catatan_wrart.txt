@@ -1,0 +1,2 @@
+1. buat nama room, aes key, ssid dan password wifi, id node, itu bisa diubah dari serial monitor
+2.
