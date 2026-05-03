@@ -13,6 +13,16 @@ static const char *TAG = "NEXTION";
 static nextion_touch_cb_t s_touch_cb = NULL;
 static nextion_str_cb_t s_str_cb = NULL;
 
+static void dispatch_ascii(uint8_t *data, int *buffer_index) {
+    if (*buffer_index <= 0) return;
+    data[*buffer_index] = '\0';
+    ESP_LOGI(TAG, "String received: %s", (char *)data);
+    if (s_str_cb) {
+        s_str_cb((char *)data);
+    }
+    *buffer_index = 0;
+}
+
 static void nextion_rx_task(void *arg) {
     uint8_t *data = (uint8_t *) malloc(RX_BUF_SIZE);
     int buffer_index = 0;
@@ -20,6 +30,11 @@ static void nextion_rx_task(void *arg) {
     while (1) {
         int len = uart_read_bytes(NEXTION_UART_NUM, data + buffer_index, 1, pdMS_TO_TICKS(100));
         if (len > 0) {
+            if ((data[buffer_index] == '\n' || data[buffer_index] == '\r') && buffer_index > 0) {
+                dispatch_ascii(data, &buffer_index);
+                continue;
+            }
+
             buffer_index++;
 
             // Cek jika 3 byte terakhir adalah 0xFF 0xFF 0xFF
@@ -38,6 +53,13 @@ static void nextion_rx_task(void *arg) {
                     ESP_LOGI(TAG, "Touch event: Page %d, Component %d, State %d", page, comp, pressed);
                     if (s_touch_cb) {
                         s_touch_cb(page, comp, pressed);
+                    }
+                } else if (buffer_index >= 5 && data[0] == 0x66) {
+                    // Page ID event from Nextion "sendme": 0x66 <page> 0xFF 0xFF 0xFF
+                    uint8_t page = data[1];
+                    ESP_LOGI(TAG, "Page event: Page %d", page);
+                    if (s_touch_cb) {
+                        s_touch_cb(page, 0xFF, true);
                     }
                 } else if (data[0] >= 0x20 && data[0] <= 0x7E) {
                     // Cek apakah ini string ASCII biasa (dikirim dari printh atau prints)
