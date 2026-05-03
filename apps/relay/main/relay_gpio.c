@@ -39,7 +39,7 @@ void relay_gpio_set(int channel, int value) {
         int state = (value > 0) ? 1 : 0;
         gpio_set_level(s_relay_pins[channel], state);
         s_relay_states[channel] = state ? 255 : 0; // Simulate dimmer API for protocol compatibility
-        ESP_LOGI(TAG, "Set Relay CH %d (GPIO %d) to %s", channel, s_relay_pins[channel], state ? "ON" : "OFF");
+        ESP_LOGD(TAG, "Set Relay CH %d (GPIO %d) to %s", channel, s_relay_pins[channel], state ? "ON" : "OFF");
     }
 }
 

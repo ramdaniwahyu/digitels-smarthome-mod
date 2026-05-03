@@ -14,6 +14,8 @@
 
 #define TAG "RF_WRAP"
 #define RF_GPIO GPIO_NUM_25
+#define RF_PROTOCOL_EV1527 0x1527
+#define RF_BITS_EV1527 24
 
 static QueueHandle_t s_events = NULL;
 static rf_event_t s_last_event;
@@ -63,9 +65,18 @@ bool rf_receiver_available(void) {
     if (xQueueReceive(s_events, &s_last_event, portMAX_DELAY) == pdPASS) {
         // Hanya ambil event START (pertama kali ditekan) untuk mencegah eksekusi berulang (double toggle)
         if (s_last_event.action == RF_ACTION_START) {
-            ESP_LOGI(TAG, "RF Sinyal Diterima! Code: %llu", s_last_event.raw_code);
-            s_has_event = true;
-            return true;
+            if (s_last_event.protocol == RF_PROTOCOL_EV1527 &&
+                s_last_event.bits == RF_BITS_EV1527) {
+                ESP_LOGI(TAG, "RF EV1527 diterima, code=%llu", s_last_event.raw_code);
+                s_has_event = true;
+                return true;
+            }
+
+            ESP_LOGW(TAG, "RF diabaikan, protocol=0x%X bits=%u code=%llu",
+                     s_last_event.protocol, s_last_event.bits, s_last_event.raw_code);
+            memset(&s_last_event, 0, sizeof(s_last_event));
+            s_has_event = false;
+            return false;
         } else {
             // Abaikan aksi CONTINUE / STOP
             return false;

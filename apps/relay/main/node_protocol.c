@@ -3,8 +3,10 @@
 #include "relay_gpio.h"
 #include "radio_link.h"
 #include "digitels_config.h"
+#include "app_config.h"
 #include "proto.h"
 #include "cJSON.h"
+#include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -30,6 +32,19 @@ static uint32_t s_rf_pairing_timeout = 0;
 
 static bool s_gw_pairing_mode = false;
 static uint32_t s_gw_pairing_timeout = 0;
+#define PAIRING_INDICATOR_GPIO GPIO_NUM_14
+#define PAIRING_INDICATOR_BLINK_MS 300
+#define STATUS_INTERVAL_MS 30000UL
+
+static bool s_pairing_indicator_active = false;
+static bool s_pairing_indicator_configured = false;
+static bool s_pairing_indicator_level = false;
+static uint32_t s_pairing_indicator_last_ms = 0;
+static uint32_t s_last_status_ms = 0;
+static uint32_t s_last_gateway_scan_ms = 0;
+static uint32_t s_last_rf_code = 0;
+static uint32_t s_last_rf_ms = 0;
+
 typedef struct {
     uint8_t mac[6];
     uint16_t id;
@@ -77,6 +92,45 @@ static bool remember_controller_cmd_id(const uint8_t *mac, uint16_t cmd_id) {
     return true;
 }
 
+static void pairing_indicator_init_once(void) {
+    if (s_pairing_indicator_configured) return;
+
+    gpio_config_t io_conf = {
+        .pin_bit_mask = (1ULL << PAIRING_INDICATOR_GPIO),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&io_conf);
+    gpio_set_level(PAIRING_INDICATOR_GPIO, 0);
+    s_pairing_indicator_configured = true;
+}
+
+static void pairing_indicator_tick(bool active) {
+    uint32_t now = radio_link_now_ms();
+    pairing_indicator_init_once();
+
+    if (active && !s_pairing_indicator_active) {
+        s_pairing_indicator_level = false;
+        s_pairing_indicator_last_ms = 0;
+        s_pairing_indicator_active = true;
+    } else if (!active && s_pairing_indicator_active) {
+        gpio_set_level(PAIRING_INDICATOR_GPIO, 0);
+        s_pairing_indicator_active = false;
+        return;
+    }
+
+    if (!active) return;
+
+    if (s_pairing_indicator_last_ms == 0 ||
+        (now - s_pairing_indicator_last_ms) >= PAIRING_INDICATOR_BLINK_MS) {
+        s_pairing_indicator_last_ms = now;
+        s_pairing_indicator_level = !s_pairing_indicator_level;
+        gpio_set_level(PAIRING_INDICATOR_GPIO, s_pairing_indicator_level ? 1 : 0);
+    }
+}
+
 void node_protocol_send_status(void) {
     if (!s_gw_paired && !s_lcd_paired) return;
 
@@ -122,6 +176,7 @@ void node_protocol_reset_pairing(void) {
     s_gw_paired = false;
     memset(s_gw_mac, 0, 6);
     s_gw_pairing_mode = true;
+    s_last_gateway_scan_ms = 0;
     s_gw_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(120000); // 2 menit timeout
     ESP_LOGI(TAG, "Pairing di-reset secara halus. Masuk mode pairing gateway 2 menit...");
     send_hello_packet();
@@ -256,29 +311,38 @@ static void node_rx_task(void *arg) {
 static void node_tick_task(void *arg) {
     uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
     while (1) {
+        pairing_indicator_tick(s_gw_pairing_mode || s_rf_pairing_mode);
+
         if (!s_gw_paired) {
             if (s_gw_pairing_mode) {
-                s_current_channel++;
-                if (s_current_channel > 13) s_current_channel = 1;
-                ESP_LOGI(TAG, "Mencari gateway di channel %d...", s_current_channel);
-                radio_link_restart(s_current_channel);
-                radio_link_add_peer(bcast);
-                vTaskDelay(pdMS_TO_TICKS(100)); // Beri waktu chip radio mengunci frekuensi
-                send_hello_packet();
+                uint32_t now = radio_link_now_ms();
+                if (s_last_gateway_scan_ms == 0 || (now - s_last_gateway_scan_ms) >= 1500UL) {
+                    s_last_gateway_scan_ms = now;
+                    s_current_channel++;
+                    if (s_current_channel > 13) s_current_channel = 1;
+                    ESP_LOGI(TAG, "Mencari gateway di channel %d...", s_current_channel);
+                    radio_link_restart(s_current_channel);
+                    radio_link_add_peer(bcast);
+                    vTaskDelay(pdMS_TO_TICKS(100)); // Beri waktu chip radio mengunci frekuensi
+                    send_hello_packet();
+                }
                 
                 if (xTaskGetTickCount() > s_gw_pairing_timeout) {
                     ESP_LOGW(TAG, "Timeout mencari gateway, mode pairing dihentikan.");
                     s_gw_pairing_mode = false;
-                } else {
-                    vTaskDelay(pdMS_TO_TICKS(1400)); // Pindah channel setiap 1.5 detik (100+1400)
                 }
+                vTaskDelay(pdMS_TO_TICKS(100));
             } else {
                 // Tidak dalam mode pairing gateway, standby saja
-                vTaskDelay(pdMS_TO_TICKS(1000));
+                vTaskDelay(pdMS_TO_TICKS(100));
             }
         } else {
-            node_protocol_send_status();
-            vTaskDelay(pdMS_TO_TICKS(30000));
+            uint32_t now = radio_link_now_ms();
+            if (s_last_status_ms == 0 || (now - s_last_status_ms) >= STATUS_INTERVAL_MS) {
+                s_last_status_ms = now;
+                node_protocol_send_status();
+            }
+            vTaskDelay(pdMS_TO_TICKS(100));
         }
 
         if (s_rf_pairing_mode && xTaskGetTickCount() > s_rf_pairing_timeout) {
@@ -298,6 +362,7 @@ void node_protocol_init(void) {
     } else {
         // Jika belum pairing saat boot, otomatis masuk mode pairing gateway
         s_gw_pairing_mode = true;
+        s_last_gateway_scan_ms = 0;
         s_gw_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(120000);
     }
     if (node_storage_load_lcd_mac(s_lcd_mac)) {
@@ -360,8 +425,20 @@ void node_protocol_process_rf(uint32_t code) {
         return; // Hentikan proses jika sedang mode pairing
     }
 
+    uint32_t now = radio_link_now_ms();
+    if (code == s_last_rf_code && (now - s_last_rf_ms) < RF_DEDUP_MS) {
+        ESP_LOGD(TAG, "RF duplicate diabaikan code=%lu dt=%lu", code, now - s_last_rf_ms);
+        return;
+    }
+    s_last_rf_code = code;
+    s_last_rf_ms = now;
+
     for (int i = 0; i < MAX_LOCAL_RF_ROUTES; i++) {
         if (s_rf_routes[i].used && s_rf_routes[i].code == code) {
+            if (s_rf_routes[i].channel >= RELAY_CHANNELS) {
+                ESP_LOGW(TAG, "RF route invalid code=%lu channel=%u", code, s_rf_routes[i].channel);
+                continue;
+            }
             int target = relay_gpio_get(s_rf_routes[i].channel) > 0 ? 0 : 255;
             relay_gpio_set(s_rf_routes[i].channel, target);
             node_protocol_send_status();
