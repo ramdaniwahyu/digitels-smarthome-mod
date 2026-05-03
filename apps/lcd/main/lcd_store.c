@@ -80,3 +80,61 @@ void lcd_store_save_room_name(const char *name) {
         nvs_close(h);
     }
 }
+
+void lcd_store_load_routes(lamp_route_t *routes, int route_count) {
+    if (!routes || route_count <= 0) return;
+    memset(routes, 0, sizeof(lamp_route_t) * route_count);
+
+    nvs_handle_t h;
+    if (nvs_open("lcd_routes", NVS_READONLY, &h) != ESP_OK) return;
+
+    size_t required = sizeof(lamp_route_t) * route_count;
+    nvs_get_blob(h, "map", routes, &required);
+    nvs_close(h);
+}
+
+void lcd_store_save_routes(const lamp_route_t *routes, int route_count) {
+    if (!routes || route_count <= 0) return;
+
+    nvs_handle_t h;
+    if (nvs_open("lcd_routes", NVS_READWRITE, &h) != ESP_OK) return;
+
+    nvs_set_blob(h, "map", routes, sizeof(lamp_route_t) * route_count);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+void lcd_store_load_nodes(node_entry_t *nodes, int *node_count, int max_nodes) {
+    if (!nodes || !node_count || max_nodes <= 0) return;
+
+    memset(nodes, 0, sizeof(node_entry_t) * max_nodes);
+    *node_count = 0;
+
+    nvs_handle_t h;
+    if (nvs_open("lcd_nodes", NVS_READONLY, &h) != ESP_OK) return;
+
+    uint32_t cnt = 0;
+    nvs_get_u32(h, "count", &cnt);
+    if ((int)cnt > max_nodes) cnt = max_nodes;
+
+    size_t required = sizeof(node_entry_t) * cnt;
+    if (cnt > 0) {
+        nvs_get_blob(h, "list", nodes, &required);
+    }
+    *node_count = (int)cnt;
+    nvs_close(h);
+}
+
+void lcd_store_save_nodes(const node_entry_t *nodes, int node_count) {
+    if (!nodes || node_count < 0) return;
+
+    nvs_handle_t h;
+    if (nvs_open("lcd_nodes", NVS_READWRITE, &h) != ESP_OK) return;
+
+    nvs_set_u32(h, "count", (uint32_t)node_count);
+    if (node_count > 0) {
+        nvs_set_blob(h, "list", nodes, sizeof(node_entry_t) * node_count);
+    }
+    nvs_commit(h);
+    nvs_close(h);
+}

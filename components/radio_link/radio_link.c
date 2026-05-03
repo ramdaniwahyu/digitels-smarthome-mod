@@ -19,7 +19,8 @@
 
 #define RADIO_TX_QUEUE_LEN      64
 #define RADIO_RX_QUEUE_LEN      32
-#define RADIO_SEND_WAIT_MS      80
+#define RADIO_QUEUE_WAIT_MS     80
+#define RADIO_SEND_STUCK_MS     500
 
 typedef struct {
     uint8_t mac[6];
@@ -34,6 +35,7 @@ typedef struct {
 } radio_rx_item_t;
 
 static QueueHandle_t s_tx_queue = NULL;
+static QueueHandle_t s_tx_prio_queue = NULL;
 static QueueHandle_t s_rx_queue = NULL;
 
 static volatile bool s_ready_to_send = true;
@@ -48,6 +50,19 @@ static uint32_t now_ms(void) {
 
 uint32_t radio_link_now_ms(void) {
     return now_ms();
+}
+
+static void wait_ready_to_send(void) {
+    uint32_t start = now_ms();
+
+    while (!s_ready_to_send) {
+        if ((now_ms() - start) > RADIO_SEND_STUCK_MS) {
+            ESP_LOGW(TAG, "send callback timeout, radio tx state dipulihkan");
+            s_ready_to_send = true;
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
 }
 
 static void wifi_init_once(void) {
@@ -88,28 +103,29 @@ static void espnow_deinit_safe(void) {
     if (s_espnow_ready) {
         esp_now_deinit();
         s_espnow_ready = false;
+        s_ready_to_send = true;
     }
 }
 
 static void tx_task(void *arg) {
     radio_tx_item_t item;
     while (1) {
-        if (xQueueReceive(s_tx_queue, &item, portMAX_DELAY) == pdPASS) {
-            uint8_t out[256];
-            int len = crypto_port_encrypt_padded(item.payload, out, sizeof(out));
-            if (len <= 0) continue;
+        if (xQueueReceive(s_tx_prio_queue, &item, 0) != pdPASS &&
+            xQueueReceive(s_tx_queue, &item, pdMS_TO_TICKS(10)) != pdPASS) {
+            continue;
+        }
 
-            uint32_t start = now_ms();
-            while (!s_ready_to_send && (now_ms() - start) < RADIO_SEND_WAIT_MS) {
-                vTaskDelay(pdMS_TO_TICKS(1));
-            }
+        uint8_t out[256];
+        int len = crypto_port_encrypt_padded(item.payload, out, sizeof(out));
+        if (len <= 0) continue;
 
-            s_ready_to_send = false;
-            esp_err_t err = esp_now_send(item.mac, out, len);
-            if (err != ESP_OK) {
-                s_ready_to_send = true;
-                ESP_LOGW(TAG, "esp_now_send gagal: %d", err);
-            }
+        wait_ready_to_send();
+
+        s_ready_to_send = false;
+        esp_err_t err = esp_now_send(item.mac, out, len);
+        if (err != ESP_OK) {
+            s_ready_to_send = true;
+            ESP_LOGW(TAG, "esp_now_send gagal: %d", err);
         }
     }
 }
@@ -192,6 +208,9 @@ bool radio_link_init(uint8_t channel, radio_rx_handler_t handler) {
     if (!s_tx_queue) {
         s_tx_queue = xQueueCreate(RADIO_TX_QUEUE_LEN, sizeof(radio_tx_item_t));
     }
+    if (!s_tx_prio_queue) {
+        s_tx_prio_queue = xQueueCreate(RADIO_TX_QUEUE_LEN, sizeof(radio_tx_item_t));
+    }
     if (!s_rx_queue) {
         s_rx_queue = xQueueCreate(RADIO_RX_QUEUE_LEN, sizeof(radio_rx_item_t));
     }
@@ -212,8 +231,7 @@ bool radio_link_restart(uint8_t channel) {
 
     wifi_init_once();
 
-    esp_now_deinit();
-    s_espnow_ready = false;
+    espnow_deinit_safe();
 
     vTaskDelay(pdMS_TO_TICKS(10));
 
@@ -265,10 +283,7 @@ bool radio_link_send_direct(const uint8_t *mac, const char *payload) {
     int len = crypto_port_encrypt_padded(payload, out, sizeof(out));
     if (len <= 0) return false;
 
-    uint32_t start = now_ms();
-    while (!s_ready_to_send && (now_ms() - start) < RADIO_SEND_WAIT_MS) {
-        vTaskDelay(pdMS_TO_TICKS(1));
-    }
+    wait_ready_to_send();
 
     s_ready_to_send = false;
     esp_err_t err = esp_now_send(mac, out, len);
@@ -282,7 +297,7 @@ bool radio_link_send_direct(const uint8_t *mac, const char *payload) {
 }
 
 bool radio_link_send_queued(const uint8_t *mac, const char *payload, bool high_priority) {
-    if (!mac || !payload || !s_tx_queue) return false;
+    if (!mac || !payload || !s_tx_queue || !s_tx_prio_queue) return false;
 
     radio_tx_item_t item;
     memset(&item, 0, sizeof(item));
@@ -290,6 +305,8 @@ bool radio_link_send_queued(const uint8_t *mac, const char *payload, bool high_p
     strncpy(item.payload, payload, sizeof(item.payload) - 1);
     item.high_priority = high_priority;
 
-    (void)high_priority;
-    return xQueueSend(s_tx_queue, &item, pdMS_TO_TICKS(80)) == pdPASS;
+    if (high_priority) {
+        return xQueueSend(s_tx_prio_queue, &item, pdMS_TO_TICKS(RADIO_QUEUE_WAIT_MS)) == pdPASS;
+    }
+    return xQueueSend(s_tx_queue, &item, pdMS_TO_TICKS(RADIO_QUEUE_WAIT_MS)) == pdPASS;
 }

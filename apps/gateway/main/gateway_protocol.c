@@ -18,8 +18,6 @@
 #include <stdbool.h>
 #include <time.h>
 
-#define ACK_TIMEOUT_MS       450
-#define ACK_RETRY_MAX        6
 #define RETRY_TICK_MS        20
 #define PAIRING_DURATION_MS  60000UL
 
@@ -91,6 +89,7 @@ static void save_pending(uint16_t id, const uint8_t *mac, const char *msg) {
             s_pending[i].id = id;
             memcpy(s_pending[i].mac, mac, 6);
             strncpy(s_pending[i].msg, msg, sizeof(s_pending[i].msg) - 1);
+            s_pending[i].msg[sizeof(s_pending[i].msg) - 1] = '\0';
             s_pending[i].last_send_ms = radio_link_now_ms();
             s_pending[i].retry = 0;
             return;
@@ -623,6 +622,41 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
     }
 
     cJSON *jtype = cJSON_GetObjectItem(root, "type");
+    if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "route_sync") == 0) {
+        cJSON *jlamp = cJSON_GetObjectItem(root, "lamp");
+        cJSON *jassigned = cJSON_GetObjectItem(root, "assigned");
+
+        if (cJSON_IsNumber(jlamp) && jlamp->valueint >= 0 && jlamp->valueint < MAX_LAMPS) {
+            lamp_route_t *routes = gw_lamp_routes();
+            int lamp_id = jlamp->valueint;
+
+            memset(&routes[lamp_id], 0, sizeof(lamp_route_t));
+            if (cJSON_IsBool(jassigned) && cJSON_IsTrue(jassigned)) {
+                cJSON *jrole = cJSON_GetObjectItem(root, "role");
+                cJSON *jnode = cJSON_GetObjectItem(root, "node");
+                cJSON *jpin = cJSON_GetObjectItem(root, "pin");
+                cJSON *jgroup = cJSON_GetObjectItem(root, "group");
+                cJSON *jstate = cJSON_GetObjectItem(root, "state");
+
+                if (cJSON_IsString(jrole) && cJSON_IsNumber(jnode) &&
+                    cJSON_IsNumber(jpin) && cJSON_IsNumber(jgroup)) {
+                    routes[lamp_id].assigned = true;
+                    strncpy(routes[lamp_id].role, jrole->valuestring, sizeof(routes[lamp_id].role) - 1);
+                    routes[lamp_id].node_id = jnode->valueint;
+                    routes[lamp_id].pin = jpin->valueint;
+                    routes[lamp_id].group_id = jgroup->valueint;
+                    if (cJSON_IsNumber(jstate)) routes[lamp_id].last_state = jstate->valueint;
+                }
+            }
+
+            gw_routes_save_to_store();
+            ESP_LOGI(TAG, "Route cache dari LCD lamp=%d assigned=%d", lamp_id, routes[lamp_id].assigned ? 1 : 0);
+        }
+
+        cJSON_Delete(root);
+        return;
+    }
+
     if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cfg") == 0) {
         handle_cfg_from_lcd(mac, root);
         cJSON_Delete(root);

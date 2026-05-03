@@ -18,6 +18,9 @@ void node_storage_init(void);
 bool node_storage_load_gw_mac(uint8_t *mac);
 void node_storage_save_gw_mac(const uint8_t *mac);
 void node_storage_erase_gw_mac(void);
+bool node_storage_load_lcd_mac(uint8_t *mac);
+void node_storage_save_lcd_mac(const uint8_t *mac);
+void node_storage_erase_lcd_mac(void);
 
 bool node_storage_load_gw_channel(uint8_t *channel);
 void node_storage_save_gw_channel(uint8_t channel);

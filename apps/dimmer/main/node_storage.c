@@ -36,6 +36,31 @@ void node_storage_erase_gw_mac(void) {
     }
 }
 
+bool node_storage_load_lcd_mac(uint8_t *mac) {
+    nvs_handle_t h;
+    if (nvs_open("node", NVS_READONLY, &h) != ESP_OK) return false;
+    size_t len = 6;
+    esp_err_t err = nvs_get_blob(h, "lcd_mac", mac, &len);
+    nvs_close(h);
+    return err == ESP_OK;
+}
+
+void node_storage_save_lcd_mac(const uint8_t *mac) {
+    nvs_handle_t h;
+    if (nvs_open("node", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_blob(h, "lcd_mac", mac, 6);
+        nvs_commit(h); nvs_close(h);
+    }
+}
+
+void node_storage_erase_lcd_mac(void) {
+    nvs_handle_t h;
+    if (nvs_open("node", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_erase_key(h, "lcd_mac");
+        nvs_commit(h); nvs_close(h);
+    }
+}
+
 bool node_storage_load_gw_channel(uint8_t *channel) {
     nvs_handle_t h;
     if (nvs_open("node", NVS_READONLY, &h) != ESP_OK) return false;
@@ -73,5 +98,6 @@ void node_storage_save_rf(const dimmer_rf_route_t *routes) {
 
 void node_storage_factory_reset(void) {
     node_storage_erase_gw_mac();
+    node_storage_erase_lcd_mac();
     // Tambahkan pembersihan partisi spesifik lain jika perlu
 }

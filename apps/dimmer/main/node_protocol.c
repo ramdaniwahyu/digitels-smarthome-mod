@@ -19,6 +19,8 @@
 static const char *TAG = "DIM_PROTO";
 static uint8_t s_gw_mac[6] = {0};
 static bool s_gw_paired = false;
+static uint8_t s_lcd_mac[6] = {0};
+static bool s_lcd_paired = false;
 static uint8_t s_current_channel = 1;
 
 static dimmer_rf_route_t s_rf_routes[MAX_LOCAL_RF_ROUTES];
@@ -28,8 +30,13 @@ static uint32_t s_rf_pairing_timeout = 0;
 
 static bool s_gw_pairing_mode = false;
 static uint32_t s_gw_pairing_timeout = 0;
-static uint16_t s_recent_gw_cmd_ids[16];
-static uint8_t s_recent_gw_cmd_idx = 0;
+typedef struct {
+    uint8_t mac[6];
+    uint16_t id;
+} recent_cmd_t;
+
+static recent_cmd_t s_recent_cmds[16];
+static uint8_t s_recent_cmd_idx = 0;
 
 typedef struct {
     uint8_t mac[6];
@@ -53,20 +60,25 @@ static void send_ack_fast(const uint8_t *mac, uint16_t ack_id) {
     }
 }
 
-static bool remember_gw_cmd_id(uint16_t cmd_id) {
+static bool mac_equal(const uint8_t *a, const uint8_t *b) {
+    return memcmp(a, b, 6) == 0;
+}
+
+static bool remember_controller_cmd_id(const uint8_t *mac, uint16_t cmd_id) {
     for (int i = 0; i < 16; i++) {
-        if (s_recent_gw_cmd_ids[i] == cmd_id) {
+        if (s_recent_cmds[i].id == cmd_id && mac_equal(s_recent_cmds[i].mac, mac)) {
             return false;
         }
     }
 
-    s_recent_gw_cmd_ids[s_recent_gw_cmd_idx] = cmd_id;
-    s_recent_gw_cmd_idx = (s_recent_gw_cmd_idx + 1) % 16;
+    memcpy(s_recent_cmds[s_recent_cmd_idx].mac, mac, 6);
+    s_recent_cmds[s_recent_cmd_idx].id = cmd_id;
+    s_recent_cmd_idx = (s_recent_cmd_idx + 1) % 16;
     return true;
 }
 
 void node_protocol_send_status(void) {
-    if (!s_gw_paired) return;
+    if (!s_gw_paired && !s_lcd_paired) return;
 
     cJSON *root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "type", "status");
@@ -84,7 +96,12 @@ void node_protocol_send_status(void) {
     char *msg = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     if (msg) {
-        radio_link_send_queued(s_gw_mac, msg, false);
+        if (s_gw_paired) {
+            radio_link_send_queued(s_gw_mac, msg, true);
+        }
+        if (s_lcd_paired && (!s_gw_paired || !mac_equal(s_lcd_mac, s_gw_mac))) {
+            radio_link_send_queued(s_lcd_mac, msg, true);
+        }
         cJSON_free(msg);
     }
 }
@@ -185,31 +202,46 @@ static void node_rx_task(void *arg) {
                 cJSON *jcmd = cJSON_GetObjectItem(root, "cmd");
                 cJSON *jfrom = cJSON_GetObjectItem(root, "from");
                 cJSON *jid_ack = cJSON_GetObjectItem(root, "id_ack");
+                bool has_ack_id = cJSON_IsNumber(jid_ack);
+                uint16_t cmd_id = has_ack_id ? (uint16_t)jid_ack->valueint : 0;
                 bool execute_packet = true;
 
-                if (cJSON_IsNumber(jid_ack)) {
-                    uint16_t cmd_id = (uint16_t)jid_ack->valueint;
-                    send_ack_fast(item.mac, cmd_id);
-                    execute_packet = remember_gw_cmd_id(cmd_id);
-                }
-
-                /* Pairing: gateway sends a cmd with cmd=="req". Accept it and save gateway MAC */
+                /* Pairing: gateway and LCD are separate controllers. Keep both MACs. */
+                bool req_from_lcd = cJSON_IsString(jfrom) && strcmp(jfrom->valuestring, "lcd") == 0;
+                bool req_from_gw = cJSON_IsString(jfrom) && strcmp(jfrom->valuestring, "gw") == 0;
                 if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0 &&
-                    cJSON_IsString(jcmd) && strcmp(jcmd->valuestring, "req") == 0 &&
-                    cJSON_IsString(jfrom) && strcmp(jfrom->valuestring, "gw") == 0 &&
-                    !s_gw_paired) {
+                    cJSON_IsString(jcmd) && strcmp(jcmd->valuestring, "req") == 0) {
 
-                    memcpy(s_gw_mac, item.mac, 6);
-                    s_gw_paired = true;
-                    s_gw_pairing_mode = false; // Matikan mode pairing gateway
-                    node_storage_save_gw_mac(s_gw_mac);
-                    node_storage_save_gw_channel(s_current_channel); // Kunci channel ini!
-                    radio_link_add_peer(s_gw_mac);
-                    ESP_LOGI(TAG, "Berhasil Pairing ke Gateway di Channel %d!", s_current_channel);
+                    if (req_from_gw && !s_gw_paired) {
+                        memcpy(s_gw_mac, item.mac, 6);
+                        s_gw_paired = true;
+                        s_gw_pairing_mode = false; // Matikan mode pairing gateway
+                        node_storage_save_gw_mac(s_gw_mac);
+                        node_storage_save_gw_channel(s_current_channel); // Kunci channel ini!
+                        radio_link_add_peer(s_gw_mac);
+                        ESP_LOGI(TAG, "Berhasil Pairing ke Gateway di Channel %d!", s_current_channel);
+                    } else if (req_from_lcd) {
+                        memcpy(s_lcd_mac, item.mac, 6);
+                        s_lcd_paired = true;
+                        node_storage_save_lcd_mac(s_lcd_mac);
+                        radio_link_add_peer(s_lcd_mac);
+                        ESP_LOGI(TAG, "Berhasil Pairing ke LCD.");
+                        node_protocol_send_status();
+                    }
                 }
 
-                /* Command execution only from paired gateway */
-                if (execute_packet && s_gw_paired && memcmp(s_gw_mac, item.mac, 6) == 0) {
+                bool from_gateway = s_gw_paired && mac_equal(s_gw_mac, item.mac);
+                bool from_lcd = s_lcd_paired && mac_equal(s_lcd_mac, item.mac);
+                if (has_ack_id) {
+                    if (from_gateway || from_lcd) {
+                        send_ack_fast(item.mac, cmd_id);
+                        execute_packet = remember_controller_cmd_id(item.mac, cmd_id);
+                    } else {
+                        execute_packet = false;
+                    }
+                }
+
+                if (execute_packet && (from_gateway || from_lcd)) {
                     if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0 && cJSON_IsString(jcmd)) {
                         execute_cmd(jcmd->valuestring, root);
                     }
@@ -268,6 +300,9 @@ void node_protocol_init(void) {
         s_gw_pairing_mode = true;
         s_gw_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(120000);
     }
+    if (node_storage_load_lcd_mac(s_lcd_mac)) {
+        s_lcd_paired = true;
+    }
     node_storage_load_rf(s_rf_routes);
 }
 
@@ -276,6 +311,9 @@ void node_protocol_start(void) {
     radio_link_add_peer(bcast);
     if (s_gw_paired) {
         radio_link_add_peer(s_gw_mac);
+    }
+    if (s_lcd_paired) {
+        radio_link_add_peer(s_lcd_mac);
     }
 
     xTaskCreate(node_rx_task, "node_rx", 4096, NULL, 6, NULL);
@@ -286,6 +324,7 @@ void node_protocol_process_json(const uint8_t *mac, const char *json_str) {
     node_rx_item_t item;
     memcpy(item.mac, mac, 6);
     strncpy(item.json_str, json_str, sizeof(item.json_str) - 1);
+    item.json_str[sizeof(item.json_str) - 1] = '\0';
     xQueueSend(s_node_rx_queue, &item, 0);
 }
 
