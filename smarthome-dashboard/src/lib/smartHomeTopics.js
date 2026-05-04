@@ -43,13 +43,14 @@ export const topics = {
   subscribe(baseTopic, gatewayTopic = 'TUS') {
     const base = normalizeBaseTopic(baseTopic)
     const gateway = normalizeGatewayTopic(gatewayTopic)
-    return [
+    return Array.from(new Set([
       `${base}/state/#`,
       `${base}/event/rf`,
       `${gateway}/state/gateway/pair`,
       `${gateway}/state/gateway/room`,
       `${base}/state/map/#`,
-    ]
+      'digitels/#',
+    ]))
   },
 
   lampSet(baseTopic, lampId) {

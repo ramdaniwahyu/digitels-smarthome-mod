@@ -39,8 +39,30 @@ Default `.env.example` memakai:
 ```bash
 VITE_MQTT_URL=ws://broker.hivemq.com:8000/mqtt
 VITE_MQTT_BASE_TOPIC=TUS
-VITE_MQTT_GATEWAY_TOPIC=home
+VITE_MQTT_GATEWAY_TOPIC=TUS
+VITE_SUPABASE_URL=https://onxgthohaydoknxzbeyj.supabase.co
+VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_vhyEtNTCKmCLqvnaXhWp0g_1yHgeogO
+VITE_SUPABASE_ROOM_TABLE=rooms
 ```
+
+Vite juga menerima prefix `NEXT_PUBLIC_` karena `vite.config.js` sudah mengaktifkan `envPrefix` untuk `NEXT_PUBLIC_`.
+
+## Database Room Supabase
+
+Dashboard utama bisa load dan simpan inventory kamar dari tabel `rooms`.
+Kolom yang dipakai:
+
+- `room_name` unik untuk nama/nomor kamar.
+- `room_slug`
+- `base_topic`
+- `gateway_topic`
+- `aes_key`
+- `broker_url`
+- `lamp_count`
+- `group_count`
+- `updated_at`
+
+Saat teknisi memilih kamar, dashboard mengganti `roomName`, `baseTopic`, `gatewayTopic`, dan AES lokal sesuai data Supabase.
 
 Untuk deployment HTTPS, hindari mixed content. Gunakan broker yang menyediakan `wss://...` atau buat reverse proxy TLS untuk WebSocket MQTT.
 

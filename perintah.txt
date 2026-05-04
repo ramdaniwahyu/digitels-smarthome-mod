@@ -56,6 +56,28 @@ AES per kamar:
 - AES via MQTT hanya disarankan pada broker private/VPN/TLS. Hindari push AES
   lewat broker publik.
 
+Database room dashboard:
+- Dashboard memakai Supabase REST untuk load/simpan inventory kamar.
+- URL Supabase:
+  https://onxgthohaydoknxzbeyj.supabase.co
+- Env yang diterima dashboard Vite:
+  VITE_SUPABASE_URL atau NEXT_PUBLIC_SUPABASE_URL
+  VITE_SUPABASE_PUBLISHABLE_KEY atau NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+  VITE_SUPABASE_ROOM_TABLE, default: rooms
+- Tabel rooms disarankan memiliki kolom:
+  id uuid primary key default gen_random_uuid()
+  room_name text unique not null
+  room_slug text
+  base_topic text
+  gateway_topic text
+  aes_key text
+  broker_url text
+  lamp_count int
+  group_count int
+  updated_at timestamptz
+- Dashboard utama memiliki panel pilih nomor/nama kamar. Saat kamar dipilih,
+  Base Topic dan Gateway Topic dashboard berpindah ke data room tersebut.
+
 Daftar group standar:
 - 0 = Living
 - 1 = Kitchen

@@ -16,6 +16,7 @@ export function useMqttClient(settings) {
   const [gatewayPairing, setGatewayPairing] = useState(false)
   const [gatewayRoomName, setGatewayRoomName] = useState('')
   const [lastRfEvent, setLastRfEvent] = useState(null)
+  const [activeRooms, setActiveRooms] = useState({})
 
   const subscriptionTopics = useMemo(() => {
     return topics.subscribe(settings.baseTopic, settings.gatewayTopic)
@@ -104,8 +105,35 @@ export function useMqttClient(settings) {
     client.on('message', (topic, buffer) => {
       const payload = buffer.toString()
       const parsed = parseSmartHomeMessage(topic, payload, settings.baseTopic, settings.gatewayTopic)
+      const digitelsRoom = parseDigitelsRoom(topic, payload)
 
       pushLog({ type: 'in', topic, payload })
+
+      if (digitelsRoom) {
+        setActiveRooms((current) => {
+          const previous = current[digitelsRoom.slug] || {}
+          const lampStates = { ...(previous.lampStates || {}) }
+          if (digitelsRoom.lampId != null) {
+            lampStates[digitelsRoom.lampId] = digitelsRoom.lampState
+          }
+          const knownLamps = Object.keys(lampStates).length
+          const activeLamps = Object.values(lampStates).filter((lamp) => lamp?.on).length
+
+          return {
+            ...current,
+            [digitelsRoom.slug]: {
+              ...previous,
+              ...digitelsRoom,
+              roomName: digitelsRoom.roomName || previous.roomName || roomNameFromSlug(digitelsRoom.slug),
+              lampStates,
+              knownLamps,
+              activeLamps,
+              lastSeen: new Date().toISOString(),
+              lastTopic: topic,
+            },
+          }
+        })
+      }
 
       if (parsed.kind === 'lamp') {
         setLampStates((current) => ({ ...current, [parsed.id]: parsed.data }))
@@ -179,6 +207,7 @@ export function useMqttClient(settings) {
     gatewayPairing,
     gatewayRoomName,
     lastRfEvent,
+    activeRooms,
     connect,
     disconnect,
     publish,
@@ -188,4 +217,76 @@ export function useMqttClient(settings) {
 function makeId() {
   if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID()
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`
+}
+
+function parseDigitelsRoom(topic, payloadText) {
+  const match = topic.match(/^digitels\/([^/]+)\//)
+  if (!match) return null
+
+  const slug = match[1]
+  const parsed = safeJson(payloadText)
+  const roomTopic = `digitels/${slug}`
+  const base = {
+    slug,
+    baseTopic: roomTopic,
+    gatewayTopic: roomTopic,
+  }
+
+  if (topic === `${roomTopic}/state/gateway/room`) {
+    return {
+      ...base,
+      roomName: normalizeRoomName(parsed, payloadText) || roomNameFromSlug(slug),
+      gatewayOnline: true,
+    }
+  }
+
+  const lampMatch = topic.match(/^digitels\/[^/]+\/state\/lamp\/(\d+)$/)
+  if (lampMatch) {
+    const lampId = Number(lampMatch[1])
+    const value = clampLevel(parsed?.value ?? parsed?.v ?? 0)
+    return {
+      ...base,
+      lampId,
+      lampState: {
+        value,
+        on: parsed?.on ?? value > 0,
+      },
+      gatewayOnline: true,
+    }
+  }
+
+  return {
+    ...base,
+    gatewayOnline: topic.includes('/state/gateway/') || topic.includes('/state/'),
+  }
+}
+
+function safeJson(text) {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return null
+  }
+}
+
+function normalizeRoomName(payload, payloadText) {
+  if (typeof payload === 'string') return payload
+  if (payload && typeof payload === 'object') {
+    return payload.name ?? payload.room ?? payload.room_name ?? payload.value ?? payloadText
+  }
+  return payloadText
+}
+
+function roomNameFromSlug(slug) {
+  return String(slug || 'room')
+    .split('-')
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ')
+}
+
+function clampLevel(value) {
+  const number = Number(value)
+  if (Number.isNaN(number)) return 0
+  return Math.min(255, Math.max(0, Math.round(number)))
 }
