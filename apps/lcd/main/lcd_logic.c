@@ -36,6 +36,8 @@ static int8_t s_group_display_state[MAX_GROUPS];
 static bool s_node_pairing_mode = false;
 static uint32_t s_node_pairing_timeout = 0;
 static uint16_t s_lcd_msg_counter = 1;
+static int s_pending_load_map_lamp = -1;
+static int s_selected_map_lamp = 0;
 
 typedef struct {
     bool used;
@@ -285,6 +287,35 @@ static void request_room_name_from_gateway(void) {
     }
 }
 
+static void request_lamp_map_from_gateway(int lamp_id, bool show_on_response) {
+    if (!s_gw_paired || lamp_id < 0 || lamp_id >= MAX_LAMPS) return;
+
+    if (show_on_response) {
+        s_pending_load_map_lamp = lamp_id;
+    }
+
+    cJSON *cmd = cJSON_CreateObject();
+    cJSON_AddStringToObject(cmd, "type", "cfg");
+    cJSON_AddStringToObject(cmd, "cmd", "get_lamp_map");
+    cJSON_AddNumberToObject(cmd, "lamp", lamp_id);
+
+    char *msg = cJSON_PrintUnformatted(cmd);
+    cJSON_Delete(cmd);
+
+    if (msg) {
+        radio_link_send_queued(s_gw_mac, msg, true);
+        free(msg);
+    }
+}
+
+static void request_all_lamp_maps_from_gateway(void) {
+    if (!s_gw_paired) return;
+
+    for (int i = 0; i < MAX_LAMPS; i++) {
+        request_lamp_map_from_gateway(i, false);
+    }
+}
+
 static void sync_route_to_gateway(int lamp_id) {
     if (!s_gw_paired || lamp_id < 0 || lamp_id >= MAX_LAMPS) return;
 
@@ -309,10 +340,22 @@ static void sync_route_to_gateway(int lamp_id) {
     }
 }
 
-static void sync_all_routes_to_gateway(void) {
-    for (int i = 0; i < MAX_LAMPS; i++) {
-        sync_route_to_gateway(i);
-    }
+static bool send_control_to_gateway(const char *target, int id, int value) {
+    if (!s_gw_paired || !target) return false;
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "type", "control");
+    cJSON_AddStringToObject(root, "target", target);
+    cJSON_AddNumberToObject(root, "id", id);
+    cJSON_AddNumberToObject(root, "value", value);
+
+    char *msg = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!msg) return false;
+
+    bool ok = radio_link_send_queued(s_gw_mac, msg, true);
+    free(msg);
+    return ok;
 }
 
 static int slider_mode_to_value(int mode) {
@@ -342,6 +385,11 @@ static void sync_all_hmi_state(void);
 static bool handle_hmi_command_id(int id);
 
 static bool send_group_value(int group_id, int value) {
+    if (send_control_to_gateway("group", group_id, value)) {
+        set_group_state_local(group_id, value);
+        return true;
+    }
+
     bool any = false;
     bool sent[MAX_LAMPS];
     memset(sent, 0, sizeof(sent));
@@ -425,6 +473,12 @@ static bool send_route_value(const lamp_route_t *route, int value) {
 
 static bool send_lamp_value(int lamp_id, int value) {
     if (lamp_id < 0 || lamp_id >= MAX_LAMPS || !s_routes[lamp_id].assigned) return false;
+
+    if (send_control_to_gateway("lamp", lamp_id, value)) {
+        set_route_state_local(lamp_id, value);
+        return true;
+    }
+
     bool ok = send_route_value(&s_routes[lamp_id], value);
     if (ok) set_route_state_local(lamp_id, value);
     return ok;
@@ -553,6 +607,84 @@ static void nextion_log(const char *msg) {
     nextion_send_cmd(buf);
 }
 
+static void update_map_fields_display(const char *role, int node, int pin, int group) {
+    char cmd_buf[96];
+
+    if (role) {
+        snprintf(cmd_buf, sizeof(cmd_buf), "tRole.txt=\"%s\"", role);
+        nextion_send_cmd(cmd_buf);
+    }
+
+    snprintf(cmd_buf, sizeof(cmd_buf), "nNode.val=%d", node);
+    nextion_send_cmd(cmd_buf);
+    snprintf(cmd_buf, sizeof(cmd_buf), "nPin.val=%d", pin);
+    nextion_send_cmd(cmd_buf);
+
+    snprintf(cmd_buf, sizeof(cmd_buf), "vaGrp.val=%d", group);
+    nextion_send_cmd(cmd_buf);
+    snprintf(cmd_buf, sizeof(cmd_buf), "nGrp.val=%d", group);
+    nextion_send_cmd(cmd_buf);
+    snprintf(cmd_buf, sizeof(cmd_buf), "nGroup.val=%d", group);
+    nextion_send_cmd(cmd_buf);
+    snprintf(cmd_buf, sizeof(cmd_buf), "tGrp.txt=\"%d\"", group);
+    nextion_send_cmd(cmd_buf);
+    snprintf(cmd_buf, sizeof(cmd_buf), "tGroup.txt=\"%d\"", group);
+    nextion_send_cmd(cmd_buf);
+}
+
+static void clear_map_fields_display(void) {
+    update_map_fields_display("", 0, 0, 0);
+}
+
+static void apply_lamp_map_response(cJSON *root) {
+    cJSON *jlamp = cJSON_GetObjectItem(root, "lamp");
+    cJSON *jassigned = cJSON_GetObjectItem(root, "assigned");
+    if (!cJSON_IsNumber(jlamp)) return;
+
+    int lamp = jlamp->valueint;
+    if (lamp < 0 || lamp >= MAX_LAMPS) return;
+
+    bool assigned = cJSON_IsBool(jassigned) && cJSON_IsTrue(jassigned);
+    bool show = (s_pending_load_map_lamp == lamp);
+
+    if (assigned) {
+        cJSON *jrole = cJSON_GetObjectItem(root, "role");
+        cJSON *jnode = cJSON_GetObjectItem(root, "node");
+        cJSON *jpin  = cJSON_GetObjectItem(root, "pin");
+        cJSON *jgrp  = cJSON_GetObjectItem(root, "group");
+        cJSON *jstate = cJSON_GetObjectItem(root, "state");
+
+        if (cJSON_IsString(jrole) && cJSON_IsNumber(jnode) &&
+            cJSON_IsNumber(jpin) && cJSON_IsNumber(jgrp)) {
+            memset(&s_routes[lamp], 0, sizeof(lamp_route_t));
+            s_routes[lamp].assigned = true;
+            strncpy(s_routes[lamp].role, jrole->valuestring, sizeof(s_routes[lamp].role) - 1);
+            s_routes[lamp].node_id = jnode->valueint;
+            s_routes[lamp].pin = jpin->valueint;
+            s_routes[lamp].group_id = jgrp->valueint;
+            if (cJSON_IsNumber(jstate)) s_routes[lamp].last_state = jstate->valueint;
+            lcd_store_save_routes(s_routes, MAX_LAMPS);
+            sync_all_hmi_state();
+
+            if (show) {
+                update_map_fields_display(s_routes[lamp].role, s_routes[lamp].node_id, s_routes[lamp].pin, s_routes[lamp].group_id);
+                nextion_log("Memori gateway dimuat");
+                s_pending_load_map_lamp = -1;
+            }
+        }
+    } else {
+        memset(&s_routes[lamp], 0, sizeof(lamp_route_t));
+        lcd_store_save_routes(s_routes, MAX_LAMPS);
+        sync_all_hmi_state();
+
+        if (show) {
+            clear_map_fields_display();
+            nextion_log("Lampu KOSONG");
+            s_pending_load_map_lamp = -1;
+        }
+    }
+}
+
 static bool handle_hmi_command_id(int id) {
     if (id == HMI_CMD_SYNC) {
         sync_all_hmi_state();
@@ -662,7 +794,7 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
         ESP_LOGI(TAG, "Berhasil Pairing ke Gateway di Channel %d!", s_current_channel);
         nextion_log("Terkoneksi ke GW!");
         request_room_name_from_gateway();
-        sync_all_routes_to_gateway();
+        request_all_lamp_maps_from_gateway();
     }
     
     // Tangkap data waktu dari Gateway
@@ -691,34 +823,7 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
         cJSON *jresp = cJSON_GetObjectItem(root, "resp");
         if (cJSON_IsString(jresp)) {
             if (strcmp(jresp->valuestring, "lamp_map") == 0) {
-                cJSON *jassigned = cJSON_GetObjectItem(root, "assigned");
-                if (cJSON_IsBool(jassigned) && cJSON_IsTrue(jassigned)) {
-                    cJSON *jrole = cJSON_GetObjectItem(root, "role");
-                    cJSON *jnode = cJSON_GetObjectItem(root, "node");
-                    cJSON *jpin  = cJSON_GetObjectItem(root, "pin");
-                    cJSON *jgrp  = cJSON_GetObjectItem(root, "group");
-                    
-                    char cmd_buf[64];
-                    if (cJSON_IsString(jrole)) {
-                        snprintf(cmd_buf, sizeof(cmd_buf), "tRole.txt=\"%s\"", jrole->valuestring);
-                        nextion_send_cmd(cmd_buf);
-                    }
-                    if (cJSON_IsNumber(jnode)) {
-                        snprintf(cmd_buf, sizeof(cmd_buf), "nNode.val=%d", jnode->valueint);
-                        nextion_send_cmd(cmd_buf);
-                    }
-                    if (cJSON_IsNumber(jpin)) {
-                        snprintf(cmd_buf, sizeof(cmd_buf), "nPin.val=%d", jpin->valueint);
-                        nextion_send_cmd(cmd_buf);
-                    }
-                    if (cJSON_IsNumber(jgrp)) {
-                        snprintf(cmd_buf, sizeof(cmd_buf), "vaGrp.val=%d", jgrp->valueint);
-                        nextion_send_cmd(cmd_buf);
-                    }
-                    nextion_log("Memori dimuat!");
-                } else {
-                    nextion_log("Lampu KOSONG");
-                }
+                apply_lamp_map_response(root);
             } else if (strcmp(jresp->valuestring, "pairing") == 0) {
                 cJSON *jact = cJSON_GetObjectItem(root, "active");
                 if (cJSON_IsBool(jact) && cJSON_IsTrue(jact)) nextion_log("GW Pairing Dibuka");
@@ -821,8 +926,10 @@ static void on_nextion_str(const char *str) {
     // Format: CMD:SLIDER_RAW:<0-100>:<group_id>[:<group_id>...]
     // Format: CMD:SYNC
     // Format: CMD:RESET:<role>:<node>
+    // Format: CMD:MAPSEL:<lamp_id>
     // Format: CMD:MAP:<lamp_id>:<role>:<node>:<pin>:<group_id>
     // Format: CMD:UNMAP:<lamp_id>
+    // Format: CMD:GETMAP[:<lamp_id>]
 
     if (strncmp(str, "CMD:", 4) != 0) return;
 
@@ -851,6 +958,7 @@ static void on_nextion_str(const char *str) {
         char *id_str = strtok(NULL, ":");
         if (id_str) {
             int lamp_id = parse_alias_id(s_lamp_aliases, sizeof(s_lamp_aliases) / sizeof(s_lamp_aliases[0]), id_str);
+            if (lamp_id >= 0 && lamp_id < MAX_LAMPS) s_selected_map_lamp = lamp_id;
             int value = (lamp_id >= 0 && lamp_id < MAX_LAMPS && s_routes[lamp_id].last_state > 0) ? 0 : 255;
             handled = true;
             set_lamp_state_local_if_valid(lamp_id, value);
@@ -861,10 +969,25 @@ static void on_nextion_str(const char *str) {
         char *val_str = strtok(NULL, ":");
         if (id_str && val_str) {
             int lamp_id = parse_alias_id(s_lamp_aliases, sizeof(s_lamp_aliases) / sizeof(s_lamp_aliases[0]), id_str);
+            if (lamp_id >= 0 && lamp_id < MAX_LAMPS) s_selected_map_lamp = lamp_id;
             int value = atoi(val_str) > 0 ? 255 : 0;
             handled = true;
             set_lamp_state_local_if_valid(lamp_id, value);
             if (!send_lamp_value(lamp_id, value)) nextion_log("Lampu gagal");
+        }
+    } else if (strcmp(token, "MAPSEL") == 0 ||
+               strcmp(token, "SELECTMAP") == 0 ||
+               strcmp(token, "SELECT_LAMP") == 0) {
+        char *id_str = strtok(NULL, ":");
+        handled = true;
+        if (id_str) {
+            int lamp_id = parse_alias_id(s_lamp_aliases, sizeof(s_lamp_aliases) / sizeof(s_lamp_aliases[0]), id_str);
+            if (lamp_id >= 0 && lamp_id < MAX_LAMPS) {
+                s_selected_map_lamp = lamp_id;
+                nextion_log("Lampu dipilih");
+            } else {
+                nextion_log("Lampu tidak valid");
+            }
         }
     } else if (strcmp(token, "GROUP") == 0) {
         char *id_str = strtok(NULL, ":");
@@ -1029,15 +1152,16 @@ static void on_nextion_str(const char *str) {
         char *pin     = strtok(NULL, ":");
         char *group   = strtok(NULL, ":");
         if (lamp_id && role && node && pin && group) {
-            int lamp = atoi(lamp_id);
+            int lamp = parse_alias_id(s_lamp_aliases, sizeof(s_lamp_aliases) / sizeof(s_lamp_aliases[0]), lamp_id);
             handled = true;
             if (lamp >= 0 && lamp < MAX_LAMPS) {
+                s_selected_map_lamp = lamp;
                 memset(&s_routes[lamp], 0, sizeof(lamp_route_t));
                 s_routes[lamp].assigned = true;
                 strncpy(s_routes[lamp].role, role, sizeof(s_routes[lamp].role) - 1);
                 s_routes[lamp].node_id = atoi(node);
                 s_routes[lamp].pin = atoi(pin);
-                s_routes[lamp].group_id = atoi(group);
+                s_routes[lamp].group_id = parse_alias_id(s_group_aliases, sizeof(s_group_aliases) / sizeof(s_group_aliases[0]), group);
                 lcd_store_save_routes(s_routes, MAX_LAMPS);
                 sync_route_to_gateway(lamp);
                 nextion_log("Map lokal tersimpan");
@@ -1046,7 +1170,7 @@ static void on_nextion_str(const char *str) {
     } else if (strcmp(token, "UNMAP") == 0) {
         char *lamp_id = strtok(NULL, ":");
         if (lamp_id) {
-            int lamp = atoi(lamp_id);
+            int lamp = parse_alias_id(s_lamp_aliases, sizeof(s_lamp_aliases) / sizeof(s_lamp_aliases[0]), lamp_id);
             handled = true;
             if (lamp >= 0 && lamp < MAX_LAMPS) {
                 memset(&s_routes[lamp], 0, sizeof(lamp_route_t));
@@ -1057,23 +1181,22 @@ static void on_nextion_str(const char *str) {
         }
     } else if (strcmp(token, "GETMAP") == 0) {
         char *lamp_id = strtok(NULL, ":");
-        if (lamp_id) {
-            int lamp = atoi(lamp_id);
-            handled = true;
-            if (lamp >= 0 && lamp < MAX_LAMPS && s_routes[lamp].assigned) {
-                char cmd_buf[64];
-                snprintf(cmd_buf, sizeof(cmd_buf), "tRole.txt=\"%s\"", s_routes[lamp].role);
-                nextion_send_cmd(cmd_buf);
-                snprintf(cmd_buf, sizeof(cmd_buf), "nNode.val=%d", s_routes[lamp].node_id);
-                nextion_send_cmd(cmd_buf);
-                snprintf(cmd_buf, sizeof(cmd_buf), "nPin.val=%d", s_routes[lamp].pin);
-                nextion_send_cmd(cmd_buf);
-                snprintf(cmd_buf, sizeof(cmd_buf), "vaGrp.val=%d", s_routes[lamp].group_id);
-                nextion_send_cmd(cmd_buf);
-                nextion_log("Map lokal dimuat");
-            } else {
-                nextion_log("Lampu KOSONG");
-            }
+        int lamp = lamp_id ? parse_alias_id(s_lamp_aliases, sizeof(s_lamp_aliases) / sizeof(s_lamp_aliases[0]), lamp_id) : s_selected_map_lamp;
+        handled = true;
+        if (lamp >= 0 && lamp < MAX_LAMPS) {
+            s_selected_map_lamp = lamp;
+        }
+        if (lamp < 0 || lamp >= MAX_LAMPS) {
+            nextion_log("Lampu KOSONG");
+        } else if (s_gw_paired) {
+            request_lamp_map_from_gateway(lamp, true);
+            nextion_log("Load memori GW...");
+        } else if (s_routes[lamp].assigned) {
+            update_map_fields_display(s_routes[lamp].role, s_routes[lamp].node_id, s_routes[lamp].pin, s_routes[lamp].group_id);
+            nextion_log("Map lokal dimuat");
+        } else {
+            clear_map_fields_display();
+            nextion_log("Lampu KOSONG");
         }
     }
 
@@ -1173,7 +1296,7 @@ void lcd_logic_init(void) {
     }
 
     request_room_name_from_gateway();
-    sync_all_routes_to_gateway();
+    request_all_lamp_maps_from_gateway();
     
     xTaskCreate(lcd_tick_task, "lcd_tick", 4096, NULL, 5, NULL);
     

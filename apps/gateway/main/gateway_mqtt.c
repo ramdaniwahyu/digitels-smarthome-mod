@@ -50,6 +50,77 @@ static void mqtt_publish_json(const char *topic, cJSON *root) {
     cJSON_free(payload);
 }
 
+void gw_mqtt_publish_lamp_map_state(int lamp_id) {
+    if (lamp_id < 0 || lamp_id >= MAX_LAMPS) return;
+
+    lamp_route_t *routes = gw_lamp_routes();
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "lamp", lamp_id);
+    cJSON_AddBoolToObject(root, "assigned", routes[lamp_id].assigned ? 1 : 0);
+    cJSON_AddStringToObject(root, "role", routes[lamp_id].role);
+    cJSON_AddNumberToObject(root, "node", routes[lamp_id].node_id);
+    cJSON_AddNumberToObject(root, "pin", routes[lamp_id].pin);
+    cJSON_AddNumberToObject(root, "group", routes[lamp_id].group_id);
+    cJSON_AddNumberToObject(root, "state", routes[lamp_id].last_state);
+
+    char topic[64];
+    snprintf(topic, sizeof(topic), "%s/state/map/lamp/%d", MQTT_BASE_TOPIC, lamp_id);
+    mqtt_publish_json(topic, root);
+    cJSON_Delete(root);
+}
+
+void gw_mqtt_publish_rf_map_state(int index) {
+    if (index < 0 || index >= MAX_RF_ROUTES) return;
+
+    rf_route_t *rf = gw_rf_routes();
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "index", index);
+    cJSON_AddBoolToObject(root, "used", rf[index].used ? 1 : 0);
+    cJSON_AddNumberToObject(root, "code", (double)rf[index].code);
+    cJSON_AddNumberToObject(root, "targetType", rf[index].target_type);
+    cJSON_AddNumberToObject(root, "targetId", rf[index].target_id);
+    cJSON_AddNumberToObject(root, "value", rf[index].value);
+    cJSON_AddNumberToObject(root, "mode", rf[index].mode);
+    cJSON_AddStringToObject(root, "mirrorRole", rf[index].mirror_role);
+    cJSON_AddNumberToObject(root, "mirrorNode", rf[index].mirror_node);
+    cJSON_AddNumberToObject(root, "mirrorPin", rf[index].mirror_pin);
+
+    char topic[64];
+    snprintf(topic, sizeof(topic), "%s/state/map/rf/%d", MQTT_BASE_TOPIC, index);
+    mqtt_publish_json(topic, root);
+    cJSON_Delete(root);
+}
+
+static void broadcast_lamp_map_to_lcd(int lamp_id) {
+    if (lamp_id < 0 || lamp_id >= MAX_LAMPS) return;
+
+    lamp_route_t *routes = gw_lamp_routes();
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "type", "cfg_resp");
+    cJSON_AddStringToObject(root, "resp", "lamp_map");
+    cJSON_AddNumberToObject(root, "lamp", lamp_id);
+    cJSON_AddBoolToObject(root, "assigned", routes[lamp_id].assigned ? 1 : 0);
+    cJSON_AddStringToObject(root, "role", routes[lamp_id].role);
+    cJSON_AddNumberToObject(root, "node", routes[lamp_id].node_id);
+    cJSON_AddNumberToObject(root, "pin", routes[lamp_id].pin);
+    cJSON_AddNumberToObject(root, "group", routes[lamp_id].group_id);
+    cJSON_AddNumberToObject(root, "state", routes[lamp_id].last_state);
+
+    char *msg = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!msg) return;
+
+    for (int i = 0; i < gw_node_count(); i++) {
+        node_entry_t *n = gw_node_at(i);
+        if (!n || !n->active) continue;
+        if (strcmp(n->role, "lcd") == 0) {
+            radio_link_send_direct(n->mac, msg);
+        }
+    }
+
+    free(msg);
+}
+
 static int parse_value_from_payload(const char *payload) {
     if (!payload) return 0;
 
@@ -129,10 +200,16 @@ static void handle_mqtt_map_lamp(int lamp_id, const char *action, const char *pa
         ESP_LOGI(TAG, "Lampu Virtual %d di-mapping ke %s Node %d Pin %d", lamp_id, routes[lamp_id].role, routes[lamp_id].node_id, routes[lamp_id].pin);
         gw_routes_save_to_store();
         cJSON_Delete(d);
+        gw_mqtt_publish_lamp_map_state(lamp_id);
+        broadcast_lamp_map_to_lcd(lamp_id);
     } else if (strcmp(action, "clear") == 0) {
         memset(&routes[lamp_id], 0, sizeof(lamp_route_t));
         ESP_LOGI(TAG, "Mapping Lampu Virtual %d dihapus", lamp_id);
         gw_routes_save_to_store();
+        gw_mqtt_publish_lamp_map_state(lamp_id);
+        broadcast_lamp_map_to_lcd(lamp_id);
+    } else if (strcmp(action, "get") == 0) {
+        gw_mqtt_publish_lamp_map_state(lamp_id);
     }
 }
 
@@ -165,8 +242,14 @@ static void handle_mqtt_map_rf(int index, const char *action, const char *payloa
         if (cJSON_IsNumber(jmpin))  rf[index].mirror_pin = (uint8_t)jmpin->valueint;
 
         cJSON_Delete(d);
+        gw_routes_save_to_store();
+        gw_mqtt_publish_rf_map_state(index);
     } else if (strcmp(action, "clear") == 0) {
         memset(&rf[index], 0, sizeof(rf_route_t));
+        gw_routes_save_to_store();
+        gw_mqtt_publish_rf_map_state(index);
+    } else if (strcmp(action, "get") == 0) {
+        gw_mqtt_publish_rf_map_state(index);
     }
 }
 

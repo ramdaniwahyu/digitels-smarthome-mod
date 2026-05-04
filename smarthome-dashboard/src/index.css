@@ -1,0 +1,165 @@
+@import "tailwindcss";
+
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  html {
+    color-scheme: light;
+  }
+
+  body {
+    margin: 0;
+    min-width: 320px;
+    min-height: 100vh;
+    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: #f8fafc;
+  }
+
+  button,
+  input,
+  select {
+    font: inherit;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  ::selection {
+    background: rgba(14, 165, 233, 0.18);
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: rgba(226, 232, 240, 0.9);
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: rgba(100, 116, 139, 0.35);
+    border-radius: 999px;
+  }
+}
+
+@layer components {
+  .glass-card {
+    border: 1px solid rgba(203, 213, 225, 0.95);
+    background: rgba(255, 255, 255, 0.9);
+    box-shadow: 0 18px 48px rgba(15, 23, 42, 0.08);
+    backdrop-filter: blur(12px);
+    border-radius: 8px;
+  }
+
+  .input {
+    width: 100%;
+    border-radius: 8px;
+    border: 1px solid rgba(203, 213, 225, 0.95);
+    background: white;
+    padding: 0.75rem 0.9rem;
+    color: #0f172a;
+    outline: none;
+    transition: border-color 180ms ease, box-shadow 180ms ease, background 180ms ease;
+  }
+
+  .input:focus {
+    border-color: rgba(103, 232, 249, 0.6);
+    box-shadow: 0 0 0 4px rgba(14, 165, 233, 0.12);
+    background: white;
+  }
+
+  .input option {
+    background: white;
+    color: #0f172a;
+  }
+
+  .step-button {
+    display: grid;
+    min-height: 48px;
+    place-items: center;
+    border-radius: 8px;
+    border: 1px solid rgba(14, 165, 233, 0.25);
+    background: #e0f2fe;
+    color: #0369a1;
+    font-size: 1.2rem;
+    font-weight: 800;
+    transition: background 180ms ease, transform 180ms ease;
+  }
+
+  .step-button:hover {
+    background: #bae6fd;
+  }
+
+  .step-button:active {
+    transform: translateY(1px);
+  }
+}
+
+.theme-light .text-white,
+.theme-light .text-slate-100,
+.theme-light .text-slate-200,
+.theme-light .text-slate-300 {
+  color: #0f172a !important;
+}
+
+.theme-light .text-slate-400,
+.theme-light .text-slate-500 {
+  color: #64748b !important;
+}
+
+.theme-light .text-cyan-100,
+.theme-light .text-cyan-200,
+.theme-light .text-cyan-200\/70 {
+  color: #0369a1 !important;
+}
+
+.theme-light .text-violet-200 {
+  color: #6d28d9 !important;
+}
+
+.theme-light .text-emerald-200 {
+  color: #047857 !important;
+}
+
+.theme-light .text-rose-100,
+.theme-light .text-rose-200,
+.theme-light .text-rose-300 {
+  color: #be123c !important;
+}
+
+.theme-light .text-amber-200 {
+  color: #a16207 !important;
+}
+
+.theme-light .bg-slate-950,
+.theme-light .bg-slate-900\/80,
+.theme-light .bg-slate-800 {
+  background-color: #f8fafc !important;
+}
+
+.theme-light .bg-white\/5 {
+  background-color: rgba(241, 245, 249, 0.9) !important;
+}
+
+.theme-light .hover\:bg-white\/5:hover,
+.theme-light .hover\:bg-white\/10:hover {
+  background-color: rgba(226, 232, 240, 0.95) !important;
+}
+
+.theme-light .border-white\/5,
+.theme-light .border-white\/10 {
+  border-color: rgba(203, 213, 225, 0.95) !important;
+}
+
+.theme-light .bg-cyan-300 {
+  background-color: #0284c7 !important;
+  color: white !important;
+}
+
+.theme-light .hover\:bg-cyan-200:hover {
+  background-color: #0369a1 !important;
+}
