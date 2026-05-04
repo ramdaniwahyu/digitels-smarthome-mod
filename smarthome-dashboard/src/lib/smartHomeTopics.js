@@ -22,12 +22,25 @@ export const RF_MODES = {
 }
 
 export const normalizeBaseTopic = (topic = 'TUS') => topic.trim().replace(/^\/+|\/+$/g, '') || 'TUS'
-export const normalizeGatewayTopic = (topic = 'home') => topic.trim().replace(/^\/+|\/+$/g, '') || 'home'
+export const normalizeGatewayTopic = (topic = 'TUS') => topic.trim().replace(/^\/+|\/+$/g, '') || 'TUS'
+
+export const slugifyTopicToken = (value = 'room') => {
+  const slug = String(value || 'room')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+
+  return slug || 'room'
+}
+
+export const roomTopicFromName = (roomName = 'room') => `digitels/${slugifyTopicToken(roomName)}`
 
 export const asPayload = (value) => String(clampLevel(value))
 
 export const topics = {
-  subscribe(baseTopic, gatewayTopic = 'home') {
+  subscribe(baseTopic, gatewayTopic = 'TUS') {
     const base = normalizeBaseTopic(baseTopic)
     const gateway = normalizeGatewayTopic(gatewayTopic)
     return [
@@ -75,12 +88,16 @@ export const topics = {
     return `${normalizeBaseTopic(baseTopic)}/cmd/map/rf/${rfId}/get`
   },
 
-  gatewayPair(gatewayTopic = 'home', action = 'start') {
+  gatewayPair(gatewayTopic = 'TUS', action = 'start') {
     return `${normalizeGatewayTopic(gatewayTopic)}/cmd/gateway/pair/${action}`
   },
 
-  gatewayRoom(gatewayTopic = 'home') {
+  gatewayRoom(gatewayTopic = 'TUS') {
     return `${normalizeGatewayTopic(gatewayTopic)}/cmd/gateway/room`
+  },
+
+  gatewayAesRotate(baseTopic = 'TUS') {
+    return `${normalizeBaseTopic(baseTopic)}/cmd/gateway/aes/rotate`
   },
 }
 

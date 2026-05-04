@@ -159,3 +159,26 @@ void gw_store_save_room_name(const char *name) {
         nvs_close(h);
     }
 }
+
+void gw_store_save_pair_on_boot(bool enable) {
+    nvs_handle_t h;
+    if (nvs_open("gw_cfg", NVS_READWRITE, &h) != ESP_OK) return;
+
+    nvs_set_u8(h, "pair_boot", enable ? 1 : 0);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+bool gw_store_take_pair_on_boot(void) {
+    nvs_handle_t h;
+    if (nvs_open("gw_cfg", NVS_READWRITE, &h) != ESP_OK) return false;
+
+    uint8_t value = 0;
+    bool enabled = nvs_get_u8(h, "pair_boot", &value) == ESP_OK && value == 1;
+    if (enabled) {
+        nvs_set_u8(h, "pair_boot", 0);
+        nvs_commit(h);
+    }
+    nvs_close(h);
+    return enabled;
+}

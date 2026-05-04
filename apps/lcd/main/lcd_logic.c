@@ -8,6 +8,7 @@
 #include "proto_defs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_system.h"
 #include <string.h>
 #include <stdlib.h>
 
@@ -49,6 +50,8 @@ typedef struct {
 } lcd_pending_cmd_t;
 
 static lcd_pending_cmd_t s_pending[MAX_PENDING];
+
+static void nextion_log(const char *msg);
 
 static int lcd_node_id(void) {
     return digitels_config_get_node_id(CONFIG_DIGITELS_NODE_ID);
@@ -236,6 +239,17 @@ static void remove_pending_by_ack(uint16_t id, const uint8_t *mac) {
     }
 }
 
+static void send_ack_fast(const uint8_t *mac, uint16_t ack_id) {
+    cJSON *ack = proto_make_ack(ack_id);
+    char *msg = cJSON_PrintUnformatted(ack);
+    cJSON_Delete(ack);
+
+    if (msg) {
+        radio_link_send_direct(mac, msg);
+        free(msg);
+    }
+}
+
 static bool send_json_with_ack(const uint8_t *mac, cJSON *root) {
     if (!mac || !root) return false;
 
@@ -253,6 +267,35 @@ static bool send_json_with_ack(const uint8_t *mac, cJSON *root) {
 
     free(msg);
     return ok;
+}
+
+static void delayed_reboot_task(void *arg) {
+    uint32_t delay_ms = (uint32_t)(uintptr_t)arg;
+    vTaskDelay(pdMS_TO_TICKS(delay_ms));
+    esp_restart();
+}
+
+static void handle_rotate_aes(cJSON *root) {
+    cJSON *jaes = cJSON_GetObjectItem(root, "aes");
+    if (!cJSON_IsString(jaes) || !digitels_config_save_aes_hex(jaes->valuestring)) {
+        ESP_LOGE(TAG, "rotate_aes gagal: AES tidak valid atau NVS gagal");
+        nextion_log("AES gagal");
+        return;
+    }
+
+    lcd_store_erase_gw_mac();
+    memset(s_gw_mac, 0xFF, sizeof(s_gw_mac));
+    s_gw_paired = false;
+    s_gw_pairing_mode = true;
+    s_gw_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(120000);
+
+    int reboot_ms = 3000;
+    cJSON *jreboot = cJSON_GetObjectItem(root, "reboot_ms");
+    if (cJSON_IsNumber(jreboot) && jreboot->valueint >= 500) reboot_ms = jreboot->valueint;
+
+    nextion_log("AES disimpan, reboot");
+    ESP_LOGW(TAG, "AES baru tersimpan. Reboot otomatis dalam %d ms dan masuk pairing gateway.", reboot_ms);
+    xTaskCreate(delayed_reboot_task, "aes_reboot", 2048, (void *)(uintptr_t)reboot_ms, 8, NULL);
 }
 
 static void retry_pending_tick(void) {
@@ -774,6 +817,20 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
     cJSON *jtype = cJSON_GetObjectItem(root, "type");
     cJSON *jcmd = cJSON_GetObjectItem(root, "cmd");
     cJSON *jfrom = cJSON_GetObjectItem(root, "from");
+    cJSON *jid_ack = cJSON_GetObjectItem(root, "id_ack");
+    bool from_gateway = s_gw_paired && mac_equal(s_gw_mac, mac);
+
+    if (cJSON_IsNumber(jid_ack) && from_gateway) {
+        send_ack_fast(mac, (uint16_t)jid_ack->valueint);
+    }
+
+    if (from_gateway &&
+        cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0 &&
+        cJSON_IsString(jcmd) && strcmp(jcmd->valuestring, "rotate_aes") == 0) {
+        handle_rotate_aes(root);
+        cJSON_Delete(root);
+        return;
+    }
 
     if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "sync_lamp") == 0) {
         cJSON *jid = cJSON_GetObjectItem(root, "id");

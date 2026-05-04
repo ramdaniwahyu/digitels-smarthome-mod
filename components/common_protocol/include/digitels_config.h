@@ -55,4 +55,6 @@ void digitels_config_load(digitels_runtime_config_t *cfg, digitels_device_role_t
 const digitels_runtime_config_t *digitels_config_current(void);
 int digitels_config_get_node_id(int fallback);
 void digitels_config_load_room_name(char *name_out, int max_len);
+bool digitels_config_parse_aes_hex(const char *hex, uint8_t out[16]);
+bool digitels_config_save_aes_hex(const char *hex);
 void digitels_config_console_start(digitels_device_role_t role);

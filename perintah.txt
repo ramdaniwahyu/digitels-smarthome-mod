@@ -6,13 +6,55 @@ Dokumen ini menjadi catatan operasional untuk Gateway, LCD Nextion,
 node Dimmer/Relay, dashboard web, dan MQTT.
 
 Konvensi penting:
-- Base topic MQTT gateway: TUS
-- Topic gateway global: home
+- Base topic default sebelum room_name diisi: TUS
+- Base topic produksi setelah room_name diisi: digitels/<room_slug>
+- Contoh Room 101: digitels/room-101
+- Saat room_name sudah ada, gateway mengabaikan command TUS/home agar command
+  antar kamar tidak bentrok.
 - Lamp ID: 0..22
 - Group ID: 0..6
 - RF map slot: 0..31
 - Value lamp/group: 0 = OFF, 255 = ON, 254 = TOGGLE, 1..253 = dimming
 - Role node fisik: dimmer, relay, lcd
+
+Aturan room_slug:
+- Diambil dari room_name gateway.
+- Huruf dibuat lowercase.
+- Spasi, underscore, dan strip menjadi "-".
+- Karakter selain huruf/angka dibuang.
+- Jika room_name kosong maka gateway tetap memakai topic default TUS.
+
+Contoh:
+- Room 101       => digitels/room-101
+- Villa A 02     => digitels/villa-a-02
+- Deluxe_205     => digitels/deluxe-205
+
+Catatan produksi hotel:
+- Setiap kamar wajib memiliki room_name unik.
+- Dashboard untuk kamar tersebut harus memakai Base Topic dan Gateway Topic
+  yang sama, yaitu digitels/<room_slug>.
+- Jangan memakai topic TUS/home untuk produksi 200 kamar karena command dan
+  sync mapping antar kamar dapat bentrok.
+- Gunakan TUS hanya untuk instalasi awal sebelum room_name dikirim/di-set.
+- Setelah room_name tersimpan, dashboard harus pindah ke digitels/<room_slug>.
+- Di dashboard gunakan tombol "Setup Room dari TUS" untuk alur awal:
+  dashboard publish room_name ke TUS/cmd/gateway/room, lalu pindah ke topic
+  digitels/<room_slug>.
+
+AES per kamar:
+- Gunakan AES 128-bit random, format 32 karakter hex.
+- Jangan membuat AES dari nomor kamar atau nama kamar karena mudah ditebak.
+- Kunci AES yang sama harus dipasang ke gateway, semua LCD, dimmer, dan relay
+  di kamar yang sama.
+- Kamar berbeda harus memakai AES berbeda.
+- Dashboard menyediakan tombol Generate AES sebagai alat bantu provisioning.
+- Dashboard juga bisa push AES via MQTT:
+  digitels/<room_slug>/cmd/gateway/aes/rotate
+- Saat room_name belum ada, push AES awal bisa lewat:
+  TUS/cmd/gateway/aes/rotate
+- Simpan room_name, room_slug, dan AES di inventory internal hotel yang aman.
+- AES via MQTT hanya disarankan pada broker private/VPN/TLS. Hindari push AES
+  lewat broker publik.
 
 Daftar group standar:
 - 0 = Living
@@ -56,10 +98,14 @@ Dashboard browser harus memakai MQTT WebSocket:
 - Contoh: ws://broker.hivemq.com:8000/mqtt
 
 Topic command:
-- TUS/cmd/...
+- digitels/<room_slug>/cmd/...
 
 Topic state/feedback:
-- TUS/state/...
+- digitels/<room_slug>/state/...
+
+Contoh kamar Room 101:
+- Command prefix: digitels/room-101/cmd/...
+- State prefix: digitels/room-101/state/...
 
 
 ---------------------------------------------------------
@@ -67,37 +113,37 @@ Topic state/feedback:
 ---------------------------------------------------------
 
 Format:
-TUS/cmd/node/<role>/<node_id>/<command>/<channel>
+digitels/<room_slug>/cmd/node/<role>/<node_id>/<command>/<channel>
 
 Contoh set dimmer channel 0:
-- Topic: TUS/cmd/node/dimmer/1/set/0
+- Topic: digitels/room-101/cmd/node/dimmer/1/set/0
 - Payload: 255
 
 Contoh OFF relay channel 2:
-- Topic: TUS/cmd/node/relay/1/set/2
+- Topic: digitels/room-101/cmd/node/relay/1/set/2
 - Payload: 0
 
 Multi-channel:
-- Topic: TUS/cmd/node/dimmer/1/set
+- Topic: digitels/room-101/cmd/node/dimmer/1/set
 - Payload: {"p":[0,2],"v":255}
 
 Pair saklar kinetik ke channel:
-- Topic: TUS/cmd/node/dimmer/1/pair/0
+- Topic: digitels/room-101/cmd/node/dimmer/1/pair/0
 - Payload kosong
 
 Unpair saklar kinetik channel:
-- Topic: TUS/cmd/node/dimmer/1/unpair/0
+- Topic: digitels/room-101/cmd/node/dimmer/1/unpair/0
 - Payload kosong
 
 Unpair semua saklar kinetik node:
-- Topic: TUS/cmd/node/dimmer/1/unpair_all/-1
+- Topic: digitels/room-101/cmd/node/dimmer/1/unpair_all/-1
 - Payload kosong
 
 Restart node:
-- Topic: TUS/cmd/node/dimmer/1/reset/-1
+- Topic: digitels/room-101/cmd/node/dimmer/1/reset/-1
 
 Factory reset node:
-- Topic: TUS/cmd/node/dimmer/1/factory_reset/-1
+- Topic: digitels/room-101/cmd/node/dimmer/1/factory_reset/-1
 
 
 ---------------------------------------------------------
@@ -105,19 +151,19 @@ Factory reset node:
 ---------------------------------------------------------
 
 Kontrol lamp virtual:
-- Topic: TUS/cmd/lamp/0/set
+- Topic: digitels/room-101/cmd/lamp/0/set
 - Payload: 255 / 0 / 254 / nilai dimming
 
 Kontrol group:
-- Topic: TUS/cmd/group/1/set
+- Topic: digitels/room-101/cmd/group/1/set
 - Payload: 255 / 0 / 254 / nilai dimming
 
 State lamp:
-- Topic: TUS/state/lamp/0
+- Topic: digitels/room-101/state/lamp/0
 - Payload: {"lamp":0,"value":255,"on":true}
 
 State group:
-- Topic: TUS/state/group/1
+- Topic: digitels/room-101/state/group/1
 - Payload: {"group":1,"value":255,"on":true}
 
 
@@ -126,20 +172,20 @@ State group:
 ---------------------------------------------------------
 
 Set map lamp:
-- Topic: TUS/cmd/map/lamp/0/set
+- Topic: digitels/room-101/cmd/map/lamp/0/set
 - Payload:
   {"role":"dimmer","node":1,"pin":0,"group":1}
 
 Clear map lamp:
-- Topic: TUS/cmd/map/lamp/0/clear
+- Topic: digitels/room-101/cmd/map/lamp/0/clear
 - Payload kosong
 
 Load/get map lamp dari gateway:
-- Topic: TUS/cmd/map/lamp/0/get
+- Topic: digitels/room-101/cmd/map/lamp/0/get
 - Payload kosong
 
 State map lamp:
-- Topic: TUS/state/map/lamp/0
+- Topic: digitels/room-101/state/map/lamp/0
 - Payload bila terisi:
   {"lamp":0,"assigned":true,"role":"dimmer","node":1,"pin":0,"group":1,"state":255}
 - Payload bila kosong:
@@ -148,7 +194,8 @@ State map lamp:
 Alur sinkronisasi:
 - Mapping dari LCD dikirim ke gateway sebagai route_sync.
 - Gateway menyimpan mapping ke NVS.
-- Gateway publish TUS/state/map/lamp/<id> agar dashboard tahu status mapping.
+- Gateway publish digitels/<room_slug>/state/map/lamp/<id> agar dashboard tahu
+  status mapping.
 - Gateway broadcast cfg_resp lamp_map ke semua LCD agar 3 LCD sinkron.
 - Saat LCD boot/pairing, LCD meminta semua mapping dari gateway.
 - LCD tidak lagi mengirim seluruh cache lokal saat boot agar LCD kosong tidak
@@ -169,7 +216,7 @@ Mode:
 - 2 = Failover Local
 
 Set RF map:
-- Topic: TUS/cmd/map/rf/0/set
+- Topic: digitels/room-101/cmd/map/rf/0/set
 - Payload:
   {
     "code":1234567,
@@ -183,16 +230,16 @@ Set RF map:
   }
 
 Clear RF map:
-- Topic: TUS/cmd/map/rf/0/clear
+- Topic: digitels/room-101/cmd/map/rf/0/clear
 
 Load/get RF map:
-- Topic: TUS/cmd/map/rf/0/get
+- Topic: digitels/room-101/cmd/map/rf/0/get
 
 State RF map:
-- Topic: TUS/state/map/rf/0
+- Topic: digitels/room-101/state/map/rf/0
 
 RF event dari gateway:
-- Topic: TUS/event/rf
+- Topic: digitels/room-101/event/rf
 - Payload: {"code":1234567}
 
 
@@ -201,22 +248,23 @@ RF event dari gateway:
 ---------------------------------------------------------
 
 Start pairing node baru ke gateway:
-- Topic: home/cmd/gateway/pair/start
+- Topic: digitels/room-101/cmd/gateway/pair/start
 - Payload kosong
 
 Stop pairing:
-- Topic: home/cmd/gateway/pair/stop
+- Topic: digitels/room-101/cmd/gateway/pair/stop
 
 State pairing:
-- Topic: home/state/gateway/pair
+- Topic: digitels/room-101/state/gateway/pair
 - Payload: {"active":true}
 
 Set room name gateway:
-- Topic: home/cmd/gateway/room
+- Topic: digitels/room-101/cmd/gateway/room
 - Payload:
-  {"name":"Living Room"}
+  {"name":"Room 101"}
 
 Kompatibilitas topic room:
+- home/cmd/gateway/room
 - home/cmd/gateway/room/set_room_name
 - digitels/gw/set_room_name
 - TUS/cmd/gateway/room
@@ -349,7 +397,8 @@ Command dasar:
 
 Set room name:
 - set room_name <nama room>
-- Contoh: set room_name Master Bedroom
+- Contoh: set room_name Room 101
+- Setelah disimpan, topic produksi gateway menjadi digitels/room-101.
 
 Set WiFi SSID:
 - set ssid <nama wifi>
@@ -362,8 +411,48 @@ Set WiFi password:
 Set AES key:
 - set aes <32 hex chars>
 - Contoh: set aes 102233445566778890ABBCCDDEEF1234
-- Semua perangkat harus memakai AES key yang sama.
+- Semua perangkat di kamar yang sama harus memakai AES key yang sama.
+- Jangan ulangi AES yang sama untuk kamar lain.
 - Setelah itu reboot semua perangkat terkait.
+
+Rotasi AES via MQTT dari dashboard:
+- Topic sebelum room_name diisi:
+  TUS/cmd/gateway/aes/rotate
+- Topic produksi:
+  digitels/room-101/cmd/gateway/aes/rotate
+- Payload:
+  {"aes":"<32 hex chars>"}
+- Tombol dashboard "Push AES ke Semua Node" mengirim ke beberapa kandidat topic
+  yang aman untuk fase transisi: topic draft, topic aktif dashboard, dan topic
+  hasil room_name. Jika gateway masih default maka TUS akan dipakai; jika
+  gateway sudah punya room_name maka topic digitels/<room_slug> yang dipakai.
+- Alur firmware:
+  1. Gateway validasi AES.
+  2. Gateway mengirim command rotate_aes ber-ACK ke semua node aktif yang
+     sudah terdaftar: lcd, dimmer, relay.
+  3. Node menyimpan AES baru, menghapus pairing gateway lokal, lalu reboot.
+  4. Gateway menunggu beberapa detik untuk ACK/retry, menyimpan AES baru,
+     menandai auto pairing on boot, lalu reboot terakhir.
+  5. Setelah boot, gateway membuka pairing otomatis dan node mencari gateway
+     dengan AES baru.
+- Jika ada node offline saat rotasi, node itu tidak menerima AES baru dan harus
+  diprogram ulang lewat serial atau dirotasi ulang saat masih memakai AES lama.
+
+Urutan provisioning produksi per kamar:
+- Generate AES di dashboard atau tool internal.
+- Catat inventory:
+  room_name = Room 101
+  room_slug = digitels/room-101
+  aes = <32 hex chars>
+- Di gateway dan semua node kamar tersebut jalankan:
+  set room_name Room 101
+  set aes <32 hex chars>
+  reboot
+- Untuk node fisik, set node_id sesuai rencana wiring:
+  set node_id <id>
+  reboot
+- Setelah semua perangkat menyala dengan AES yang sama, lakukan pairing ke
+  gateway kamar tersebut.
 
 Set node id:
 - set node_id <0-255>
@@ -415,8 +504,9 @@ Solusi:
 
 Masalah: website tidak tahu mapping yang dibuat dari LCD.
 Solusi:
-- Gateway publish TUS/state/map/lamp/<id> setelah menerima route_sync dari LCD.
-- Dashboard harus subscribe ke TUS/state/map/#.
+- Gateway publish digitels/<room_slug>/state/map/lamp/<id> setelah menerima
+  route_sync dari LCD.
+- Dashboard harus subscribe ke digitels/<room_slug>/state/map/#.
 
 Masalah: mapping gateway tiba-tiba hilang.
 Solusi:

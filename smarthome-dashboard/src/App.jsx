@@ -8,6 +8,7 @@ import {
   clampLevel,
   normalizeBaseTopic,
   normalizeGatewayTopic,
+  roomTopicFromName,
   topics,
 } from './lib/smartHomeTopics'
 import './index.css'
@@ -15,11 +16,12 @@ import './index.css'
 const DEFAULT_SETTINGS = {
   brokerUrl: import.meta.env.VITE_MQTT_URL || 'ws://broker.hivemq.com:8000/mqtt',
   baseTopic: import.meta.env.VITE_MQTT_BASE_TOPIC || 'TUS',
-  gatewayTopic: import.meta.env.VITE_MQTT_GATEWAY_TOPIC || 'home',
+  gatewayTopic: import.meta.env.VITE_MQTT_GATEWAY_TOPIC || 'TUS',
   clientId: createClientId(),
   username: '',
   password: '',
   roomName: 'Living Room',
+  aesKey: '',
   lampCount: GATEWAY_LIMITS.maxLamps,
   groupCount: GATEWAY_LIMITS.maxGroups,
   lampNames: makeDefaultNames('Lampu', GATEWAY_LIMITS.maxLamps),
@@ -78,11 +80,18 @@ function normalizeSettings(nextSettings) {
     baseTopic: normalizeBaseTopic(nextSettings.baseTopic),
     gatewayTopic: normalizeGatewayTopic(nextSettings.gatewayTopic),
     roomName: String(nextSettings.roomName || '').slice(0, 63),
+    aesKey: String(nextSettings.aesKey || '').replace(/[^a-fA-F0-9]/g, '').slice(0, 32).toUpperCase(),
     lampCount,
     groupCount,
     lampNames: normalizeNameList(nextSettings.lampNames, 'Lampu', lampCount),
     groupNames: normalizeNameList(nextSettings.groupNames, 'Grup', groupCount),
   }
+}
+
+function generateAesKeyHex() {
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('').toUpperCase()
 }
 
 function getLampName(settings, id) {
@@ -116,6 +125,15 @@ export default function App() {
     mqtt.publish(topics.gatewayRoom(gatewayTopic), { name: String(roomName || '').slice(0, 63) })
   }
 
+  const provisionRoomFromDefaultTopic = (nextSettings) => {
+    const roomName = String(nextSettings.roomName || '').slice(0, 63)
+    const roomTopic = roomTopicFromName(roomName)
+    mqtt.publish(topics.gatewayRoom('TUS'), { name: roomName })
+    window.setTimeout(() => {
+      applySettings({ ...nextSettings, baseTopic: roomTopic, gatewayTopic: roomTopic })
+    }, 500)
+  }
+
   const publishLamp = (lampId, value) => {
     mqtt.publish(topics.lampSet(settings.baseTopic, lampId), asPayload(value))
   }
@@ -141,11 +159,10 @@ export default function App() {
                 <button
                   key={item.id}
                   onClick={() => setActivePage(item.id)}
-                  className={`flex items-center gap-3 rounded-2xl px-4 py-3 text-left text-sm transition ${
-                    activePage === item.id
-                      ? 'bg-cyan-400/15 text-cyan-100 shadow-inner shadow-cyan-400/10'
-                      : 'text-slate-300 hover:bg-white/5 hover:text-white'
-                  }`}
+                  className={`flex items-center gap-3 rounded-2xl px-4 py-3 text-left text-sm transition ${activePage === item.id
+                    ? 'bg-cyan-400/15 text-cyan-100 shadow-inner shadow-cyan-400/10'
+                    : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                    }`}
                 >
                   <span className="grid h-8 w-8 place-items-center rounded-xl bg-white/5 text-lg">{item.icon}</span>
                   <span>{item.label}</span>
@@ -185,6 +202,7 @@ export default function App() {
                 settings={settings}
                 onApply={applySettings}
                 onPublishRoomName={publishGatewayRoomName}
+                onProvisionRoomFromDefault={provisionRoomFromDefaultTopic}
                 mqtt={mqtt}
               />
             )}
@@ -246,13 +264,12 @@ function OverviewPanel({ settings, mqtt, lampIds, groupIds, onOpenControl }) {
       <section className="glass-card overflow-hidden p-6">
         <div className="grid gap-6 lg:grid-cols-[1.3fr_0.7fr] lg:items-center">
           <div>
-            <p className="text-sm uppercase tracking-[0.3em] text-cyan-200/70">Elegant MQTT UI</p>
+            <p className="text-sm uppercase tracking-[0.3em] text-cyan-200/70">SISTEM KONTROL SMARTHOME BY @WRART</p>
             <h2 className="mt-3 text-3xl font-bold tracking-tight text-white sm:text-4xl">
-              Kontrol, monitoring, pairing, dan mapping perangkat dari satu dashboard.
+              KELOLA SMARTHOME DI DALAM GENGGAMANMU, ANJAY!
             </h2>
             <p className="mt-4 max-w-2xl text-slate-300">
-              Dashboard ini subscribe ke topik state dan event, lalu publish command sesuai format gateway smart home Anda.
-              Gunakan panel Control untuk lampu virtual, grup, node fisik, dan mode pairing.
+              Dashboard ini di desain untuk kamu para engineer handal, gunakan dengan bijak dan tetap semangat
             </p>
             <div className="mt-6 flex flex-wrap gap-3">
               <ActionButton onClick={onOpenControl}>Buka Control</ActionButton>
@@ -708,7 +725,7 @@ function GatewayPairingCard({ settings, mqtt }) {
   )
 }
 
-function SettingsPanel({ settings, onApply, onPublishRoomName, mqtt }) {
+function SettingsPanel({ settings, onApply, onPublishRoomName, onProvisionRoomFromDefault, mqtt }) {
   const [draft, setDraft] = useState(settings)
 
   useEffect(() => setDraft(settings), [settings])
@@ -737,6 +754,34 @@ function SettingsPanel({ settings, onApply, onPublishRoomName, mqtt }) {
       groupNames: normalizeNameList(current.groupNames, 'Grup', GATEWAY_LIMITS.maxGroups),
     }))
   }
+  const applyRoomTopic = () => {
+    setDraft((current) => {
+      const topicPrefix = roomTopicFromName(current.roomName)
+      return { ...current, baseTopic: topicPrefix, gatewayTopic: topicPrefix }
+    })
+  }
+  const generateAesKey = () => update('aesKey', generateAesKeyHex())
+  const pushAesToRoom = () => {
+    const aesKey = String(draft.aesKey || '').replace(/[^a-fA-F0-9]/g, '').slice(0, 32).toUpperCase()
+    if (aesKey.length !== 32) return
+
+    const targetTopics = new Set([
+      draft.baseTopic,
+      settings.baseTopic,
+      roomTopicFromName(draft.roomName),
+    ].filter(Boolean))
+
+    targetTopics.forEach((topicPrefix) => {
+      mqtt.publish(topics.gatewayAesRotate(topicPrefix), { aes: aesKey })
+    })
+  }
+
+  const provisionTopic = roomTopicFromName(draft.roomName)
+  const provisionCommands = [
+    `set room_name ${draft.roomName || 'Room 101'}`,
+    `set aes ${draft.aesKey || '<generate-aes-32-hex>'}`,
+    'reboot',
+  ]
 
   return (
     <div className="space-y-6">
@@ -769,6 +814,9 @@ function SettingsPanel({ settings, onApply, onPublishRoomName, mqtt }) {
           <Field label="Room Name">
             <input className="input" maxLength="63" value={draft.roomName} onChange={(event) => update('roomName', event.target.value)} />
           </Field>
+          <Field label="AES Key Room">
+            <input className="input font-mono" maxLength="32" value={draft.aesKey} onChange={(event) => update('aesKey', event.target.value)} placeholder="32 hex chars" />
+          </Field>
           <Field label={`Jumlah Lamp Virtual (maks ${GATEWAY_LIMITS.maxLamps})`}>
             <input className="input" type="number" min="1" max={GATEWAY_LIMITS.maxLamps} value={draft.lampCount} onChange={(event) => update('lampCount', event.target.value)} />
           </Field>
@@ -778,9 +826,31 @@ function SettingsPanel({ settings, onApply, onPublishRoomName, mqtt }) {
         </div>
         <div className="mt-6 flex flex-wrap gap-2">
           <ActionButton onClick={() => { onApply(draft); onPublishRoomName(draft.roomName, draft.gatewayTopic) }}>Simpan & Reconnect</ActionButton>
+          <ActionButton variant="ghost" onClick={applyRoomTopic}>Gunakan Topic Nama Room</ActionButton>
+          <ActionButton variant="ghost" onClick={() => onProvisionRoomFromDefault(draft)}>Setup Room dari TUS</ActionButton>
+          <ActionButton variant="ghost" onClick={generateAesKey}>Generate AES</ActionButton>
+          <ActionButton variant="danger" onClick={pushAesToRoom}>Push AES ke Semua Node</ActionButton>
           <ActionButton variant="ghost" onClick={() => onPublishRoomName(draft.roomName, draft.gatewayTopic)}>Kirim Nama Room ke Gateway</ActionButton>
+          <ActionButton variant="ghost" onClick={() => onPublishRoomName(draft.roomName, 'home')}>Kirim Room via Legacy</ActionButton>
           <ActionButton variant="ghost" onClick={restoreGatewayLimits}>Set 23 Lamp / 7 Group</ActionButton>
           <ActionButton variant="ghost" onClick={() => mqtt.connect()}>Test Reconnect</ActionButton>
+        </div>
+      </section>
+
+      <section className="glass-card p-5">
+        <h3 className="text-xl font-semibold text-white">Provisioning Kamar</h3>
+        <div className="mt-4 grid gap-4 lg:grid-cols-[0.9fr_1.1fr]">
+          <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
+            <p className="text-sm text-slate-300">Topic produksi</p>
+            <p className="mt-2 break-all font-mono text-sm text-cyan-100">{provisionTopic}</p>
+            <p className="mt-4 text-sm text-slate-400">
+              Gunakan prefix ini untuk Base Topic dan Gateway Topic agar command kamar lain tidak saling bentrok.
+            </p>
+          </div>
+          <div className="rounded-2xl border border-white/10 bg-slate-950/60 p-4">
+            <p className="text-sm text-slate-300">Serial command untuk gateway dan semua node di kamar ini</p>
+            <pre className="mt-3 overflow-auto whitespace-pre-wrap break-all text-sm text-cyan-100">{provisionCommands.join('\n')}</pre>
+          </div>
         </div>
       </section>
 
@@ -966,11 +1036,10 @@ function MiniButton({ children, onClick, intent = 'neutral' }) {
   return (
     <button
       onClick={onClick}
-      className={`rounded-xl px-3 py-2 text-xs font-semibold transition ${
-        intent === 'primary'
-          ? 'bg-cyan-300 text-slate-950 hover:bg-cyan-200'
-          : 'bg-white/5 text-slate-200 hover:bg-white/10'
-      }`}
+      className={`rounded-xl px-3 py-2 text-xs font-semibold transition ${intent === 'primary'
+        ? 'bg-cyan-300 text-slate-950 hover:bg-cyan-200'
+        : 'bg-white/5 text-slate-200 hover:bg-white/10'
+        }`}
     >
       {children}
     </button>

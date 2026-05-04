@@ -190,6 +190,34 @@ void node_protocol_reset_all_rf(void) {
     ESP_LOGI(TAG, "Semua pairing RF Saklar Kinetik telah dihapus!");
 }
 
+static void delayed_reboot_task(void *arg) {
+    uint32_t delay_ms = (uint32_t)(uintptr_t)arg;
+    vTaskDelay(pdMS_TO_TICKS(delay_ms));
+    esp_restart();
+}
+
+static void handle_rotate_aes(cJSON *root) {
+    cJSON *jaes = cJSON_GetObjectItem(root, "aes");
+    if (!cJSON_IsString(jaes) || !digitels_config_save_aes_hex(jaes->valuestring)) {
+        ESP_LOGE(TAG, "rotate_aes gagal: AES tidak valid atau NVS gagal");
+        return;
+    }
+
+    node_storage_erase_gw_mac();
+    memset(s_gw_mac, 0, sizeof(s_gw_mac));
+    s_gw_paired = false;
+    s_gw_pairing_mode = true;
+    s_last_gateway_scan_ms = 0;
+    s_gw_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(120000);
+
+    int reboot_ms = 3000;
+    cJSON *jreboot = cJSON_GetObjectItem(root, "reboot_ms");
+    if (cJSON_IsNumber(jreboot) && jreboot->valueint >= 500) reboot_ms = jreboot->valueint;
+
+    ESP_LOGW(TAG, "AES baru tersimpan. Reboot otomatis dalam %d ms dan masuk pairing gateway.", reboot_ms);
+    xTaskCreate(delayed_reboot_task, "aes_reboot", 2048, (void *)(uintptr_t)reboot_ms, 8, NULL);
+}
+
 static void execute_cmd(const char *cmd, cJSON *root) {
     if (strcmp(cmd, "set") == 0) {
         cJSON *p_item = cJSON_GetObjectItem(root, "p");
@@ -220,6 +248,8 @@ static void execute_cmd(const char *cmd, cJSON *root) {
         }
     } else if (strcmp(cmd, "reset") == 0) {
         esp_restart();
+    } else if (strcmp(cmd, "rotate_aes") == 0) {
+        handle_rotate_aes(root);
     } else if (strcmp(cmd, "factory_reset") == 0) {
         node_storage_factory_reset();
         esp_restart();

@@ -153,6 +153,10 @@ void app_main(void) {
     tzset();
 
     gw_protocol_start();
+    if (gw_store_take_pair_on_boot()) {
+        printf("[GW] Auto pairing aktif setelah rotasi AES\n");
+        gw_protocol_set_pairing(true);
+    }
     gw_mqtt_init();
     gw_rf_init();
     gw_rf_start();

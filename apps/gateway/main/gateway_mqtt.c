@@ -4,12 +4,19 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <ctype.h>
+#include <stdbool.h>
 #include "esp_log.h"
 #include "mqtt_client.h"
 #include "cJSON.h"
 #include "gateway_registry.h"
+#include "gateway_protocol.h"
 #include "radio_link.h"
 #include "gateway_store.h"
+#include "digitels_config.h"
+#include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 extern void gw_protocol_set_pairing(bool enable);
 
@@ -17,10 +24,67 @@ static const char *TAG = "GW_MQTT";
 
 // Pastikan wajib ada awalan "mqtt://" agar library tahu protokol apa yang digunakan
 #define MQTT_URI            "mqtt://broker.hivemq.com" 
-#define MQTT_BASE_TOPIC     "TUS"
+#define MQTT_TOPIC_ROOT     "digitels"
+#define MQTT_LEGACY_BASE_TOPIC "TUS"
+#define MQTT_LEGACY_GATEWAY_TOPIC "home"
 #define MQTT_CMD_TOPIC      "cmd"
 
 static esp_mqtt_client_handle_t s_mqtt = NULL;
+
+static void mqtt_subscribe_room_topics(void);
+
+static void sanitize_topic_token(const char *input, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return;
+
+    const char *src = input && input[0] ? input : "room";
+    size_t w = 0;
+    bool last_dash = false;
+
+    for (size_t i = 0; src[i] && w + 1 < out_sz; i++) {
+        unsigned char ch = (unsigned char)src[i];
+        if (isalnum(ch)) {
+            out[w++] = (char)tolower(ch);
+            last_dash = false;
+        } else if (ch == ' ' || ch == '_' || ch == '-') {
+            if (w > 0 && !last_dash) {
+                out[w++] = '-';
+                last_dash = true;
+            }
+        }
+    }
+
+    while (w > 0 && out[w - 1] == '-') w--;
+    if (w == 0) {
+        strncpy(out, "room", out_sz - 1);
+        out[out_sz - 1] = '\0';
+        return;
+    }
+
+    out[w] = '\0';
+}
+
+static void mqtt_base_topic(char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return;
+
+    char room_name[64];
+    char room_slug[64];
+    gw_store_load_room_name(room_name, sizeof(room_name));
+    if (room_name[0] == '\0') {
+        strncpy(out, MQTT_LEGACY_BASE_TOPIC, out_sz - 1);
+        out[out_sz - 1] = '\0';
+        return;
+    }
+    sanitize_topic_token(room_name, room_slug, sizeof(room_slug));
+    snprintf(out, out_sz, "%s/%s", MQTT_TOPIC_ROOT, room_slug);
+}
+
+static void mqtt_topic(char *out, size_t out_sz, const char *suffix) {
+    if (!out || out_sz == 0) return;
+
+    char base[96];
+    mqtt_base_topic(base, sizeof(base));
+    snprintf(out, out_sz, "%s/%s", base, suffix);
+}
 
 static void broadcast_room_name(const char *name) {
     if (!name) return;
@@ -50,6 +114,34 @@ static void mqtt_publish_json(const char *topic, cJSON *root) {
     cJSON_free(payload);
 }
 
+static void mqtt_publish_room_name_state_on_base(const char *base, const char *name) {
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "name", name ? name : "");
+
+    char topic[128];
+    snprintf(topic, sizeof(topic), "%s/state/gateway/room", base ? base : MQTT_LEGACY_BASE_TOPIC);
+    mqtt_publish_json(topic, root);
+    cJSON_Delete(root);
+}
+
+static void mqtt_publish_room_name_state(const char *name) {
+    char base[96];
+    mqtt_base_topic(base, sizeof(base));
+    mqtt_publish_room_name_state_on_base(base, name);
+}
+
+static void mqtt_publish_aes_rotate_state(const char *status, int nodes, const char *message) {
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "status", status ? status : "unknown");
+    cJSON_AddNumberToObject(root, "nodes", nodes);
+    if (message) cJSON_AddStringToObject(root, "message", message);
+
+    char topic[128];
+    mqtt_topic(topic, sizeof(topic), "state/gateway/aes");
+    mqtt_publish_json(topic, root);
+    cJSON_Delete(root);
+}
+
 void gw_mqtt_publish_lamp_map_state(int lamp_id) {
     if (lamp_id < 0 || lamp_id >= MAX_LAMPS) return;
 
@@ -63,8 +155,10 @@ void gw_mqtt_publish_lamp_map_state(int lamp_id) {
     cJSON_AddNumberToObject(root, "group", routes[lamp_id].group_id);
     cJSON_AddNumberToObject(root, "state", routes[lamp_id].last_state);
 
-    char topic[64];
-    snprintf(topic, sizeof(topic), "%s/state/map/lamp/%d", MQTT_BASE_TOPIC, lamp_id);
+    char topic[128];
+    char suffix[48];
+    snprintf(suffix, sizeof(suffix), "state/map/lamp/%d", lamp_id);
+    mqtt_topic(topic, sizeof(topic), suffix);
     mqtt_publish_json(topic, root);
     cJSON_Delete(root);
 }
@@ -85,8 +179,10 @@ void gw_mqtt_publish_rf_map_state(int index) {
     cJSON_AddNumberToObject(root, "mirrorNode", rf[index].mirror_node);
     cJSON_AddNumberToObject(root, "mirrorPin", rf[index].mirror_pin);
 
-    char topic[64];
-    snprintf(topic, sizeof(topic), "%s/state/map/rf/%d", MQTT_BASE_TOPIC, index);
+    char topic[128];
+    char suffix[48];
+    snprintf(suffix, sizeof(suffix), "state/map/rf/%d", index);
+    mqtt_topic(topic, sizeof(topic), suffix);
     mqtt_publish_json(topic, root);
     cJSON_Delete(root);
 }
@@ -142,8 +238,121 @@ static int parse_value_from_payload(const char *payload) {
     return atoi(payload);
 }
 
+typedef struct {
+    char aes_hex[33];
+    int node_count;
+} aes_rotate_task_arg_t;
+
+static bool payload_extract_aes_hex(const char *payload, char *out, size_t out_sz) {
+    if (!payload || !out || out_sz < 33) return false;
+
+    char candidate[96] = {0};
+    cJSON *root = cJSON_Parse(payload);
+    if (root) {
+        if (cJSON_IsString(root)) {
+            strncpy(candidate, root->valuestring, sizeof(candidate) - 1);
+        } else {
+            cJSON *jaes = cJSON_GetObjectItem(root, "aes");
+            if (!cJSON_IsString(jaes)) jaes = cJSON_GetObjectItem(root, "key");
+            if (!cJSON_IsString(jaes)) jaes = cJSON_GetObjectItem(root, "aes_key");
+            if (!cJSON_IsString(jaes)) jaes = cJSON_GetObjectItem(root, "value");
+            if (cJSON_IsString(jaes)) {
+                strncpy(candidate, jaes->valuestring, sizeof(candidate) - 1);
+            }
+        }
+        cJSON_Delete(root);
+    }
+
+    if (candidate[0] == '\0') {
+        strncpy(candidate, payload, sizeof(candidate) - 1);
+    }
+
+    uint8_t key16[16];
+    if (!digitels_config_parse_aes_hex(candidate, key16)) return false;
+
+    int n = 0;
+    for (const char *p = candidate; *p && n < 32; p++) {
+        if (isxdigit((unsigned char)*p)) {
+            out[n++] = (char)toupper((unsigned char)*p);
+        }
+    }
+    out[n] = '\0';
+    return n == 32;
+}
+
+static void gateway_aes_rotate_reboot_task(void *arg) {
+    aes_rotate_task_arg_t *task_arg = (aes_rotate_task_arg_t *)arg;
+    if (!task_arg) {
+        vTaskDelete(NULL);
+        return;
+    }
+
+    int delay_ms = task_arg->node_count > 0 ? 12000 : 2000;
+    vTaskDelay(pdMS_TO_TICKS(delay_ms));
+
+    if (!digitels_config_save_aes_hex(task_arg->aes_hex)) {
+        mqtt_publish_aes_rotate_state("failed", task_arg->node_count, "gateway gagal menyimpan AES");
+        free(task_arg);
+        vTaskDelete(NULL);
+        return;
+    }
+
+    gw_store_save_pair_on_boot(true);
+    mqtt_publish_aes_rotate_state("gateway_rebooting", task_arg->node_count, "gateway menyimpan AES dan reboot terakhir");
+    free(task_arg);
+
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    esp_restart();
+}
+
+static void handle_mqtt_rotate_aes(const char *payload) {
+    char aes_hex[33];
+    if (!payload_extract_aes_hex(payload, aes_hex, sizeof(aes_hex))) {
+        mqtt_publish_aes_rotate_state("rejected", 0, "AES harus 32 karakter hex");
+        return;
+    }
+
+    int sent = 0;
+    for (int i = 0; i < gw_node_count(); i++) {
+        node_entry_t *n = gw_node_at(i);
+        if (!n || !n->active) continue;
+
+        cJSON *cmd = cJSON_CreateObject();
+        cJSON_AddStringToObject(cmd, "type", "cmd");
+        cJSON_AddStringToObject(cmd, "from", "gw");
+        cJSON_AddStringToObject(cmd, "to", n->role);
+        cJSON_AddNumberToObject(cmd, "id", n->node_id);
+        cJSON_AddStringToObject(cmd, "cmd", "rotate_aes");
+        cJSON_AddStringToObject(cmd, "aes", aes_hex);
+        cJSON_AddNumberToObject(cmd, "reboot_ms", 3500 + (sent * 250));
+
+        if (gw_protocol_send_json_with_ack(n->mac, cmd)) {
+            sent++;
+        }
+        cJSON_Delete(cmd);
+    }
+
+    aes_rotate_task_arg_t *task_arg = calloc(1, sizeof(*task_arg));
+    if (!task_arg) {
+        mqtt_publish_aes_rotate_state("failed", sent, "memori gateway tidak cukup");
+        return;
+    }
+
+    strncpy(task_arg->aes_hex, aes_hex, sizeof(task_arg->aes_hex) - 1);
+    task_arg->node_count = sent;
+
+    mqtt_publish_aes_rotate_state("nodes_notified", sent, "node menerima command ACK/retry, gateway reboot terakhir");
+    if (xTaskCreate(gateway_aes_rotate_reboot_task, "gw_aes_rotate", 4096, task_arg, 5, NULL) != pdPASS) {
+        mqtt_publish_aes_rotate_state("failed", sent, "task rotasi AES gagal dibuat");
+        free(task_arg);
+    }
+}
+
 static void handle_mqtt_room_name(const char *payload) {
     if (!payload) return;
+
+    char old_base[96];
+    mqtt_base_topic(old_base, sizeof(old_base));
 
     char room_name[64];
     room_name[0] = '\0';
@@ -174,6 +383,11 @@ static void handle_mqtt_room_name(const char *payload) {
 
     gw_store_save_room_name(room_name);
     ESP_LOGI(TAG, "Room name updated to: %s", room_name);
+    mqtt_subscribe_room_topics();
+    mqtt_publish_room_name_state(room_name);
+    if (strcmp(old_base, MQTT_LEGACY_BASE_TOPIC) == 0) {
+        mqtt_publish_room_name_state_on_base(old_base, room_name);
+    }
     broadcast_room_name(room_name);
 }
 
@@ -253,26 +467,60 @@ static void handle_mqtt_map_rf(int index, const char *action, const char *payloa
     }
 }
 
-static void process_mqtt_command(const char *topic, const char *payload) {
-    char prefix[64];
-    snprintf(prefix, sizeof(prefix), "%s/%s/", MQTT_BASE_TOPIC, MQTT_CMD_TOPIC);
+static const char *mqtt_cmd_suffix_for_base(const char *topic, const char *base) {
+    if (!topic || !base) return NULL;
 
-    if (strncmp(topic, prefix, strlen(prefix)) != 0) {
-        if (strcmp(topic, "home/cmd/gateway/pair/start") == 0) {
+    char prefix[128];
+    snprintf(prefix, sizeof(prefix), "%s/%s/", base, MQTT_CMD_TOPIC);
+
+    size_t len = strlen(prefix);
+    if (strncmp(topic, prefix, len) == 0) {
+        return topic + len;
+    }
+    return NULL;
+}
+
+static void process_mqtt_command(const char *topic, const char *payload) {
+    char room_base[96];
+    mqtt_base_topic(room_base, sizeof(room_base));
+    bool using_default_topic = strcmp(room_base, MQTT_LEGACY_BASE_TOPIC) == 0;
+
+    ESP_LOGI(TAG, "MQTT RX topic=%s base=%s", topic, room_base);
+
+    const char *suffix = mqtt_cmd_suffix_for_base(topic, room_base);
+    if (!suffix && using_default_topic) {
+        suffix = mqtt_cmd_suffix_for_base(topic, MQTT_LEGACY_BASE_TOPIC);
+    }
+
+    if (!suffix && using_default_topic) {
+        if (strcmp(topic, MQTT_LEGACY_GATEWAY_TOPIC "/cmd/gateway/pair/start") == 0) {
             gw_protocol_set_pairing(true);
         }
-        if (strcmp(topic, "home/cmd/gateway/pair/stop") == 0) {
+        if (strcmp(topic, MQTT_LEGACY_GATEWAY_TOPIC "/cmd/gateway/pair/stop") == 0) {
             gw_protocol_set_pairing(false);
         }
-        if (strcmp(topic, "home/cmd/gateway/room") == 0 ||
-            strcmp(topic, "home/cmd/gateway/room/set_room_name") == 0 ||
+        if (strcmp(topic, MQTT_LEGACY_GATEWAY_TOPIC "/cmd/gateway/room") == 0 ||
+            strcmp(topic, MQTT_LEGACY_GATEWAY_TOPIC "/cmd/gateway/room/set_room_name") == 0 ||
             strcmp(topic, "digitels/gw/set_room_name") == 0) {
             handle_mqtt_room_name(payload);
         }
         return;
     }
 
-    const char *suffix = topic + strlen(prefix);
+    if (!suffix) {
+        ESP_LOGW(TAG, "MQTT topic diabaikan karena bukan namespace room aktif: %s", topic);
+        return;
+    }
+
+    if (strcmp(suffix, "gateway/pair/start") == 0) {
+        gw_protocol_set_pairing(true);
+        return;
+    }
+
+    if (strcmp(suffix, "gateway/pair/stop") == 0) {
+        gw_protocol_set_pairing(false);
+        return;
+    }
 
     if (strncmp(suffix, "lamp/", 5) == 0) {
         int lamp_id = atoi(suffix + 5);
@@ -313,8 +561,15 @@ static void process_mqtt_command(const char *topic, const char *payload) {
         return;
     }
 
-    // Format: TUS/cmd/node/<role>/<id>/<command>[/<param>]
-    // Contoh: TUS/cmd/node/dimmer/1/set/0 (Set channel 0), TUS/cmd/node/dimmer/1/pair/0 (Pair RF ch 0)
+    if (strcmp(suffix, "gateway/aes/rotate") == 0 ||
+        strcmp(suffix, "gateway/aes/set") == 0 ||
+        strcmp(suffix, "gateway/rotate_aes") == 0) {
+        handle_mqtt_rotate_aes(payload);
+        return;
+    }
+
+    // Format: digitels/<room_slug>/cmd/node/<role>/<id>/<command>[/<param>]
+    // Legacy TUS/cmd/node/... masih diterima untuk transisi.
     if (strncmp(suffix, "node/", 5) == 0) {
         char role[16] = {0};
         int node_id = 0;
@@ -364,22 +619,44 @@ static void process_mqtt_command(const char *topic, const char *payload) {
     }
 }
 
+static void mqtt_subscribe_room_topics(void) {
+    if (!s_mqtt) return;
+
+    char room_base[96];
+    char sub_topic[128];
+    mqtt_base_topic(room_base, sizeof(room_base));
+
+    snprintf(sub_topic, sizeof(sub_topic), "%s/%s/#", room_base, MQTT_CMD_TOPIC);
+    esp_mqtt_client_subscribe(s_mqtt, sub_topic, 0);
+    ESP_LOGI(TAG, "Subscribed room topic: %s", sub_topic);
+
+    if (strcmp(room_base, MQTT_LEGACY_BASE_TOPIC) == 0) {
+        esp_mqtt_client_subscribe(s_mqtt, MQTT_LEGACY_GATEWAY_TOPIC "/cmd/gateway/pair/start", 0);
+        esp_mqtt_client_subscribe(s_mqtt, MQTT_LEGACY_GATEWAY_TOPIC "/cmd/gateway/pair/stop", 0);
+        esp_mqtt_client_subscribe(s_mqtt, MQTT_LEGACY_GATEWAY_TOPIC "/cmd/gateway/room", 0);
+        esp_mqtt_client_subscribe(s_mqtt, MQTT_LEGACY_GATEWAY_TOPIC "/cmd/gateway/room/set_room_name", 0);
+        esp_mqtt_client_subscribe(s_mqtt, "digitels/gw/set_room_name", 0);
+    } else {
+        snprintf(sub_topic, sizeof(sub_topic), "%s/%s/#", MQTT_LEGACY_BASE_TOPIC, MQTT_CMD_TOPIC);
+        esp_mqtt_client_unsubscribe(s_mqtt, sub_topic);
+        esp_mqtt_client_unsubscribe(s_mqtt, MQTT_LEGACY_GATEWAY_TOPIC "/cmd/gateway/pair/start");
+        esp_mqtt_client_unsubscribe(s_mqtt, MQTT_LEGACY_GATEWAY_TOPIC "/cmd/gateway/pair/stop");
+        esp_mqtt_client_unsubscribe(s_mqtt, MQTT_LEGACY_GATEWAY_TOPIC "/cmd/gateway/room");
+        esp_mqtt_client_unsubscribe(s_mqtt, MQTT_LEGACY_GATEWAY_TOPIC "/cmd/gateway/room/set_room_name");
+        esp_mqtt_client_unsubscribe(s_mqtt, "digitels/gw/set_room_name");
+    }
+}
+
 static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_t event_id, void *event_data) {
     esp_mqtt_event_handle_t event = event_data;
 
     switch ((esp_mqtt_event_id_t)event_id) {
         case MQTT_EVENT_CONNECTED: {
             ESP_LOGI(TAG, "MQTT connected");
-
-            char sub_topic[64];
-            snprintf(sub_topic, sizeof(sub_topic), "%s/%s/#", MQTT_BASE_TOPIC, MQTT_CMD_TOPIC);
-            esp_mqtt_client_subscribe(s_mqtt, sub_topic, 0);
-
-            esp_mqtt_client_subscribe(s_mqtt, "home/cmd/gateway/pair/start", 0);
-            esp_mqtt_client_subscribe(s_mqtt, "home/cmd/gateway/pair/stop", 0);
-            esp_mqtt_client_subscribe(s_mqtt, "home/cmd/gateway/room", 0);
-            esp_mqtt_client_subscribe(s_mqtt, "home/cmd/gateway/room/set_room_name", 0);
-            esp_mqtt_client_subscribe(s_mqtt, "digitels/gw/set_room_name", 0);
+            mqtt_subscribe_room_topics();
+            char room_name[64];
+            gw_store_load_room_name(room_name, sizeof(room_name));
+            mqtt_publish_room_name_state(room_name);
             break;
         }
 
@@ -425,8 +702,10 @@ void gw_mqtt_publish_lamp_state(int lamp_id, int value) {
     cJSON_AddNumberToObject(root, "value", value);
     cJSON_AddBoolToObject(root, "on", value > 0);
 
-    char topic[64];
-    snprintf(topic, sizeof(topic), "%s/state/lamp/%d", MQTT_BASE_TOPIC, lamp_id);
+    char topic[128];
+    char suffix[48];
+    snprintf(suffix, sizeof(suffix), "state/lamp/%d", lamp_id);
+    mqtt_topic(topic, sizeof(topic), suffix);
     mqtt_publish_json(topic, root);
     cJSON_Delete(root);
 }
@@ -437,8 +716,10 @@ void gw_mqtt_publish_group_state(int group_id, int value) {
     cJSON_AddNumberToObject(root, "value", value);
     cJSON_AddBoolToObject(root, "on", value > 0);
 
-    char topic[64];
-    snprintf(topic, sizeof(topic), "%s/state/group/%d", MQTT_BASE_TOPIC, group_id);
+    char topic[128];
+    char suffix[48];
+    snprintf(suffix, sizeof(suffix), "state/group/%d", group_id);
+    mqtt_topic(topic, sizeof(topic), suffix);
     mqtt_publish_json(topic, root);
     cJSON_Delete(root);
 }
@@ -446,13 +727,19 @@ void gw_mqtt_publish_group_state(int group_id, int value) {
 void gw_mqtt_publish_pairing_state(int active) {
     cJSON *root = cJSON_CreateObject();
     cJSON_AddBoolToObject(root, "active", active ? 1 : 0);
-    mqtt_publish_json("home/state/gateway/pair", root);
+
+    char topic[128];
+    mqtt_topic(topic, sizeof(topic), "state/gateway/pair");
+    mqtt_publish_json(topic, root);
     cJSON_Delete(root);
 }
 
 void gw_mqtt_publish_rf_event(unsigned long code) {
     cJSON *root = cJSON_CreateObject();
     cJSON_AddNumberToObject(root, "code", (double)code);
-    mqtt_publish_json("TUS/event/rf", root);
+
+    char topic[128];
+    mqtt_topic(topic, sizeof(topic), "event/rf");
+    mqtt_publish_json(topic, root);
     cJSON_Delete(root);
 }

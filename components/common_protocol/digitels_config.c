@@ -145,9 +145,11 @@ static int hex_nibble(char c) {
     return -1;
 }
 
-static bool parse_aes_hex(const char *hex, uint8_t out[16]) {
+bool digitels_config_parse_aes_hex(const char *hex, uint8_t out[16]) {
     char clean[33];
     int n = 0;
+
+    if (!hex || !out) return false;
 
     for (const char *p = hex; *p; p++) {
         if (*p == ':' || *p == '-' || isspace((unsigned char)*p)) continue;
@@ -165,6 +167,24 @@ static bool parse_aes_hex(const char *hex, uint8_t out[16]) {
         out[i] = (uint8_t)((hi << 4) | lo);
     }
     return true;
+}
+
+bool digitels_config_save_aes_hex(const char *hex) {
+    uint8_t key16[16];
+    if (!digitels_config_parse_aes_hex(hex, key16)) return false;
+
+    nvs_handle_t h;
+    if (!open_rw(&h)) return false;
+
+    esp_err_t err = nvs_set_blob(h, "aes", key16, sizeof(key16));
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+
+    if (err == ESP_OK) {
+        memcpy(s_cfg.aes_key, key16, sizeof(key16));
+        return true;
+    }
+    return false;
 }
 
 static void print_hex_key(const uint8_t key[16]) {
@@ -272,20 +292,15 @@ static void handle_set_command(char *args) {
         printf("OK: saved. Reboot required for channel change\n");
     } else if (strcmp(key, "aes") == 0 || strcmp(key, "aes_key") == 0) {
         uint8_t key16[16];
-        if (!parse_aes_hex(value, key16)) {
+        if (!digitels_config_parse_aes_hex(value, key16)) {
             printf("ERR: AES must be 32 hex chars, example 102233445566778890ABBCCDDEEF1234\n");
             return;
         }
 
-        nvs_handle_t h;
-        if (!open_rw(&h)) {
+        if (!digitels_config_save_aes_hex(value)) {
             printf("ERR: NVS open failed\n");
             return;
         }
-        nvs_set_blob(h, "aes", key16, sizeof(key16));
-        nvs_commit(h);
-        nvs_close(h);
-        memcpy(s_cfg.aes_key, key16, sizeof(key16));
         printf("OK: saved. Reboot all paired devices with the same AES key\n");
     } else {
         printf("ERR: unknown key: %s\n", key);
