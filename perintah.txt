@@ -1,244 +1,426 @@
 =========================================================
-PANDUAN PERINTAH MQTT UNTUK SMART HOME GATEWAY
+PANDUAN PERINTAH DAN FITUR DIGITELS SMART HOME
 =========================================================
-Sistem ini menggunakan protokol komunikasi MQTT untuk menghubungkan Gateway dengan aplikasi atau dashboard eksternal (seperti Home Assistant, Node-RED, aplikasi kustom).
 
-Informasi Koneksi Broker:
-- Broker URI : mqtt://broker.hivemq.com (Bisa diganti di gateway_mqtt.c)
-- Port       : 1883
-- Base Topic : TUS
+Dokumen ini menjadi catatan operasional untuk Gateway, LCD Nextion,
+node Dimmer/Relay, dashboard web, dan MQTT.
 
-Semua perintah kontrol (Command) diawali dengan:
-TUS/cmd/
+Konvensi penting:
+- Base topic MQTT gateway: TUS
+- Topic gateway global: home
+- Lamp ID: 0..22
+- Group ID: 0..6
+- RF map slot: 0..31
+- Value lamp/group: 0 = OFF, 255 = ON, 254 = TOGGLE, 1..253 = dimming
+- Role node fisik: dimmer, relay, lcd
 
-Sedangkan status balasan (Feedback/State) diawali dengan:
-TUS/state/
+Daftar group standar:
+- 0 = Living
+- 1 = Kitchen
+- 2 = Balkon
+- 3 = M.Bath
+- 4 = M.Bed
+- 5 = G.Bath
+- 6 = G.Bed
 
+Alias group yang diterima LCD:
+- Living, GrpLiving, LIV
+- Kitchen, GrpKitchen, KIT
+- Balkon, GrpBalkon, BAL
+- MBath, M.Bath, MasterBath, GrpMBath, MBA
+- MBed, M.Bed, MasterBed, GrpMBed, MBR
+- GBath, G.Bath, GuestBath, GrpGBath, GBA
+- GBed, G.Bed, GuestBed, GrpGBed, GBR
 
----------------------------------------------------------
-1. KONTROL LANGSUNG KE NODE (DIMMER & RELAY)
----------------------------------------------------------
-Format Topik: TUS/cmd/node/<role>/<id>/<command>/<channel_atau_parameter>
-Contoh Role : dimmer, relay
-Contoh ID   : 1, 2, 3 (tergantung konfigurasi node)
-
-A. Mengontrol Lampu ON / OFF / Redup (Command: set)
-- Topik   : TUS/cmd/node/dimmer/1/set/0
-- Payload : 255 (ON penuh), 0 (OFF), atau nilai redup (contoh: 128 untuk 50%)
-- Deskripsi: Mengontrol channel 0 pada dimmer ID 1.
-
-Fitur Multi-Channel & All-Channel:
-- Topik   : TUS/cmd/node/dimmer/1/set ATAU TUS/cmd/node/dimmer/1/set/-1
-- Payload : 255 (atau 0)
-- Deskripsi: Mengontrol seluruh channel sekaligus pada node tersebut (karena channel diset ke -1, atau tidak disertakan di topik).
-- Payload JSON : {"p": [0, 2], "v": 255}
-- Deskripsi: Menghidupkan channel 0 dan 2 saja secara serentak.
-
-B. Mengaktifkan Mode Pairing Kinetik per Channel (Command: pair)
-- Topik   : TUS/cmd/node/dimmer/1/pair/0
-- Payload : (kosongkan atau kirim karakter bebas)
-- Deskripsi: Memasukkan dimmer ID 1 channel 0 ke mode pairing saklar kinetik. Siap menerima tombol remote selama 60 detik.
-
-C. Menghapus Pairing RF Kinetik Tertentu (Command: unpair)
-- Topik   : TUS/cmd/node/dimmer/1/unpair/0
-- Payload : (kosongkan)
-- Deskripsi: Menghapus semua memori remote kinetik yang terhubung khusus di channel 0 pada dimmer ID 1.
-
-D. Menghapus Semua Pairing RF Kinetik (Command: unpair_all)
-- Topik   : TUS/cmd/node/dimmer/1/unpair_all/-1
-- Payload : (kosongkan)
-- Deskripsi: Mereset seluruh memori remote kinetik di node tersebut.
-
-E. Restart & Factory Reset Node
-- Restart (Reboot) Node:
-  Topik: TUS/cmd/node/dimmer/1/reset/-1
-- Factory Reset Node:
-  Topik: TUS/cmd/node/dimmer/1/factory_reset/-1
+Catatan group saat load memori LCD:
+- LCD menampilkan nama group di text component:
+  tGrpName, tGrp, tGroup
+- LCD juga tetap mengisi numeric component/variable:
+  vaGrp, nGrp, nGroup
+- Jika group pernah selalu muncul 0, penyebab umumnya adalah Nextion mengirim
+  teks group yang tidak dikenali. Parser lama melakukan atoi(teks), sehingga
+  teks seperti "Living" atau "M.Bed" berubah menjadi 0.
+- Pastikan command mapping memakai ID angka atau alias group yang ada di daftar
+  di atas.
 
 
 ---------------------------------------------------------
-2. KONTROL VIRTUAL LAMP DAN GROUP
+1. MQTT - KONEKSI
 ---------------------------------------------------------
-Fitur ini menggunakan sistem "Mapping" di Gateway sehingga Anda cukup mengontrol nomor lampu virtual tanpa perlu tahu itu terhubung ke node/role apa.
 
-A. Kontrol Satu Lampu Virtual
-- Topik   : TUS/cmd/lamp/0/set
-- Payload : 255 (atau teks "ON"), 0 (atau teks "OFF"), atau angka redup 1-254.
-- Deskripsi: Mengontrol lampu virtual dengan ID 0.
+Broker default firmware:
+- URI: mqtt://broker.hivemq.com
+- Port TCP: 1883
 
-B. Kontrol Satu Grup Lampu Virtual
-- Topik   : TUS/cmd/group/1/set
-- Payload : 255 (atau teks "ON"), 0 (atau teks "OFF"), atau angka redup 1-254.
-- Deskripsi: Mengontrol seluruh lampu yang dimasukkan ke dalam grup 1.
+Dashboard browser harus memakai MQTT WebSocket:
+- Contoh: ws://broker.hivemq.com:8000/mqtt
+
+Topic command:
+- TUS/cmd/...
+
+Topic state/feedback:
+- TUS/state/...
 
 
 ---------------------------------------------------------
-3. PENGATURAN MAPPING (KONFIGURASI DARI APLIKASI/LCD)
+2. MQTT - KONTROL NODE FISIK
 ---------------------------------------------------------
-Gateway menyimpan rute memori untuk Lampu Virtual dan RF Kinetik global.
 
-A. Menyambungkan (Map) Lampu Virtual ke Node Fisik
-- Topik   : TUS/cmd/map/lamp/0/set
-- Payload JSON:
+Format:
+TUS/cmd/node/<role>/<node_id>/<command>/<channel>
+
+Contoh set dimmer channel 0:
+- Topic: TUS/cmd/node/dimmer/1/set/0
+- Payload: 255
+
+Contoh OFF relay channel 2:
+- Topic: TUS/cmd/node/relay/1/set/2
+- Payload: 0
+
+Multi-channel:
+- Topic: TUS/cmd/node/dimmer/1/set
+- Payload: {"p":[0,2],"v":255}
+
+Pair saklar kinetik ke channel:
+- Topic: TUS/cmd/node/dimmer/1/pair/0
+- Payload kosong
+
+Unpair saklar kinetik channel:
+- Topic: TUS/cmd/node/dimmer/1/unpair/0
+- Payload kosong
+
+Unpair semua saklar kinetik node:
+- Topic: TUS/cmd/node/dimmer/1/unpair_all/-1
+- Payload kosong
+
+Restart node:
+- Topic: TUS/cmd/node/dimmer/1/reset/-1
+
+Factory reset node:
+- Topic: TUS/cmd/node/dimmer/1/factory_reset/-1
+
+
+---------------------------------------------------------
+3. MQTT - KONTROL VIRTUAL LAMP DAN GROUP
+---------------------------------------------------------
+
+Kontrol lamp virtual:
+- Topic: TUS/cmd/lamp/0/set
+- Payload: 255 / 0 / 254 / nilai dimming
+
+Kontrol group:
+- Topic: TUS/cmd/group/1/set
+- Payload: 255 / 0 / 254 / nilai dimming
+
+State lamp:
+- Topic: TUS/state/lamp/0
+- Payload: {"lamp":0,"value":255,"on":true}
+
+State group:
+- Topic: TUS/state/group/1
+- Payload: {"group":1,"value":255,"on":true}
+
+
+---------------------------------------------------------
+4. MQTT - MAPPING LAMP VIRTUAL
+---------------------------------------------------------
+
+Set map lamp:
+- Topic: TUS/cmd/map/lamp/0/set
+- Payload:
+  {"role":"dimmer","node":1,"pin":0,"group":1}
+
+Clear map lamp:
+- Topic: TUS/cmd/map/lamp/0/clear
+- Payload kosong
+
+Load/get map lamp dari gateway:
+- Topic: TUS/cmd/map/lamp/0/get
+- Payload kosong
+
+State map lamp:
+- Topic: TUS/state/map/lamp/0
+- Payload bila terisi:
+  {"lamp":0,"assigned":true,"role":"dimmer","node":1,"pin":0,"group":1,"state":255}
+- Payload bila kosong:
+  {"lamp":0,"assigned":false,"role":"","node":0,"pin":0,"group":0,"state":0}
+
+Alur sinkronisasi:
+- Mapping dari LCD dikirim ke gateway sebagai route_sync.
+- Gateway menyimpan mapping ke NVS.
+- Gateway publish TUS/state/map/lamp/<id> agar dashboard tahu status mapping.
+- Gateway broadcast cfg_resp lamp_map ke semua LCD agar 3 LCD sinkron.
+- Saat LCD boot/pairing, LCD meminta semua mapping dari gateway.
+- LCD tidak lagi mengirim seluruh cache lokal saat boot agar LCD kosong tidak
+  menghapus mapping gateway.
+
+
+---------------------------------------------------------
+5. MQTT - MAPPING RF KINETIK GLOBAL
+---------------------------------------------------------
+
+Target type:
+- 1 = Lamp
+- 2 = Group
+- 3 = Scene (reserved, executor gateway saat ini fokus Lamp/Group)
+
+Mode:
+- 1 = Gateway Only
+- 2 = Failover Local
+
+Set RF map:
+- Topic: TUS/cmd/map/rf/0/set
+- Payload:
   {
-    "role": "dimmer",
-    "node": 1,
-    "pin": 0,
-    "group": 1
+    "code":1234567,
+    "targetType":1,
+    "targetId":0,
+    "value":254,
+    "mode":1,
+    "mirrorRole":"dimmer",
+    "mirrorNode":1,
+    "mirrorPin":0
   }
-- Deskripsi: Mengatur lampu virtual ID 0 agar merujuk ke Dimmer ID 1 Channel 0, dan masuk ke Grup 1.
 
-B. Menghapus Map Lampu Virtual
-- Topik   : TUS/cmd/map/lamp/0/clear
-- Payload : (kosong)
+Clear RF map:
+- Topic: TUS/cmd/map/rf/0/clear
 
-C. Menyambungkan (Map) RF Kinetik Global
-- Topik   : TUS/cmd/map/rf/0/set
-- Payload JSON:
-  {
-    "code": 1234567,
-    "targetType": 1,
-    "targetId": 0,
-    "value": 254,
-    "mode": 1,
-    "mirrorRole": "dimmer",
-    "mirrorNode": 1,
-    "mirrorPin": 0
-  }
-- Deskripsi: Menyimpan aturan bahwa jika saklar RF dengan kode 1234567 ditekan, Gateway akan menjalankan aksi tertentu.
+Load/get RF map:
+- Topic: TUS/cmd/map/rf/0/get
+
+State RF map:
+- Topic: TUS/state/map/rf/0
+
+RF event dari gateway:
+- Topic: TUS/event/rf
+- Payload: {"code":1234567}
 
 
 ---------------------------------------------------------
-4. MODE PAIRING NODE BARU (KE GATEWAY)
+6. MQTT - GATEWAY GLOBAL
 ---------------------------------------------------------
-Untuk menerima perangkat Node baru (Dimmer/Relay) masuk ke dalam ekosistem Gateway.
 
-A. Mulai Mode Pairing Gateway
-- Topik   : home/cmd/gateway/pair/start
-- Payload : (kosong)
-- Deskripsi: Gateway membuka sinyal pendaftaran. Dimmer yang belum terhubung akan otomatis ditemukan dan dimasukkan ke daftar node.
+Start pairing node baru ke gateway:
+- Topic: home/cmd/gateway/pair/start
+- Payload kosong
 
-B. Hentikan Mode Pairing Gateway
-- Topik   : home/cmd/gateway/pair/stop
-- Payload : (kosong)
+Stop pairing:
+- Topic: home/cmd/gateway/pair/stop
 
+State pairing:
+- Topic: home/state/gateway/pair
+- Payload: {"active":true}
 
----------------------------------------------------------
-5. TOPIK STATUS DAN FEEDBACK (SUBSCRIBE/BACA)
----------------------------------------------------------
-Gunakan topik ini untuk membaca status sistem secara real-time.
+Set room name gateway:
+- Topic: home/cmd/gateway/room
+- Payload:
+  {"name":"Living Room"}
 
-A. Membaca Status Lampu Virtual
-- Topik   : TUS/state/lamp/0
-- Payload JSON: {"lamp": 0, "value": 255, "on": true}
-
-B. Membaca Status Grup Lampu
-- Topik   : TUS/state/group/1
-- Payload JSON: {"group": 1, "value": 255, "on": true}
-
-C. Membaca Status Pendaftaran (Pairing Mode) Gateway
-- Topik   : home/state/gateway/pair
-- Payload JSON: {"active": 1}
-
-D. Event Saklar RF (Notifikasi Tombol Ditekan)
-- Topik   : TUS/event/rf
-- Payload JSON: {"code": 1234567}
-- Deskripsi: Muncul otomatis setiap kali ada sinyal RF yang diterima Gateway (jika modul penerima RF dipasang di Gateway).
+Kompatibilitas topic room:
+- home/cmd/gateway/room/set_room_name
+- digitels/gw/set_room_name
+- TUS/cmd/gateway/room
+- TUS/cmd/gateway/set_room_name
 
 
 ---------------------------------------------------------
-6. KONFIGURASI VIA SERIAL MONITOR
+7. NEXTION LCD - COMMAND SERIAL DARI HMI
 ---------------------------------------------------------
-Gateway, LCD, Relay, dan Dimmer memiliki command serial yang sama untuk mengubah konfigurasi runtime.
-Gunakan Serial Monitor ESP-IDF/Arduino/terminal pada baud rate firmware, lalu tekan Enter setelah command.
+
+Semua string command dari Nextion memakai prefix:
+CMD:
+
+Refresh/sync tampilan:
+- CMD:SYNC
+- CMD:REFRESH
+- CMD:PAGE
+
+Kontrol lamp:
+- CMD:LAMP:<lamp_id_atau_alias>
+- CMD:LAMP_SET:<lamp_id_atau_alias>:<0|1>
+
+Contoh:
+- CMD:LAMP:0
+- CMD:LAMP:LivTrack
+- CMD:LAMP_SET:MBedCeil:1
+
+Kontrol group:
+- CMD:GROUP:<group_id_atau_alias>
+- CMD:GROUP_SET:<group_id_atau_alias>:<0|1>
+
+Contoh:
+- CMD:GROUP:0
+- CMD:GROUP:Living
+- CMD:GROUP_SET:M.Bed:1
+
+Dimming:
+- CMD:DIM:LAMP:<lamp_id>:<0-255>
+- CMD:DIM:GROUP:<group_id>:<0-255>
+
+Slider mode:
+- CMD:SLIDER:<mode>:<group_id>[:<group_id>...]
+- CMD:SLIDER_RAW:<0-100>:<group_id>[:<group_id>...]
+
+Mode slider:
+- 0 = OFF
+- 1 = 128
+- 2 = 255
+
+Pair gateway untuk node baru:
+- CMD:GWPAIR
+
+Pair LCD ke gateway:
+- CMD:LCDPAIR
+
+Buka mode pair node fisik lokal ke LCD:
+- CMD:NODEPAIR
+
+Pair saklar kinetik langsung ke node:
+- CMD:PAIR:<role>:<node_id>:<channel>
+- Contoh: CMD:PAIR:dimmer:1:0
+
+Unpair saklar kinetik:
+- CMD:UNPAIR:<role>:<node_id>:<channel>
+- Contoh channel tertentu: CMD:UNPAIR:dimmer:1:0
+- Contoh semua channel: CMD:UNPAIR:dimmer:1:-1
+
+Restart node:
+- CMD:RESET:<role>:<node_id>
+- Contoh: CMD:RESET:dimmer:1
+
+
+---------------------------------------------------------
+8. NEXTION LCD - COMMAND MAPPING
+---------------------------------------------------------
+
+Pilih lampu yang sedang diedit di menu setting:
+- CMD:MAPSEL:<lamp_id_atau_alias>
+- Alias lain yang diterima:
+  CMD:SELECTMAP:<lamp_id_atau_alias>
+  CMD:SELECT_LAMP:<lamp_id_atau_alias>
+
+Simpan mapping lampu:
+- CMD:MAP:<lamp_id_atau_alias>:<role>:<node_id>:<pin>:<group_id_atau_alias>
+
+Contoh pakai angka:
+- CMD:MAP:0:dimmer:1:0:0
+
+Contoh pakai alias group:
+- CMD:MAP:LivTrack:dimmer:1:0:Living
+- CMD:MAP:MBedCeil:dimmer:2:1:M.Bed
+
+Hapus mapping:
+- CMD:UNMAP:<lamp_id_atau_alias>
+
+Load mapping dari memori gateway:
+- CMD:GETMAP:<lamp_id_atau_alias>
+
+Load mapping dari lampu yang terakhir dipilih:
+- CMD:MAPSEL:LivTrack
+- CMD:GETMAP
+
+Field Nextion yang diisi saat load mapping:
+- tRole.txt    = role node, contoh "dimmer"
+- nNode.val    = node id
+- nPin.val     = pin/channel
+- vaGrp.val    = group id angka
+- nGrp.val     = group id angka
+- nGroup.val   = group id angka
+- tGrpName.txt = nama group, contoh "Living"
+- tGrp.txt     = nama group
+- tGroup.txt   = nama group
+
+Saran komponen Nextion untuk menu setting:
+- Jika ingin tampil nama group: pakai text component tGrpName.
+- Jika tetap butuh nilai angka untuk logic HMI: pakai vaGrp atau nGrp.
+- Jangan kirim nama group yang tidak ada di daftar alias, karena akan ditolak
+  sebagai "Group tidak valid".
+
+
+---------------------------------------------------------
+9. SERIAL MONITOR - KONFIGURASI RUNTIME
+---------------------------------------------------------
 
 Command dasar:
 - help
-  Menampilkan daftar command.
-
 - show
-  Menampilkan konfigurasi yang sedang dipakai/dimuat dari NVS.
-
 - reboot
-  Restart perangkat.
-
 - reset_config
-  Menghapus konfigurasi runtime di namespace NVS "digitels" dan kembali ke default firmware.
-  Setelah reset_config, lakukan reboot.
 
-A. Mengubah Nama Room
-- Format:
-  set room_name <nama room>
-- Contoh:
-  set room_name Living Room
-- Catatan:
-  Pada Gateway, nama ini akan dipakai sebagai fallback jika belum ada room_name dari MQTT.
-  Pada LCD, nama ini bisa menjadi fallback lokal jika belum ada cache room dari gateway.
+Set room name:
+- set room_name <nama room>
+- Contoh: set room_name Master Bedroom
 
-B. Mengubah SSID WiFi Gateway
-- Format:
-  set ssid <nama wifi>
-- Contoh:
-  set ssid Rumah WITA
-- Setelah command ini, jalankan:
-  reboot
+Set WiFi SSID:
+- set ssid <nama wifi>
+- Setelah itu reboot.
 
-C. Mengubah Password WiFi Gateway
-- Format:
-  set password <password wifi>
-- Contoh:
-  set password 12345678
-- Setelah command ini, jalankan:
-  reboot
+Set WiFi password:
+- set password <password wifi>
+- Setelah itu reboot.
 
-D. Mengubah AES Key
-- Format:
-  set aes <32 karakter hex>
-- Contoh:
-  set aes 102233445566778890ABBCCDDEEF1234
-- Bisa juga memakai pemisah spasi/titik dua:
-  set aes 10:22:33:44:55:66:77:88:90:AB:BC:CD:DE:EF:12:34
-- Penting:
-  Semua perangkat yang saling berkomunikasi harus memakai AES key yang sama.
-  Setelah mengubah AES key, lakukan reboot pada semua perangkat terkait.
+Set AES key:
+- set aes <32 hex chars>
+- Contoh: set aes 102233445566778890ABBCCDDEEF1234
+- Semua perangkat harus memakai AES key yang sama.
+- Setelah itu reboot semua perangkat terkait.
 
-E. Mengubah Node ID
-- Format:
-  set node_id <nomor>
-- Contoh untuk LCD:
-  set node_id 5
-- Contoh untuk Relay/Dimmer:
-  set node_id 1
-- Setelah command ini, jalankan:
-  reboot
-- Catatan:
-  Jika node sudah pernah terdaftar di gateway dengan ID lama, lakukan pairing ulang atau sesuaikan mapping.
+Set node id:
+- set node_id <0-255>
+- Contoh LCD: set node_id 5
+- Contoh dimmer/relay: set node_id 1
+- Setelah itu reboot.
 
-F. Mengubah Timezone
-- Format:
-  set timezone <TZ string>
-- Contoh WITA:
-  set timezone WITA-8
-- Contoh WIB:
-  set timezone WIB-7
-- Setelah command ini, jalankan:
-  reboot
+Catatan 3 LCD:
+- Gateway sekarang boleh menyimpan beberapa node role lcd walaupun node_id sama,
+  selama MAC berbeda.
+- Namun tetap disarankan tiap LCD punya node_id unik untuk debug:
+  LCD Living = 5
+  LCD Master = 6
+  LCD Guest = 7
 
-G. Mengubah Channel Gateway Default
-- Format:
-  set gw_channel <1-13>
-- Contoh:
-  set gw_channel 6
-- Setelah command ini, jalankan:
-  reboot
-- Catatan:
-  Gateway tetap dapat mengikuti channel router saat WiFi tersambung.
-  Setting ini adalah channel awal ESP-NOW saat boot.
+Set timezone:
+- set timezone WITA-8
+- Setelah itu reboot.
 
-Contoh Sesi Serial:
-show
-set room_name Master Bedroom
-set timezone WITA-8
-set node_id 5
-reboot
+Set channel awal gateway:
+- set gw_channel <1-13>
+- Setelah itu reboot.
+
+
+---------------------------------------------------------
+10. TROUBLESHOOTING CEPAT
+---------------------------------------------------------
+
+Masalah: group selalu 0 saat Load Memori LCD.
+Penyebab paling umum:
+- Mapping lama di gateway memang sudah tersimpan dengan group 0.
+- Nextion mengirim group berupa teks yang belum dikenali.
+- Text component yang dilihat bukan komponen yang diupdate firmware.
+
+Solusi:
+- Simpan ulang mapping dengan group angka atau alias valid.
+- Gunakan command contoh:
+  CMD:MAP:LivTrack:dimmer:1:0:Living
+- Tekan Load:
+  CMD:GETMAP:LivTrack
+- Pastikan Nextion menampilkan tGrpName/tGrp/tGroup untuk nama group.
+- Jika melihat angka, pastikan yang dilihat adalah vaGrp/nGrp/nGroup.
+
+Masalah: LCD ruang lain tidak bisa kontrol lampu tertentu.
+Solusi:
+- Pastikan LCD sudah paired ke gateway.
+- LCD akan mengirim control lamp/group ke gateway terlebih dahulu.
+- Gateway memakai mapping global untuk meneruskan command ke node fisik.
+
+Masalah: website tidak tahu mapping yang dibuat dari LCD.
+Solusi:
+- Gateway publish TUS/state/map/lamp/<id> setelah menerima route_sync dari LCD.
+- Dashboard harus subscribe ke TUS/state/map/#.
+
+Masalah: mapping gateway tiba-tiba hilang.
+Solusi:
+- Pastikan firmware LCD sudah versi baru. LCD tidak boleh push semua cache lokal
+  kosong saat boot; LCD harus load mapping dari gateway.
+
 =========================================================

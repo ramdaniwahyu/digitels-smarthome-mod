@@ -87,6 +87,28 @@ static const button_alias_t s_lamp_aliases[] = {
 };
 
 static const button_alias_t s_group_aliases[] = {
+    {"Living", "btGrpLiving", 0},
+    {"Kitchen", "btGrpKitchen", 1},
+    {"Balkon", "btGrpBalkon", 2},
+    {"MBath", "btGrpMBath", 3},
+    {"M.Bath", "btGrpMBath", 3},
+    {"MasterBath", "btGrpMBath", 3},
+    {"MBed", "btGrpMBed", 4},
+    {"M.Bed", "btGrpMBed", 4},
+    {"MasterBed", "btGrpMBed", 4},
+    {"GBath", "btGrpGBath", 5},
+    {"G.Bath", "btGrpGBath", 5},
+    {"GuestBath", "btGrpGBath", 5},
+    {"GBed", "btGrpGBed", 6},
+    {"G.Bed", "btGrpGBed", 6},
+    {"GuestBed", "btGrpGBed", 6},
+    {"LIV", "btGrpLiving", 0},
+    {"KIT", "btGrpKitchen", 1},
+    {"BAL", "btGrpBalkon", 2},
+    {"MBA", "btGrpMBath", 3},
+    {"MBR", "btGrpMBed", 4},
+    {"GBA", "btGrpGBath", 5},
+    {"GBR", "btGrpGBed", 6},
     {"GrpLiving", "btGrpLiving", 0},
     {"GrpKitchen", "btGrpKitchen", 1},
     {"GrpBalkon", "btGrpBalkon", 2},
@@ -94,6 +116,16 @@ static const button_alias_t s_group_aliases[] = {
     {"GrpMBed", "btGrpMBed", 4},
     {"GrpGBath", "btGrpGBath", 5},
     {"GrpGBed", "btGrpGBed", 6},
+};
+
+static const char *s_group_display_names[MAX_GROUPS] = {
+    "Living",
+    "Kitchen",
+    "Balkon",
+    "M.Bath",
+    "M.Bed",
+    "G.Bath",
+    "G.Bed",
 };
 
 static const button_alias_t *find_alias_entry(const button_alias_t *aliases, int count, int id) {
@@ -113,7 +145,16 @@ static int parse_alias_id(const button_alias_t *aliases, int count, const char *
         }
     }
 
-    return atoi(value);
+    char *end = NULL;
+    long parsed = strtol(value, &end, 10);
+    if (end && *end == '\0') return (int)parsed;
+
+    return -1;
+}
+
+static const char *group_display_name(int group_id) {
+    if (group_id < 0 || group_id >= MAX_GROUPS) return "Kosong";
+    return s_group_display_names[group_id];
 }
 
 static void send_hmi_button_value(const char *name, int value) {
@@ -609,6 +650,7 @@ static void nextion_log(const char *msg) {
 
 static void update_map_fields_display(const char *role, int node, int pin, int group) {
     char cmd_buf[96];
+    const char *group_name = group_display_name(group);
 
     if (role) {
         snprintf(cmd_buf, sizeof(cmd_buf), "tRole.txt=\"%s\"", role);
@@ -626,14 +668,18 @@ static void update_map_fields_display(const char *role, int node, int pin, int g
     nextion_send_cmd(cmd_buf);
     snprintf(cmd_buf, sizeof(cmd_buf), "nGroup.val=%d", group);
     nextion_send_cmd(cmd_buf);
-    snprintf(cmd_buf, sizeof(cmd_buf), "tGrp.txt=\"%d\"", group);
+
+    snprintf(cmd_buf, sizeof(cmd_buf), "tGrpName.txt=\"%s\"", group_name);
     nextion_send_cmd(cmd_buf);
-    snprintf(cmd_buf, sizeof(cmd_buf), "tGroup.txt=\"%d\"", group);
+    snprintf(cmd_buf, sizeof(cmd_buf), "tGrp.txt=\"%s\"", group_name);
     nextion_send_cmd(cmd_buf);
+    snprintf(cmd_buf, sizeof(cmd_buf), "tGroup.txt=\"%s\"", group_name);
+    nextion_send_cmd(cmd_buf);
+
 }
 
 static void clear_map_fields_display(void) {
-    update_map_fields_display("", 0, 0, 0);
+    update_map_fields_display("", 0, 0, -1);
 }
 
 static void apply_lamp_map_response(cJSON *root) {
@@ -1155,13 +1201,20 @@ static void on_nextion_str(const char *str) {
             int lamp = parse_alias_id(s_lamp_aliases, sizeof(s_lamp_aliases) / sizeof(s_lamp_aliases[0]), lamp_id);
             handled = true;
             if (lamp >= 0 && lamp < MAX_LAMPS) {
+                int group_id = parse_alias_id(s_group_aliases, sizeof(s_group_aliases) / sizeof(s_group_aliases[0]), group);
+                if (group_id < 0 || group_id >= MAX_GROUPS) {
+                    nextion_log("Group tidak valid");
+                    cJSON_Delete(cmd);
+                    return;
+                }
+
                 s_selected_map_lamp = lamp;
                 memset(&s_routes[lamp], 0, sizeof(lamp_route_t));
                 s_routes[lamp].assigned = true;
                 strncpy(s_routes[lamp].role, role, sizeof(s_routes[lamp].role) - 1);
                 s_routes[lamp].node_id = atoi(node);
                 s_routes[lamp].pin = atoi(pin);
-                s_routes[lamp].group_id = parse_alias_id(s_group_aliases, sizeof(s_group_aliases) / sizeof(s_group_aliases[0]), group);
+                s_routes[lamp].group_id = group_id;
                 lcd_store_save_routes(s_routes, MAX_LAMPS);
                 sync_route_to_gateway(lamp);
                 nextion_log("Map lokal tersimpan");
