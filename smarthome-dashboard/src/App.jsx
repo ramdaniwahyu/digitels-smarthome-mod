@@ -13,6 +13,55 @@ import {
 } from './lib/smartHomeTopics'
 import './index.css'
 
+const LAMP_NAMES = [
+  'LivTrack',
+  'LivCeil',
+  'LivWall',
+  'LivDine',
+  'KitPend',
+  'KitCeil',
+  'KitWall',
+  'BalCeil',
+  'BalStor',
+  'MBathCeil',
+  'MBathWall',
+  'MBathBlur',
+  'MBedCeil',
+  'MBedTrack',
+  'MBedWall',
+  'MBedHead',
+  'GBathCeil',
+  'GBathWall',
+  'GBathBlur',
+  'GBedCeil',
+  'GBedTrack',
+  'GBedWall',
+  'GBedHead',
+]
+
+const GROUP_NAMES = ['Living', 'Kitchen', 'Balkon', 'M.Bath', 'M.Bed', 'G.Bath', 'G.Bed']
+
+const ROLE_OPTIONS = [
+  { value: 'dimmer', label: 'dimmer' },
+  { value: 'relay', label: 'relay' },
+]
+
+const TARGET_TYPE_OPTIONS = [
+  { value: RF_TARGET_TYPES.lamp, label: 'Lamp' },
+  { value: RF_TARGET_TYPES.group, label: 'Group' },
+]
+
+const RF_VALUE_OPTIONS = [
+  { value: 254, label: 'Toggle' },
+  { value: 255, label: 'ON' },
+  { value: 0, label: 'OFF' },
+]
+
+const RF_MODE_OPTIONS = [
+  { value: RF_MODES.gatewayOnly, label: 'Gateway Only' },
+  { value: RF_MODES.failoverLocal, label: 'Failover Local' },
+]
+
 const DEFAULT_SETTINGS = {
   brokerUrl: import.meta.env.VITE_MQTT_URL || 'ws://broker.hivemq.com:8000/mqtt',
   baseTopic: import.meta.env.VITE_MQTT_BASE_TOPIC || 'TUS',
@@ -24,8 +73,8 @@ const DEFAULT_SETTINGS = {
   aesKey: '',
   lampCount: GATEWAY_LIMITS.maxLamps,
   groupCount: GATEWAY_LIMITS.maxGroups,
-  lampNames: makeDefaultNames('Lampu', GATEWAY_LIMITS.maxLamps),
-  groupNames: makeDefaultNames('Grup', GATEWAY_LIMITS.maxGroups),
+  lampNames: LAMP_NAMES,
+  groupNames: GROUP_NAMES,
 }
 
 const navItems = [
@@ -60,15 +109,13 @@ function clampInteger(value, min, max) {
   return Math.min(max, Math.max(min, Math.round(number)))
 }
 
-function makeDefaultNames(prefix, count) {
-  return Array.from({ length: count }, (_, index) => `${prefix} ${index + 1}`)
-}
-
-function normalizeNameList(names, prefix, count) {
+function normalizeNameList(names, prefix, count, defaults = []) {
   const source = Array.isArray(names) ? names : []
   return Array.from({ length: count }, (_, index) => {
     const name = String(source[index] || '').trim()
-    return name || `${prefix} ${index + 1}`
+    const fallback = defaults[index] || `${prefix} ${index + 1}`
+    if (!name || name === `${prefix} ${index + 1}`) return fallback
+    return name
   })
 }
 
@@ -83,8 +130,8 @@ function normalizeSettings(nextSettings) {
     aesKey: String(nextSettings.aesKey || '').replace(/[^a-fA-F0-9]/g, '').slice(0, 32).toUpperCase(),
     lampCount,
     groupCount,
-    lampNames: normalizeNameList(nextSettings.lampNames, 'Lampu', lampCount),
-    groupNames: normalizeNameList(nextSettings.groupNames, 'Grup', groupCount),
+    lampNames: normalizeNameList(nextSettings.lampNames, 'Lampu', lampCount, LAMP_NAMES),
+    groupNames: normalizeNameList(nextSettings.groupNames, 'Grup', groupCount, GROUP_NAMES),
   }
 }
 
@@ -95,11 +142,11 @@ function generateAesKeyHex() {
 }
 
 function getLampName(settings, id) {
-  return settings.lampNames?.[id] || `Lampu ${id + 1}`
+  return LAMP_NAMES[id] || settings.lampNames?.[id] || `Lampu ${id + 1}`
 }
 
 function getGroupName(settings, id) {
-  return settings.groupNames?.[id] || `Grup ${id + 1}`
+  return GROUP_NAMES[id] || settings.groupNames?.[id] || `Grup ${id + 1}`
 }
 
 function describeRfTarget(settings, mapping) {
@@ -217,22 +264,51 @@ export default function App() {
 
 function TopBar({ settings, mqtt }) {
   return (
-    <header className="glass-card flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:justify-between">
-      <div>
-        <div className="flex flex-wrap items-center gap-3">
-          <StatusBadge status={mqtt.status} />
-          <span className="rounded-full border border-white/10 px-3 py-1 text-xs text-slate-300">
-            Base topic: <b className="text-cyan-200">{settings.baseTopic}</b>
-          </span>
+    <header className="glass-card p-4">
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+        <div className="flex min-w-0 gap-4">
+          <LogoSlot />
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-3">
+              <StatusBadge status={mqtt.status} />
+              <span className="rounded-full border border-white/10 px-3 py-1 text-xs text-slate-300">
+                Base topic: <b className="text-cyan-200">{settings.baseTopic}</b>
+              </span>
+            </div>
+            <h2 className="mt-3 text-xl font-semibold sm:text-2xl">Dashboard Monitoring & Command Center</h2>
+            {mqtt.lastError && <p className="mt-1 text-sm text-rose-300">{mqtt.lastError}</p>}
+          </div>
         </div>
-        <h2 className="mt-3 text-xl font-semibold sm:text-2xl">Dashboard Monitoring & Command Center</h2>
-        {mqtt.lastError && <p className="mt-1 text-sm text-rose-300">{mqtt.lastError}</p>}
+        <div className="flex flex-wrap gap-2">
+          <ActionButton onClick={mqtt.connect}>Reconnect</ActionButton>
+          <ActionButton variant="ghost" onClick={mqtt.disconnect}>Disconnect</ActionButton>
+        </div>
       </div>
-      <div className="flex flex-wrap gap-2">
-        <ActionButton onClick={mqtt.connect}>Reconnect</ActionButton>
-        <ActionButton variant="ghost" onClick={mqtt.disconnect}>Disconnect</ActionButton>
-      </div>
+      <DashboardSnapshot settings={settings} mqtt={mqtt} />
     </header>
+  )
+}
+
+function LogoSlot() {
+  return (
+    <div className="grid h-16 w-16 shrink-0 place-items-center rounded-lg border border-slate-200 bg-white text-center text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">
+      Logo
+    </div>
+  )
+}
+
+function DashboardSnapshot({ settings, mqtt }) {
+  const activeLamps = Object.values(mqtt.lampStates).filter((lamp) => lamp.on).length
+  const onlinePercent = settings.lampCount ? Math.round((Object.keys(mqtt.lampStates).length / settings.lampCount) * 100) : 0
+
+  return (
+    <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+      <Metric label="Lamp ON" value={`${activeLamps}/${settings.lampCount}`} />
+      <Metric label="Groups" value={settings.groupCount} />
+      <Metric label="State cache" value={`${onlinePercent}%`} />
+      <Metric label="Gateway Pair" value={mqtt.gatewayPairing ? 'Active' : 'Idle'} accent={mqtt.gatewayPairing} />
+      <Metric label="Last RF" value={mqtt.lastRfEvent?.code || '-'} />
+    </div>
   )
 }
 
@@ -256,40 +332,22 @@ function StatusBadge({ status }) {
 }
 
 function OverviewPanel({ settings, mqtt, lampIds, groupIds, onOpenControl }) {
-  const activeLamps = Object.values(mqtt.lampStates).filter((lamp) => lamp.on).length
-  const onlinePercent = lampIds.length ? Math.round((Object.keys(mqtt.lampStates).length / lampIds.length) * 100) : 0
-
   return (
     <div className="space-y-6">
       <section className="glass-card overflow-hidden p-6">
-        <div className="grid gap-6 lg:grid-cols-[1.3fr_0.7fr] lg:items-center">
-          <div>
-            <p className="text-sm uppercase tracking-[0.3em] text-cyan-200/70">SISTEM KONTROL SMARTHOME BY @WRART</p>
-            <h2 className="mt-3 text-3xl font-bold tracking-tight text-white sm:text-4xl">
-              KELOLA SMARTHOME DI DALAM GENGGAMANMU, ANJAY!
-            </h2>
-            <p className="mt-4 max-w-2xl text-slate-300">
-              Dashboard ini di desain untuk kamu para engineer handal, gunakan dengan bijak dan tetap semangat
-            </p>
-            <div className="mt-6 flex flex-wrap gap-3">
-              <ActionButton onClick={onOpenControl}>Buka Control</ActionButton>
-              <ActionButton variant="ghost" onClick={() => mqtt.publish(topics.gatewayPair(settings.gatewayTopic, 'start'), '')}>
-                Start Gateway Pairing
-              </ActionButton>
-            </div>
-          </div>
-          <div className="rounded-[2rem] border border-white/10 bg-slate-900/80 p-5 shadow-2xl shadow-cyan-950/40">
-            <p className="text-sm text-slate-400">Live snapshot</p>
-            <div className="mt-5 grid grid-cols-2 gap-3">
-              <Metric label="Lamp ON" value={`${activeLamps}/${lampIds.length}`} />
-              <Metric label="Groups" value={groupIds.length} />
-              <Metric label="State cache" value={`${onlinePercent}%`} />
-              <Metric label="Gateway Pair" value={mqtt.gatewayPairing ? 'Active' : 'Idle'} accent={mqtt.gatewayPairing} />
-            </div>
-            <div className="mt-4 rounded-2xl bg-white/5 p-4">
-              <p className="text-xs uppercase tracking-[0.25em] text-slate-500">Last RF Event</p>
-              <p className="mt-2 text-lg font-semibold text-white">{mqtt.lastRfEvent?.code || 'Belum ada event'}</p>
-            </div>
+        <div>
+          <p className="text-sm uppercase tracking-[0.3em] text-cyan-200/70">SISTEM KONTROL SMARTHOME BY @WRART</p>
+          <h2 className="mt-3 max-w-4xl text-3xl font-bold tracking-tight text-white sm:text-4xl">
+            KELOLA SMARTHOME DI DALAM GENGGAMANMU, ANJAY!
+          </h2>
+          <p className="mt-4 max-w-2xl text-slate-300">
+            Dashboard ini di desain untuk kamu para engineer handal, gunakan dengan bijak dan tetap semangat
+          </p>
+          <div className="mt-6 flex flex-wrap gap-3">
+            <ActionButton onClick={onOpenControl}>Buka Control</ActionButton>
+            <ActionButton variant="ghost" onClick={() => mqtt.publish(topics.gatewayPair(settings.gatewayTopic, 'start'), '')}>
+              Start Gateway Pairing
+            </ActionButton>
           </div>
         </div>
       </section>
@@ -312,7 +370,7 @@ function ControlPanel({ settings, mqtt, lampIds, groupIds, publishLamp, publishG
           title="Kontrol Lampu Virtual"
           description="ON/OFF dan dimming 0-255. State real-time dibaca dari topic state lamp."
         />
-        <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {lampIds.map((id) => (
             <LampCard
               key={id}
@@ -331,7 +389,7 @@ function ControlPanel({ settings, mqtt, lampIds, groupIds, publishLamp, publishG
           title="Kontrol Grup Lampu"
           description="Kirim satu command untuk semua lampu dalam grup virtual."
         />
-        <div className="mt-4 grid gap-4 md:grid-cols-3">
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {groupIds.map((id) => (
             <GroupCard key={id} id={id} name={getGroupName(settings, id)} state={mqtt.groupStates[id]} onSet={(value) => publishGroup(id, value)} />
           ))}
@@ -348,22 +406,21 @@ function LampCard({ id, name, state, onSet }) {
   const isOn = state?.on ?? value > 0
 
   return (
-    <article className="glass-card p-5">
-      <div className="flex items-start justify-between gap-4">
+    <article className="glass-card p-3">
+      <div className="flex items-start justify-between gap-3">
         <div>
-          <p className="text-sm text-slate-400">Lamp Virtual</p>
-          <h3 className="mt-1 text-2xl font-semibold text-white">{name}</h3>
-          <p className="mt-1 text-xs text-slate-400">ID {id}</p>
+          <p className="text-xs text-slate-400">Lamp ID {id}</p>
+          <h3 className="mt-1 text-lg font-semibold text-white">{name}</h3>
         </div>
-        <span className={`rounded-full px-3 py-1 text-xs font-semibold ${isOn ? 'bg-emerald-400/15 text-emerald-200' : 'bg-slate-500/15 text-slate-300'}`}>
+        <span className={`rounded-full px-2 py-1 text-[11px] font-semibold ${isOn ? 'bg-emerald-400/15 text-emerald-200' : 'bg-slate-500/15 text-slate-300'}`}>
           {isOn ? 'ON' : 'OFF'}
         </span>
       </div>
 
       <LevelBar value={state?.value ?? value} />
 
-      <div className="mt-5">
-        <div className="mb-2 flex justify-between text-sm text-slate-400">
+      <div className="mt-3">
+        <div className="mb-2 flex justify-between text-xs text-slate-400">
           <span>Brightness</span>
           <span>{value}/255</span>
         </div>
@@ -377,7 +434,7 @@ function LampCard({ id, name, state, onSet }) {
         />
       </div>
 
-      <div className="mt-5 grid grid-cols-4 gap-2">
+      <div className="mt-3 grid grid-cols-4 gap-2">
         <MiniButton onClick={() => { setValue(0); onSet(0) }}>OFF</MiniButton>
         <MiniButton onClick={() => { setValue(128); onSet(128) }}>50%</MiniButton>
         <MiniButton onClick={() => { setValue(255); onSet(255) }}>ON</MiniButton>
@@ -392,12 +449,11 @@ function GroupCard({ id, name, state, onSet }) {
   const isOn = state?.on ?? value > 0
 
   return (
-    <article className="glass-card p-5">
+    <article className="glass-card p-3">
       <div className="flex items-center justify-between">
         <div>
-          <p className="text-sm text-slate-400">Group</p>
-          <h3 className="text-xl font-semibold text-white">{name}</h3>
-          <p className="mt-1 text-xs text-slate-400">ID {id}</p>
+          <p className="text-xs text-slate-400">Group ID {id}</p>
+          <h3 className="text-lg font-semibold text-white">{name}</h3>
         </div>
         <span className={`h-3 w-3 rounded-full ${isOn ? 'bg-emerald-300 shadow-[0_0_18px_#6ee7b7]' : 'bg-slate-600'}`} />
       </div>
@@ -410,7 +466,7 @@ function GroupCard({ id, name, state, onSet }) {
         onChange={(event) => setValue(clampLevel(event.target.value))}
         className="mt-4 w-full accent-violet-300"
       />
-      <div className="mt-4 grid grid-cols-3 gap-2">
+      <div className="mt-3 grid grid-cols-3 gap-2">
         <MiniButton onClick={() => { setValue(0); onSet(0) }}>OFF</MiniButton>
         <MiniButton onClick={() => { setValue(255); onSet(255) }}>ON</MiniButton>
         <MiniButton intent="primary" onClick={() => onSet(value)}>Set</MiniButton>
@@ -457,21 +513,10 @@ function NodeControl({ settings, mqtt }) {
 
       <div className="glass-card mt-4 grid gap-4 p-5 lg:grid-cols-[1fr_1.2fr]">
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Role">
-            <select className="input" value={form.role} onChange={(event) => update('role', event.target.value)}>
-              <option value="dimmer">dimmer</option>
-              <option value="relay">relay</option>
-            </select>
-          </Field>
-          <Field label="Node ID">
-            <input className="input" type="number" value={form.nodeId} onChange={(event) => update('nodeId', event.target.value)} />
-          </Field>
-          <Field label="Channel / Pin">
-            <input className="input" type="number" value={form.channel} onChange={(event) => update('channel', event.target.value)} />
-          </Field>
-          <Field label="Value 0-255">
-            <input className="input" type="number" min="0" max="255" value={form.value} onChange={(event) => update('value', event.target.value)} />
-          </Field>
+          <OptionStepper label="Role" value={form.role} options={ROLE_OPTIONS} onChange={(value) => update('role', value)} />
+          <NumberStepper label="Node ID" value={form.nodeId} min={0} max={255} onChange={(value) => update('nodeId', value)} />
+          <NumberStepper label="Channel / Pin" value={form.channel} min={0} max={32} onChange={(value) => update('channel', value)} />
+          <NumberStepper label="Value 0-255" value={form.value} min={0} max={255} onChange={(value) => update('value', value)} />
           <Field label="Multi-channel pins" wide>
             <input className="input" value={form.pins} onChange={(event) => update('pins', event.target.value)} placeholder="0,2" />
           </Field>
@@ -623,7 +668,7 @@ function MappingPanel({ settings, mqtt, lampIds, groupIds }) {
               onChange={(value) => setLampField('lampId', value)}
               options={lampIds.map((id) => ({ value: id, label: getLampName(settings, id) }))}
             />
-            <Field label="Role"><select className="input" value={lampMap.role} onChange={(event) => setLampField('role', event.target.value)}><option>dimmer</option><option>relay</option></select></Field>
+            <OptionStepper label="Role" value={lampMap.role} options={ROLE_OPTIONS} onChange={(value) => setLampField('role', value)} />
             <NumberStepper label="Node" value={lampMap.node} min={0} max={255} onChange={(value) => setLampField('node', value)} />
             <NumberStepper label="Pin" value={lampMap.pin} min={0} max={32} onChange={(value) => setLampField('pin', value)} />
             <StepperSelect
@@ -654,12 +699,12 @@ function MappingPanel({ settings, mqtt, lampIds, groupIds }) {
           <div className="mt-5 grid gap-4 sm:grid-cols-2">
             <NumberStepper label="Slot RF Mapping" value={selectedRfId} min={0} max={GATEWAY_LIMITS.maxRfRoutes - 1} onChange={(value) => setRfField('rfId', value)} />
             <Field label="Code"><input className="input" type="number" value={rfMap.code} onChange={(event) => setRfField('code', event.target.value)} /></Field>
-            <Field label="Target Type">
-              <select className="input" value={rfMap.targetType} onChange={(event) => setRfMap((current) => ({ ...current, targetType: Number(event.target.value), targetId: 0 }))}>
-                <option value={RF_TARGET_TYPES.lamp}>Lamp</option>
-                <option value={RF_TARGET_TYPES.group}>Group</option>
-              </select>
-            </Field>
+            <OptionStepper
+              label="Target Type"
+              value={Number(rfMap.targetType)}
+              options={TARGET_TYPE_OPTIONS}
+              onChange={(value) => setRfMap((current) => ({ ...current, targetType: Number(value), targetId: 0 }))}
+            />
             <StepperSelect
               label={Number(rfMap.targetType) === RF_TARGET_TYPES.group ? 'Target Group' : 'Target Lampu'}
               value={clampInteger(rfMap.targetId, 0, targetOptions.at(-1) ?? 0)}
@@ -671,20 +716,9 @@ function MappingPanel({ settings, mqtt, lampIds, groupIds }) {
                 label: Number(rfMap.targetType) === RF_TARGET_TYPES.group ? getGroupName(settings, id) : getLampName(settings, id),
               }))}
             />
-            <Field label="Value">
-              <select className="input" value={rfMap.value} onChange={(event) => setRfField('value', event.target.value)}>
-                <option value="254">Toggle</option>
-                <option value="255">ON</option>
-                <option value="0">OFF</option>
-              </select>
-            </Field>
-            <Field label="Mode">
-              <select className="input" value={rfMap.mode} onChange={(event) => setRfField('mode', event.target.value)}>
-                <option value={RF_MODES.gatewayOnly}>Gateway Only</option>
-                <option value={RF_MODES.failoverLocal}>Failover Local</option>
-              </select>
-            </Field>
-            <Field label="Mirror Role"><select className="input" value={rfMap.mirrorRole} onChange={(event) => setRfField('mirrorRole', event.target.value)}><option>dimmer</option><option>relay</option></select></Field>
+            <OptionStepper label="Value" value={Number(rfMap.value)} options={RF_VALUE_OPTIONS} onChange={(value) => setRfField('value', value)} />
+            <OptionStepper label="Mode" value={Number(rfMap.mode)} options={RF_MODE_OPTIONS} onChange={(value) => setRfField('mode', value)} />
+            <OptionStepper label="Mirror Role" value={rfMap.mirrorRole} options={ROLE_OPTIONS} onChange={(value) => setRfField('mirrorRole', value)} />
             <NumberStepper label="Mirror Node" value={rfMap.mirrorNode} min={0} max={255} onChange={(value) => setRfField('mirrorNode', value)} />
             <NumberStepper label="Mirror Pin" value={rfMap.mirrorPin} min={0} max={32} onChange={(value) => setRfField('mirrorPin', value)} />
           </div>
@@ -733,14 +767,14 @@ function SettingsPanel({ settings, onApply, onPublishRoomName, onProvisionRoomFr
   const update = (key, value) => setDraft((current) => ({ ...current, [key]: value }))
   const updateLampName = (id, value) => {
     setDraft((current) => {
-      const names = normalizeNameList(current.lampNames, 'Lampu', current.lampCount)
+      const names = normalizeNameList(current.lampNames, 'Lampu', current.lampCount, LAMP_NAMES)
       names[id] = value
       return { ...current, lampNames: names }
     })
   }
   const updateGroupName = (id, value) => {
     setDraft((current) => {
-      const names = normalizeNameList(current.groupNames, 'Grup', current.groupCount)
+      const names = normalizeNameList(current.groupNames, 'Grup', current.groupCount, GROUP_NAMES)
       names[id] = value
       return { ...current, groupNames: names }
     })
@@ -750,8 +784,8 @@ function SettingsPanel({ settings, onApply, onPublishRoomName, onProvisionRoomFr
       ...current,
       lampCount: GATEWAY_LIMITS.maxLamps,
       groupCount: GATEWAY_LIMITS.maxGroups,
-      lampNames: normalizeNameList(current.lampNames, 'Lampu', GATEWAY_LIMITS.maxLamps),
-      groupNames: normalizeNameList(current.groupNames, 'Grup', GATEWAY_LIMITS.maxGroups),
+      lampNames: LAMP_NAMES,
+      groupNames: GROUP_NAMES,
     }))
   }
   const applyRoomTopic = () => {
@@ -860,7 +894,7 @@ function SettingsPanel({ settings, onApply, onPublishRoomName, onProvisionRoomFr
           <div className="mt-4 grid max-h-96 gap-3 overflow-auto pr-1 sm:grid-cols-2">
             {makeRange(clampInteger(draft.lampCount, 1, GATEWAY_LIMITS.maxLamps)).map((id) => (
               <Field key={id} label={`Lampu ID ${id}`}>
-                <input className="input" value={normalizeNameList(draft.lampNames, 'Lampu', draft.lampCount)[id]} onChange={(event) => updateLampName(id, event.target.value)} />
+                <input className="input" value={normalizeNameList(draft.lampNames, 'Lampu', draft.lampCount, LAMP_NAMES)[id]} onChange={(event) => updateLampName(id, event.target.value)} />
               </Field>
             ))}
           </div>
@@ -871,7 +905,7 @@ function SettingsPanel({ settings, onApply, onPublishRoomName, onProvisionRoomFr
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
             {makeRange(clampInteger(draft.groupCount, 1, GATEWAY_LIMITS.maxGroups)).map((id) => (
               <Field key={id} label={`Group ID ${id}`}>
-                <input className="input" value={normalizeNameList(draft.groupNames, 'Grup', draft.groupCount)[id]} onChange={(event) => updateGroupName(id, event.target.value)} />
+                <input className="input" value={normalizeNameList(draft.groupNames, 'Grup', draft.groupCount, GROUP_NAMES)[id]} onChange={(event) => updateGroupName(id, event.target.value)} />
               </Field>
             ))}
           </div>
@@ -888,7 +922,7 @@ function SettingsPanel({ settings, onApply, onPublishRoomName, onProvisionRoomFr
 
 function ActivityLog({ logs }) {
   return (
-    <section className="glass-card p-5">
+    <section className="log-card p-5">
       <div className="flex items-center justify-between gap-4">
         <div>
           <p className="text-sm uppercase tracking-[0.25em] text-cyan-200/70">MQTT Log</p>
@@ -897,7 +931,7 @@ function ActivityLog({ logs }) {
         <span className="rounded-full bg-white/5 px-3 py-1 text-xs text-slate-400">{logs.length} log</span>
       </div>
 
-      <div className="mt-4 max-h-80 overflow-auto rounded-2xl border border-white/10 bg-slate-950/60">
+      <div className="mt-4 max-h-80 overflow-auto rounded-lg border border-slate-200 bg-white">
         {logs.length === 0 ? (
           <p className="p-4 text-sm text-slate-500">Belum ada traffic MQTT.</p>
         ) : (
@@ -910,18 +944,18 @@ function ActivityLog({ logs }) {
 
 function LogRow({ log }) {
   const tone = {
-    in: 'text-emerald-200 bg-emerald-400/10',
-    out: 'text-cyan-200 bg-cyan-400/10',
-    error: 'text-rose-200 bg-rose-400/10',
-    system: 'text-violet-200 bg-violet-400/10',
-  }[log.type] || 'text-slate-200 bg-slate-400/10'
+    in: 'text-emerald-700 bg-emerald-50 ring-emerald-200',
+    out: 'text-sky-700 bg-sky-50 ring-sky-200',
+    error: 'text-rose-700 bg-rose-50 ring-rose-200',
+    system: 'text-violet-700 bg-violet-50 ring-violet-200',
+  }[log.type] || 'text-slate-700 bg-slate-50 ring-slate-200'
 
   return (
-    <div className="grid gap-2 border-b border-white/5 p-3 text-sm last:border-0 md:grid-cols-[80px_80px_1fr]">
+    <div className="grid gap-2 border-b border-slate-100 p-3 text-sm last:border-0 md:grid-cols-[80px_80px_1fr]">
       <span className="font-mono text-xs text-slate-500">{log.time}</span>
-      <span className={`w-fit rounded-full px-2 py-0.5 text-xs font-semibold ${tone}`}>{log.type}</span>
+      <span className={`w-fit rounded-full px-2 py-0.5 text-xs font-semibold ring-1 ${tone}`}>{log.type}</span>
       <div className="min-w-0">
-        <p className="truncate font-mono text-xs text-slate-300">{log.topic}</p>
+        <p className="truncate font-mono text-xs font-semibold text-slate-700">{log.topic}</p>
         <p className="mt-1 break-words text-slate-400">{log.payload}</p>
       </div>
     </div>
@@ -975,17 +1009,38 @@ function NumberStepper({ label, value, min, max, onChange }) {
 function StepperSelect({ label, value, min, max, onChange, options }) {
   const numericValue = clampInteger(value, min, max)
   const update = (nextValue) => onChange(clampInteger(nextValue, min, max))
+  const selected = options.find((option) => Number(option.value) === numericValue)
 
   return (
     <Field label={label}>
       <div className="grid grid-cols-[40px_1fr_40px] gap-2">
         <button type="button" className="step-button" onClick={() => update(numericValue - 1)}>-</button>
-        <select className="input" value={numericValue} onChange={(event) => update(event.target.value)}>
-          {options.map((option) => (
-            <option key={option.value} value={option.value}>{option.label}</option>
-          ))}
-        </select>
+        <div className="step-display">
+          <span>{selected?.label || numericValue}</span>
+          <small>ID {numericValue}</small>
+        </div>
         <button type="button" className="step-button" onClick={() => update(numericValue + 1)}>+</button>
+      </div>
+    </Field>
+  )
+}
+
+function OptionStepper({ label, value, options, onChange }) {
+  const selectedIndex = Math.max(0, options.findIndex((option) => option.value === value))
+  const selected = options[selectedIndex] || options[0]
+  const update = (direction) => {
+    const nextIndex = (selectedIndex + direction + options.length) % options.length
+    onChange(options[nextIndex].value)
+  }
+
+  return (
+    <Field label={label}>
+      <div className="grid grid-cols-[40px_1fr_40px] gap-2">
+        <button type="button" className="step-button" onClick={() => update(-1)}>-</button>
+        <div className="step-display">
+          <span>{selected?.label}</span>
+        </div>
+        <button type="button" className="step-button" onClick={() => update(1)}>+</button>
       </div>
     </Field>
   )

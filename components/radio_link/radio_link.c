@@ -44,6 +44,38 @@ static uint8_t s_current_channel = 1;
 static bool s_wifi_ready = false;
 static bool s_espnow_ready = false;
 
+static bool ensure_peer_registered(const uint8_t *mac) {
+    if (!mac || !s_espnow_ready) return false;
+    if (esp_now_is_peer_exist(mac)) return true;
+
+    esp_now_peer_info_t peer;
+    memset(&peer, 0, sizeof(peer));
+    memcpy(peer.peer_addr, mac, 6);
+    peer.channel = 0;
+    peer.ifidx = WIFI_IF_STA;
+    peer.encrypt = false;
+
+    esp_err_t err = esp_now_add_peer(&peer);
+    if (err == ESP_OK) return true;
+    if (err == ESP_ERR_ESPNOW_EXIST) return true;
+
+    ESP_LOGW(TAG, "add peer %02X:%02X:%02X:%02X:%02X:%02X gagal: %d",
+             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], err);
+    return false;
+}
+
+static const char *send_err_name(esp_err_t err) {
+    switch (err) {
+        case ESP_ERR_ESPNOW_NOT_INIT: return "NOT_INIT";
+        case ESP_ERR_ESPNOW_ARG: return "ARG";
+        case ESP_ERR_ESPNOW_NO_MEM: return "NO_MEM";
+        case ESP_ERR_ESPNOW_FULL: return "FULL";
+        case ESP_ERR_ESPNOW_NOT_FOUND: return "NOT_FOUND";
+        case ESP_ERR_ESPNOW_EXIST: return "EXIST";
+        default: return "UNKNOWN";
+    }
+}
+
 static uint32_t now_ms(void) {
     return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
 }
@@ -121,11 +153,18 @@ static void tx_task(void *arg) {
 
         wait_ready_to_send();
 
+        if (!ensure_peer_registered(item.mac)) continue;
+
         s_ready_to_send = false;
         esp_err_t err = esp_now_send(item.mac, out, len);
+        if (err == ESP_ERR_ESPNOW_NOT_FOUND && ensure_peer_registered(item.mac)) {
+            err = esp_now_send(item.mac, out, len);
+        }
         if (err != ESP_OK) {
             s_ready_to_send = true;
-            ESP_LOGW(TAG, "esp_now_send gagal: %d", err);
+            ESP_LOGW(TAG, "esp_now_send %02X:%02X:%02X:%02X:%02X:%02X gagal: %d %s",
+                     item.mac[0], item.mac[1], item.mac[2], item.mac[3], item.mac[4], item.mac[5],
+                     err, send_err_name(err));
         }
     }
 }
@@ -249,24 +288,7 @@ bool radio_link_restart(uint8_t channel) {
 }
 
 bool radio_link_add_peer(const uint8_t *mac) {
-    if (!mac) return false;
-
-    if (esp_now_is_peer_exist(mac)) return true;
-
-    esp_now_peer_info_t peer;
-    memset(&peer, 0, sizeof(peer));
-    memcpy(peer.peer_addr, mac, 6);
-    peer.channel = 0;
-    peer.ifidx = WIFI_IF_STA;
-    peer.encrypt = false;
-
-    esp_err_t err = esp_now_add_peer(&peer);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "add peer gagal: %d", err);
-        return false;
-    }
-
-    return true;
+    return ensure_peer_registered(mac);
 }
 
 bool radio_link_remove_peer(const uint8_t *mac) {
@@ -285,11 +307,17 @@ bool radio_link_send_direct(const uint8_t *mac, const char *payload) {
 
     wait_ready_to_send();
 
+    if (!ensure_peer_registered(mac)) return false;
+
     s_ready_to_send = false;
     esp_err_t err = esp_now_send(mac, out, len);
+    if (err == ESP_ERR_ESPNOW_NOT_FOUND && ensure_peer_registered(mac)) {
+        err = esp_now_send(mac, out, len);
+    }
     if (err != ESP_OK) {
         s_ready_to_send = true;
-        ESP_LOGW(TAG, "send direct gagal: %d", err);
+        ESP_LOGW(TAG, "send direct %02X:%02X:%02X:%02X:%02X:%02X gagal: %d %s",
+                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], err, send_err_name(err));
         return false;
     }
 

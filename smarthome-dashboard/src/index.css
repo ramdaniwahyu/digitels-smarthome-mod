@@ -55,6 +55,13 @@
     border-radius: 8px;
   }
 
+  .log-card {
+    border: 1px solid rgba(203, 213, 225, 0.95);
+    background: #ffffff;
+    box-shadow: 0 12px 36px rgba(15, 23, 42, 0.06);
+    border-radius: 8px;
+  }
+
   .input {
     width: 100%;
     border-radius: 8px;
@@ -96,6 +103,34 @@
 
   .step-button:active {
     transform: translateY(1px);
+  }
+
+  .step-display {
+    display: grid;
+    min-height: 48px;
+    place-items: center;
+    border-radius: 8px;
+    border: 1px solid rgba(203, 213, 225, 0.95);
+    background: #ffffff;
+    padding: 0.45rem 0.7rem;
+    color: #0f172a;
+    text-align: center;
+  }
+
+  .step-display span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.92rem;
+    font-weight: 700;
+  }
+
+  .step-display small {
+    margin-top: 0.1rem;
+    color: #64748b;
+    font-size: 0.68rem;
+    font-weight: 600;
   }
 }
 
