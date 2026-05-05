@@ -4,6 +4,7 @@
 #include "cJSON.h"
 #include "lcd_store.h"
 #include "digitels_config.h"
+#include "digitels_ota.h"
 #include "proto.h"
 #include "proto_defs.h"
 #include "freertos/FreeRTOS.h"
@@ -296,6 +297,26 @@ static void handle_rotate_aes(cJSON *root) {
     nextion_log("AES disimpan, reboot");
     ESP_LOGW(TAG, "AES baru tersimpan. Reboot otomatis dalam %d ms dan masuk pairing gateway.", reboot_ms);
     xTaskCreate(delayed_reboot_task, "aes_reboot", 2048, (void *)(uintptr_t)reboot_ms, 8, NULL);
+}
+
+static void publish_ota_status(const char *status, const char *message) {
+    char log_buf[96];
+    snprintf(log_buf, sizeof(log_buf), "OTA %s", status ? status : "-");
+    nextion_log(log_buf);
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "type", "ota_status");
+    cJSON_AddStringToObject(root, "from", "lcd");
+    cJSON_AddNumberToObject(root, "id", lcd_node_id());
+    cJSON_AddStringToObject(root, "status", status ? status : "");
+    cJSON_AddStringToObject(root, "message", message ? message : "");
+
+    char *msg = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!msg) return;
+
+    if (s_gw_paired) radio_link_send_queued(s_gw_mac, msg, true);
+    free(msg);
 }
 
 static void retry_pending_tick(void) {
@@ -828,6 +849,15 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
         cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0 &&
         cJSON_IsString(jcmd) && strcmp(jcmd->valuestring, "rotate_aes") == 0) {
         handle_rotate_aes(root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if (from_gateway &&
+        cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0 &&
+        cJSON_IsString(jcmd) &&
+        (strcmp(jcmd->valuestring, "ota_start") == 0 || strcmp(jcmd->valuestring, "ota") == 0)) {
+        digitels_ota_start_from_json(root);
         cJSON_Delete(root);
         return;
     }
@@ -1407,6 +1437,14 @@ void lcd_logic_init(void) {
 
     request_room_name_from_gateway();
     request_all_lamp_maps_from_gateway();
+
+    digitels_ota_context_t ota_ctx = {
+        .role = DIGITELS_DEVICE_LCD,
+        .role_name = "lcd",
+        .node_id = lcd_node_id(),
+        .status_cb = publish_ota_status,
+    };
+    digitels_ota_init(&ota_ctx);
     
     xTaskCreate(lcd_tick_task, "lcd_tick", 4096, NULL, 5, NULL);
     

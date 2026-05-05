@@ -43,9 +43,14 @@ VITE_MQTT_GATEWAY_TOPIC=TUS
 VITE_SUPABASE_URL=https://onxgthohaydoknxzbeyj.supabase.co
 VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_vhyEtNTCKmCLqvnaXhWp0g_1yHgeogO
 VITE_SUPABASE_ROOM_TABLE=rooms
+VITE_SUPABASE_FIRMWARE_BUCKET=firmware
 ```
 
 Vite juga menerima prefix `NEXT_PUBLIC_` karena `vite.config.js` sudah mengaktifkan `envPrefix` untuk `NEXT_PUBLIC_`.
+
+Untuk OTA, buat bucket Supabase Storage bernama `firmware` atau isi env
+`VITE_SUPABASE_FIRMWARE_BUCKET`. Bucket harus public agar ESP32 bisa download
+file `.bin` lewat URL tanpa header Authorization.
 
 ## Database Room Supabase
 

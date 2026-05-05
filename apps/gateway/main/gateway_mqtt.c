@@ -14,6 +14,7 @@
 #include "radio_link.h"
 #include "gateway_store.h"
 #include "digitels_config.h"
+#include "digitels_ota.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -140,6 +141,23 @@ static void mqtt_publish_aes_rotate_state(const char *status, int nodes, const c
     mqtt_topic(topic, sizeof(topic), "state/gateway/aes");
     mqtt_publish_json(topic, root);
     cJSON_Delete(root);
+}
+
+void gw_mqtt_publish_ota_status(const char *role, int node_id, const char *status, const char *message) {
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "role", role ? role : "gateway");
+    cJSON_AddNumberToObject(root, "node", node_id);
+    cJSON_AddStringToObject(root, "status", status ? status : "unknown");
+    if (message) cJSON_AddStringToObject(root, "message", message);
+
+    char topic[128];
+    mqtt_topic(topic, sizeof(topic), "state/ota");
+    mqtt_publish_json(topic, root);
+    cJSON_Delete(root);
+}
+
+static void gateway_ota_status_cb(const char *status, const char *message) {
+    gw_mqtt_publish_ota_status("gateway", 0, status, message);
 }
 
 void gw_mqtt_publish_lamp_map_state(int lamp_id) {
@@ -346,6 +364,127 @@ static void handle_mqtt_rotate_aes(const char *payload) {
         mqtt_publish_aes_rotate_state("failed", sent, "task rotasi AES gagal dibuat");
         free(task_arg);
     }
+}
+
+static void json_put_string(cJSON *root, const char *key, const char *value) {
+    cJSON_DeleteItemFromObjectCaseSensitive(root, key);
+    cJSON_AddStringToObject(root, key, value ? value : "");
+}
+
+static void json_put_number(cJSON *root, const char *key, int value) {
+    cJSON_DeleteItemFromObjectCaseSensitive(root, key);
+    cJSON_AddNumberToObject(root, key, value);
+}
+
+static bool ota_module_includes_gateway(cJSON *root) {
+    cJSON *jmodule = cJSON_GetObjectItem(root, "module");
+    if (!cJSON_IsString(jmodule)) return true;
+    return strcmp(jmodule->valuestring, "all") == 0 || strcmp(jmodule->valuestring, "gateway") == 0;
+}
+
+static bool ota_target_includes_gateway(cJSON *root) {
+    cJSON *jtarget = cJSON_GetObjectItem(root, "target");
+    if (!cJSON_IsString(jtarget)) return true;
+    return strcmp(jtarget->valuestring, "all") == 0 || strcmp(jtarget->valuestring, "gateway") == 0 || strcmp(jtarget->valuestring, "gateway:0") == 0;
+}
+
+static bool ota_firmware_for_role(cJSON *root, const char *role, const char **url, const char **sha) {
+    if (!root || !role || !url) return false;
+    *url = NULL;
+    if (sha) *sha = NULL;
+
+    cJSON *firmware = cJSON_GetObjectItem(root, "firmware");
+    cJSON *role_fw = cJSON_IsObject(firmware) ? cJSON_GetObjectItem(firmware, role) : NULL;
+    if (!cJSON_IsObject(role_fw)) return false;
+
+    cJSON *jurl = cJSON_GetObjectItem(role_fw, "url");
+    if (!cJSON_IsString(jurl) || jurl->valuestring[0] == '\0') return false;
+
+    *url = jurl->valuestring;
+    cJSON *jsha = cJSON_GetObjectItem(role_fw, "sha256");
+    if (sha && cJSON_IsString(jsha)) *sha = jsha->valuestring;
+    return true;
+}
+
+typedef struct {
+    cJSON *manifest;
+    uint32_t delay_ms;
+} gateway_ota_task_arg_t;
+
+static void gateway_ota_delayed_task(void *arg) {
+    gateway_ota_task_arg_t *task_arg = (gateway_ota_task_arg_t *)arg;
+    if (!task_arg) {
+        vTaskDelete(NULL);
+        return;
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(task_arg->delay_ms));
+    digitels_ota_start_from_json(task_arg->manifest);
+    cJSON_Delete(task_arg->manifest);
+    free(task_arg);
+    vTaskDelete(NULL);
+}
+
+static void handle_mqtt_ota_start(const char *payload) {
+    cJSON *root = cJSON_Parse(payload);
+    if (!root || !cJSON_IsObject(root)) {
+        gw_mqtt_publish_ota_status("gateway", 0, "rejected", "Manifest OTA bukan JSON object");
+        if (root) cJSON_Delete(root);
+        return;
+    }
+
+    int sent = 0;
+    cJSON *jmodule = cJSON_GetObjectItem(root, "module");
+    const char *module = cJSON_IsString(jmodule) ? jmodule->valuestring : "all";
+
+    for (int i = 0; i < gw_node_count(); i++) {
+        node_entry_t *n = gw_node_at(i);
+        if (!n || !n->active) continue;
+        if (strcmp(module, "all") != 0 && strcmp(module, n->role) != 0) continue;
+
+        const char *url = NULL;
+        const char *sha = NULL;
+        if (!ota_firmware_for_role(root, n->role, &url, &sha)) continue;
+
+        cJSON *cmd = cJSON_CreateObject();
+        if (!cmd) continue;
+        json_put_string(cmd, "type", "cmd");
+        json_put_string(cmd, "from", "gw");
+        json_put_string(cmd, "to", n->role);
+        json_put_number(cmd, "id", n->node_id);
+        json_put_string(cmd, "cmd", "ota_start");
+        json_put_string(cmd, "target", "all");
+        json_put_string(cmd, "module", n->role);
+        json_put_string(cmd, "url", url);
+        if (sha) json_put_string(cmd, "sha256", sha);
+        cJSON *jversion = cJSON_GetObjectItem(root, "version");
+        if (cJSON_IsString(jversion)) json_put_string(cmd, "version", jversion->valuestring);
+        json_put_number(cmd, "reboot_ms", 1200 + (i * 250));
+
+        if (gw_protocol_send_json_with_ack(n->mac, cmd)) sent++;
+        cJSON_Delete(cmd);
+    }
+
+    gw_mqtt_publish_ota_status("gateway", 0, "nodes_notified", sent > 0 ? "Manifest OTA dikirim ke node aktif" : "Tidak ada node target aktif");
+
+    if (ota_module_includes_gateway(root) && ota_target_includes_gateway(root)) {
+        gateway_ota_task_arg_t *task_arg = calloc(1, sizeof(*task_arg));
+        if (!task_arg) {
+            gw_mqtt_publish_ota_status("gateway", 0, "failed", "Memori task OTA gateway tidak cukup");
+            cJSON_Delete(root);
+            return;
+        }
+        task_arg->manifest = root;
+        task_arg->delay_ms = 10000 + (sent * 750);
+        if (xTaskCreate(gateway_ota_delayed_task, "gw_ota_delay", 4096, task_arg, 4, NULL) != pdPASS) {
+            gw_mqtt_publish_ota_status("gateway", 0, "failed", "Task OTA gateway gagal dibuat");
+            cJSON_Delete(root);
+            free(task_arg);
+        }
+        return;
+    }
+
+    cJSON_Delete(root);
 }
 
 static void handle_mqtt_room_name(const char *payload) {
@@ -568,6 +707,12 @@ static void process_mqtt_command(const char *topic, const char *payload) {
         return;
     }
 
+    if (strcmp(suffix, "ota/start") == 0 ||
+        strcmp(suffix, "gateway/ota/start") == 0) {
+        handle_mqtt_ota_start(payload);
+        return;
+    }
+
     // Format: digitels/<room_slug>/cmd/node/<role>/<id>/<command>[/<param>]
     // Legacy TUS/cmd/node/... masih diterima untuk transisi.
     if (strncmp(suffix, "node/", 5) == 0) {
@@ -662,7 +807,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
 
         case MQTT_EVENT_DATA: {
             char topic[128];
-            char payload[256];
+            char payload[2048];
 
             memset(topic, 0, sizeof(topic));
             memset(payload, 0, sizeof(payload));
@@ -690,6 +835,14 @@ void gw_mqtt_init(void) {
 
     s_mqtt = esp_mqtt_client_init(&cfg);
     esp_mqtt_client_register_event(s_mqtt, ESP_EVENT_ANY_ID, mqtt_event_handler, NULL);
+
+    digitels_ota_context_t ota_ctx = {
+        .role = DIGITELS_DEVICE_GATEWAY,
+        .role_name = "gateway",
+        .node_id = 0,
+        .status_cb = gateway_ota_status_cb,
+    };
+    digitels_ota_init(&ota_ctx);
 }
 
 void gw_mqtt_start(void) {

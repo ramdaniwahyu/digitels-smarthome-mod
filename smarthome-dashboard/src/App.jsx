@@ -65,6 +65,8 @@ const RF_MODE_OPTIONS = [
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || import.meta.env.NEXT_PUBLIC_SUPABASE_URL || 'https://onxgthohaydoknxzbeyj.supabase.co'
 const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || import.meta.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_vhyEtNTCKmCLqvnaXhWp0g_1yHgeogO'
 const SUPABASE_ROOM_TABLE = import.meta.env.VITE_SUPABASE_ROOM_TABLE || 'rooms'
+const SUPABASE_ELECTRICAL_TABLE = import.meta.env.VITE_SUPABASE_ELECTRICAL_TABLE || 'electrical_rooms'
+const SUPABASE_FIRMWARE_BUCKET = import.meta.env.VITE_SUPABASE_FIRMWARE_BUCKET || 'firmware'
 
 const DEFAULT_SETTINGS = {
   brokerUrl: import.meta.env.VITE_MQTT_URL || 'ws://broker.hivemq.com:8000/mqtt',
@@ -85,19 +87,38 @@ const appNavItems = [
   { id: 'admin', label: 'Admin Dashboard', icon: '▦' },
   { id: 'schedule', label: 'Schedule', icon: '◷' },
   { id: 'overhandle', label: 'Overhandle', icon: '⚒' },
+  { id: 'ota', label: 'OTA Update', icon: '⇪' },
+  { id: 'electrical', label: 'Electrical', icon: '⚡' },
   { id: 'smart-home', label: 'Smart Home', icon: '⌂' },
 ]
 
 const workspaceTabs = [
-  { id: 'overview', label: 'Monitor' },
+  { id: 'dashboard', label: 'Dashboard' },
   { id: 'control', label: 'Live Control' },
   { id: 'mapping', label: 'Mapping' },
   { id: 'settings', label: 'Room Settings' },
 ]
 
+const OVERHANDLE_STORAGE_KEY = 'smarthome-dashboard-overhandle-tasks'
+const SCHEDULE_IMAGE_STORAGE_KEY = 'smarthome-dashboard-schedule-image'
+const AUTH_SESSION_STORAGE_KEY = 'smarthome-dashboard-auth-session'
+const ELECTRICAL_STORAGE_KEY = 'smarthome-dashboard-electrical-rooms'
+
+const teamHierarchy = [
+  { role: 'Director / Owner', name: 'Executive Oversight', scope: 'Arah bisnis, approval budget, dan standard hotel operation.', photo: 'https://images.unsplash.com/photo-1560250097-0b93528c311a?auto=format&fit=crop&w=600&q=80' },
+  { role: 'Chief Engineering', name: 'Engineering Lead', scope: 'Kontrol kualitas instalasi, commissioning, dan kesiapan sistem.', photo: 'https://images.unsplash.com/photo-1581092795360-fd1ca04f0952?auto=format&fit=crop&w=600&q=80' },
+  { role: 'Smart Room Supervisor', name: 'Room Automation PIC', scope: 'Koordinasi teknisi, mapping room, AES key, dan topic MQTT.', photo: 'https://images.unsplash.com/photo-1600880292203-757bb62b4baf?auto=format&fit=crop&w=600&q=80' },
+  { role: 'Technician Team', name: 'Field Engineering', scope: 'Pairing node, validasi channel, schedule maintenance, dan overhandle.', photo: 'https://images.unsplash.com/photo-1581092160607-ee22621dd758?auto=format&fit=crop&w=600&q=80' },
+]
+
 function createClientId() {
   const random = Math.random().toString(16).slice(2, 10)
   return `smartdash_${random}`
+}
+
+function createId(prefix = 'item') {
+  const random = Math.random().toString(16).slice(2, 10)
+  return `${prefix}_${Date.now()}_${random}`
 }
 
 function loadSettings() {
@@ -112,6 +133,70 @@ function loadSettings() {
 
 function saveSettings(settings) {
   localStorage.setItem('smarthome-dashboard-settings', JSON.stringify(settings))
+}
+
+function loadOverhandleTasks() {
+  try {
+    const tasks = JSON.parse(localStorage.getItem(OVERHANDLE_STORAGE_KEY) || '[]')
+    return Array.isArray(tasks) ? tasks : []
+  } catch {
+    return []
+  }
+}
+
+function saveOverhandleTasks(tasks) {
+  localStorage.setItem(OVERHANDLE_STORAGE_KEY, JSON.stringify(tasks))
+}
+
+function loadScheduleImage() {
+  try {
+    return localStorage.getItem(SCHEDULE_IMAGE_STORAGE_KEY) || ''
+  } catch {
+    return ''
+  }
+}
+
+function saveScheduleImage(imageData) {
+  if (imageData) {
+    localStorage.setItem(SCHEDULE_IMAGE_STORAGE_KEY, imageData)
+  } else {
+    localStorage.removeItem(SCHEDULE_IMAGE_STORAGE_KEY)
+  }
+}
+
+function loadElectricalRows() {
+  try {
+    const rows = JSON.parse(localStorage.getItem(ELECTRICAL_STORAGE_KEY) || '[]')
+    return Array.isArray(rows) ? rows : []
+  } catch {
+    return []
+  }
+}
+
+function saveElectricalRows(rows) {
+  localStorage.setItem(ELECTRICAL_STORAGE_KEY, JSON.stringify(rows))
+}
+
+function loadAuthSession() {
+  try {
+    const session = JSON.parse(localStorage.getItem(AUTH_SESSION_STORAGE_KEY) || 'null')
+    if (!session?.accessToken || !session?.user?.email) return null
+    if (session.expiresAt && Date.now() > session.expiresAt) {
+      localStorage.removeItem(AUTH_SESSION_STORAGE_KEY)
+      return null
+    }
+    return session
+  } catch {
+    return null
+  }
+}
+
+function saveAuthSession(session) {
+  if (session?.accessToken) {
+    localStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(session))
+  } else {
+    localStorage.removeItem(AUTH_SESSION_STORAGE_KEY)
+  }
 }
 
 function clampInteger(value, min, max) {
@@ -197,6 +282,32 @@ function roomPayloadFromSettings(settings) {
   }
 }
 
+function normalizeElectricalRow(row) {
+  const roomName = row?.room_name || row?.roomName || row?.room || row?.kamar || row?.nama_kamar || ''
+  return {
+    id: row?.id || createId('electrical'),
+    roomName: String(roomName).trim(),
+    meterNumber: String(row?.meter_number || row?.meterNumber || row?.nomor_meter || row?.no_meter || row?.meter || row?.code || '').trim(),
+    atsPanel: String(row?.ats_panel || row?.atsPanel || row?.posisi_ats || row?.panel_ats || '').trim(),
+    kwhPanel: String(row?.kwh_panel || row?.kwhPanel || row?.posisi_kwh || row?.panel_kwh || '').trim(),
+    remainingKwh: String(row?.remaining_kwh || row?.remainingKwh || row?.sisa_kwh || row?.kwh_sisa || row?.kwh || '').trim(),
+    notes: String(row?.notes || row?.catatan || '').trim(),
+    updatedAt: row?.updated_at || row?.updatedAt || row?.created_at || new Date().toISOString(),
+  }
+}
+
+function electricalPayload(row) {
+  return {
+    room_name: row.roomName,
+    meter_number: row.meterNumber,
+    ats_panel: row.atsPanel,
+    kwh_panel: row.kwhPanel,
+    remaining_kwh: row.remainingKwh,
+    notes: row.notes || null,
+    updated_at: new Date().toISOString(),
+  }
+}
+
 async function supabaseRequest(path, options = {}) {
   const response = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
     ...options,
@@ -218,13 +329,112 @@ async function supabaseRequest(path, options = {}) {
   return data
 }
 
+async function supabaseAuthRequest(path, options = {}) {
+  const response = await fetch(`${SUPABASE_URL}/auth/v1/${path}`, {
+    ...options,
+    headers: {
+      apikey: SUPABASE_KEY,
+      Authorization: `Bearer ${SUPABASE_KEY}`,
+      'Content-Type': 'application/json',
+      ...(options.headers || {}),
+    },
+  })
+
+  const text = await response.text()
+  const data = text ? JSON.parse(text) : null
+  if (!response.ok) {
+    const message = data?.msg || data?.message || data?.error_description || response.statusText
+    throw new Error(message)
+  }
+  return data
+}
+
+function encodeStoragePath(path) {
+  return String(path || '')
+    .split('/')
+    .map((part) => encodeURIComponent(part))
+    .join('/')
+}
+
+function sanitizeStorageName(value) {
+  return String(value || 'firmware')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'firmware'
+}
+
+async function sha256FileHex(file) {
+  if (!globalThis.crypto?.subtle) return ''
+  const buffer = await file.arrayBuffer()
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', buffer)
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+async function uploadFirmwareToSupabase({ file, module, roomName, version, accessToken }) {
+  const safeRoom = sanitizeStorageName(roomName || 'global')
+  const safeVersion = sanitizeStorageName(version || 'dev')
+  const safeModule = sanitizeStorageName(module)
+  const safeFile = sanitizeStorageName(file.name || `${safeModule}.bin`)
+  const objectPath = `${safeRoom}/${safeVersion}/${safeModule}-${Date.now()}-${safeFile}`
+  const token = accessToken || SUPABASE_KEY
+  const sha256 = await sha256FileHex(file)
+
+  const response = await fetch(`${SUPABASE_URL}/storage/v1/object/${SUPABASE_FIRMWARE_BUCKET}/${encodeStoragePath(objectPath)}`, {
+    method: 'POST',
+    headers: {
+      apikey: SUPABASE_KEY,
+      Authorization: `Bearer ${token}`,
+      'Content-Type': file.type || 'application/octet-stream',
+      'x-upsert': 'true',
+    },
+    body: file,
+  })
+
+  const text = await response.text()
+  const data = text ? JSON.parse(text) : null
+  if (!response.ok) {
+    const message = data?.message || data?.error || response.statusText
+    throw new Error(message)
+  }
+
+  return {
+    path: objectPath,
+    sha256,
+    url: `${SUPABASE_URL}/storage/v1/object/public/${SUPABASE_FIRMWARE_BUCKET}/${encodeStoragePath(objectPath)}`,
+  }
+}
+
+function normalizeAuthSession(data) {
+  const accessToken = data?.access_token || data?.session?.access_token || ''
+  const expiresIn = data?.expires_in || data?.session?.expires_in || 3600
+  const user = data?.user || data?.session?.user || null
+  if (!accessToken || !user) return null
+  return {
+    accessToken,
+    refreshToken: data?.refresh_token || data?.session?.refresh_token || '',
+    expiresAt: Date.now() + Number(expiresIn) * 1000,
+    user: {
+      id: user.id,
+      email: user.email,
+      name: user.user_metadata?.full_name || user.email,
+    },
+  }
+}
+
 export default function App() {
   const [settings, setSettings] = useState(loadSettings)
   const [activePage, setActivePage] = useState('home')
-  const [workspacePage, setWorkspacePage] = useState('settings')
+  const [workspacePage, setWorkspacePage] = useState('control')
   const [rooms, setRooms] = useState([])
   const [roomDbStatus, setRoomDbStatus] = useState('')
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [overhandleTasks, setOverhandleTasks] = useState(loadOverhandleTasks)
+  const [scheduleImage, setScheduleImage] = useState(loadScheduleImage)
+  const [authSession, setAuthSession] = useState(loadAuthSession)
+  const [electricalRows, setElectricalRows] = useState(loadElectricalRows)
+  const [electricalStatus, setElectricalStatus] = useState('')
   const mqtt = useMqttClient(settings)
 
   const lampIds = useMemo(() => makeRange(settings.lampCount), [settings.lampCount])
@@ -268,6 +478,19 @@ export default function App() {
     }
   }, [])
 
+  const loadElectricalRowsFromDb = useCallback(async () => {
+    setElectricalStatus('Loading electrical data...')
+    try {
+      const data = await supabaseRequest(`${SUPABASE_ELECTRICAL_TABLE}?select=*&order=room_name.asc`)
+      const rows = (Array.isArray(data) ? data : []).map(normalizeElectricalRow)
+      setElectricalRows(rows)
+      saveElectricalRows(rows)
+      setElectricalStatus('Electrical data loaded')
+    } catch (error) {
+      setElectricalStatus(`Electrical database belum siap: ${error.message}`)
+    }
+  }, [])
+
   const selectRoom = (room) => {
     if (!room?.roomName) return
     applySettings({
@@ -283,15 +506,71 @@ export default function App() {
   }
 
   const goToPage = (pageId) => {
+    if (pageId !== 'home' && pageId !== 'login' && pageId !== 'electrical' && !authSession) {
+      setActivePage('login')
+      setMobileNavOpen(false)
+      return
+    }
     setActivePage(pageId)
     setMobileNavOpen(false)
   }
 
-  const saveCurrentRoom = async () => {
+  const openAdminArea = (pageId = 'admin') => {
+    setActivePage(authSession ? pageId : 'login')
+  }
+
+  const handleAuthenticated = (session) => {
+    setAuthSession(session)
+    saveAuthSession(session)
+    setActivePage('admin')
+  }
+
+  const handleLogout = () => {
+    setAuthSession(null)
+    saveAuthSession(null)
+    setMobileNavOpen(false)
+    setActivePage('home')
+  }
+
+  const upsertOverhandleTask = (task) => {
+    const normalizedTask = {
+      id: task.id || createId('task'),
+      title: String(task.title || '').trim(),
+      description: String(task.description || '').trim(),
+      status: task.status || 'pending',
+      updatedAt: new Date().toISOString(),
+    }
+    if (!normalizedTask.title) return
+
+    setOverhandleTasks((current) => {
+      const exists = current.some((item) => item.id === normalizedTask.id)
+      const next = exists
+        ? current.map((item) => item.id === normalizedTask.id ? normalizedTask : item)
+        : [normalizedTask, ...current]
+      saveOverhandleTasks(next)
+      return next
+    })
+  }
+
+  const deleteOverhandleTask = (taskId) => {
+    setOverhandleTasks((current) => {
+      const next = current.filter((task) => task.id !== taskId)
+      saveOverhandleTasks(next)
+      return next
+    })
+  }
+
+  const updateScheduleImage = (imageData) => {
+    setScheduleImage(imageData)
+    saveScheduleImage(imageData)
+  }
+
+  const saveRoomSettings = async (roomSettings = settings) => {
+    const normalized = normalizeSettings(roomSettings)
     setRoomDbStatus('Saving room...')
     try {
-      const payload = roomPayloadFromSettings(settings)
-      const existing = await supabaseRequest(`${SUPABASE_ROOM_TABLE}?select=id&room_name=eq.${encodeURIComponent(settings.roomName)}&limit=1`)
+      const payload = roomPayloadFromSettings(normalized)
+      const existing = await supabaseRequest(`${SUPABASE_ROOM_TABLE}?select=id&room_name=eq.${encodeURIComponent(normalized.roomName)}&limit=1`)
       if (Array.isArray(existing) && existing[0]?.id != null) {
         await supabaseRequest(`${SUPABASE_ROOM_TABLE}?id=eq.${existing[0].id}`, {
           method: 'PATCH',
@@ -305,14 +584,79 @@ export default function App() {
       }
       await loadRooms()
       setRoomDbStatus('Room saved')
+      return true
     } catch (error) {
       setRoomDbStatus(`Save failed: ${error.message}`)
+      return false
     }
+  }
+
+  const saveCurrentRoom = () => saveRoomSettings(settings)
+
+  const upsertElectricalRow = async (row) => {
+    const normalized = normalizeElectricalRow({ ...row, id: row.id || createId('electrical') })
+    if (!normalized.roomName) return
+    setElectricalRows((current) => {
+      const exists = current.some((item) => item.id === normalized.id)
+      const next = exists
+        ? current.map((item) => item.id === normalized.id ? normalized : item)
+        : [normalized, ...current]
+      saveElectricalRows(next)
+      return next
+    })
+
+    try {
+      const existing = await supabaseRequest(`${SUPABASE_ELECTRICAL_TABLE}?select=id&room_name=eq.${encodeURIComponent(normalized.roomName)}&limit=1`)
+      if (Array.isArray(existing) && existing[0]?.id != null) {
+        await supabaseRequest(`${SUPABASE_ELECTRICAL_TABLE}?id=eq.${existing[0].id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(electricalPayload(normalized)),
+        })
+      } else {
+        await supabaseRequest(SUPABASE_ELECTRICAL_TABLE, {
+          method: 'POST',
+          body: JSON.stringify(electricalPayload(normalized)),
+        })
+      }
+      setElectricalStatus('Electrical row saved')
+    } catch (error) {
+      setElectricalStatus(`Tersimpan lokal, Supabase gagal: ${error.message}`)
+    }
+  }
+
+  const deleteElectricalRow = (rowId) => {
+    setElectricalRows((current) => {
+      const next = current.filter((row) => row.id !== rowId)
+      saveElectricalRows(next)
+      return next
+    })
+  }
+
+  const importElectricalRows = async (rows) => {
+    const merged = rows.reduce((acc, row) => {
+      const existingIndex = acc.findIndex((item) => item.roomName.toLowerCase() === row.roomName.toLowerCase())
+      if (existingIndex >= 0) {
+        const existingTime = new Date(acc[existingIndex].updatedAt || 0).getTime()
+        const nextTime = new Date(row.updatedAt || 0).getTime()
+        if (Number.isNaN(existingTime) || Number.isNaN(nextTime) || nextTime >= existingTime) {
+          acc[existingIndex] = { ...acc[existingIndex], ...row, id: acc[existingIndex].id }
+        }
+      }
+      else acc.push(row)
+      return acc
+    }, [...electricalRows])
+    setElectricalRows(merged)
+    saveElectricalRows(merged)
+    setElectricalStatus(`${rows.length} row CSV diimport ke browser`)
   }
 
   useEffect(() => {
     loadRooms()
   }, [loadRooms])
+
+  useEffect(() => {
+    loadElectricalRowsFromDb()
+  }, [loadElectricalRowsFromDb])
 
   useEffect(() => {
     const dbRoom = rooms.find((room) => room.roomName === settings.roomName || room.baseTopic === settings.baseTopic)
@@ -325,7 +669,31 @@ export default function App() {
   }, [rooms, settings])
 
   if (activePage === 'home') {
-    return <PublicHomePage onLogin={() => setActivePage('login')} onOpenDashboard={() => setActivePage('admin')} />
+    return (
+      <PublicHomePage
+        onLogin={() => setActivePage('login')}
+        onOpenDashboard={() => openAdminArea('admin')}
+        onOpenElectrical={() => setActivePage('electrical')}
+        overhandleTasks={overhandleTasks}
+        scheduleImage={scheduleImage}
+      />
+    )
+  }
+
+  if (activePage === 'electrical') {
+    return (
+      <ElectricalPage
+        publicMode
+        rows={electricalRows}
+        status={electricalStatus}
+        onHome={() => setActivePage('home')}
+        onLogin={() => setActivePage('login')}
+        onReload={loadElectricalRowsFromDb}
+        onImportRows={importElectricalRows}
+        onSaveRow={upsertElectricalRow}
+        onDeleteRow={deleteElectricalRow}
+      />
+    )
   }
 
   if (activePage === 'login') {
@@ -333,7 +701,17 @@ export default function App() {
       <LoginPage
         mqtt={mqtt}
         onHome={() => setActivePage('home')}
-        onLogin={() => setActivePage('admin')}
+        onAuthenticated={handleAuthenticated}
+      />
+    )
+  }
+
+  if (!authSession) {
+    return (
+      <LoginPage
+        mqtt={mqtt}
+        onHome={() => setActivePage('home')}
+        onAuthenticated={handleAuthenticated}
       />
     )
   }
@@ -425,7 +803,7 @@ export default function App() {
               <span>Landing Page</span>
             </button>
             <button
-              onClick={() => goToPage('login')}
+              onClick={handleLogout}
               className="flex items-center gap-3 rounded-md px-4 py-3 text-left text-sm text-[#4d4635] transition hover:bg-white hover:text-[#191c1e]"
             >
               <span className="grid h-8 w-8 place-items-center rounded bg-[#e6e8ea] text-[#735c00]">↩</span>
@@ -435,7 +813,7 @@ export default function App() {
         </aside>
 
         <section className="min-w-0">
-          <TopBar settings={settings} mqtt={mqtt} />
+          {activePage === 'smart-home' && <TopBar settings={settings} mqtt={mqtt} />}
 
           <div className="mx-auto w-full max-w-[1440px] space-y-6 p-4 sm:p-6">
             {activePage === 'admin' && (
@@ -446,25 +824,49 @@ export default function App() {
                 roomDbStatus={roomDbStatus}
                 onLoadRooms={loadRooms}
                 onSelectRoom={selectRoom}
-                onSaveCurrentRoom={saveCurrentRoom}
                 onOpenSmartHome={() => setActivePage('smart-home')}
               />
             )}
 
-            {activePage === 'schedule' && <SchedulePage />}
-            {activePage === 'overhandle' && <OverhandlePage />}
+            {activePage === 'schedule' && <SchedulePage scheduleImage={scheduleImage} onUpdateScheduleImage={updateScheduleImage} />}
+            {activePage === 'overhandle' && (
+              <OverhandlePage
+                tasks={overhandleTasks}
+                onSaveTask={upsertOverhandleTask}
+                onDeleteTask={deleteOverhandleTask}
+              />
+            )}
+            {activePage === 'ota' && <OtaUpdatePage settings={settings} mqtt={mqtt} authSession={authSession} />}
+            {activePage === 'electrical' && (
+              <ElectricalPage
+                rows={electricalRows}
+                status={electricalStatus}
+                onHome={() => setActivePage('home')}
+                onLogin={() => setActivePage('login')}
+                onReload={loadElectricalRowsFromDb}
+                onImportRows={importElectricalRows}
+                onSaveRow={upsertElectricalRow}
+                onDeleteRow={deleteElectricalRow}
+              />
+            )}
 
             {activePage === 'smart-home' && (
               <SmartHomeWorkspace
                 settings={settings}
                 mqtt={mqtt}
+                rooms={rooms}
+                roomDbStatus={roomDbStatus}
                 lampIds={lampIds}
                 groupIds={groupIds}
                 publishLamp={publishLamp}
                 publishGroup={publishGroup}
                 workspacePage={workspacePage}
                 onWorkspacePage={setWorkspacePage}
+                onLoadRooms={loadRooms}
+                onSelectRoom={selectRoom}
+                onSaveCurrentRoom={saveCurrentRoom}
                 onApply={applySettings}
+                onSaveRoomSettings={saveRoomSettings}
                 onPublishRoomName={publishGatewayRoomName}
                 onProvisionRoomFromDefault={provisionRoomFromDefaultTopic}
               />
@@ -476,27 +878,34 @@ export default function App() {
   )
 }
 
-function PublicHomePage({ onLogin, onOpenDashboard }) {
+function PublicHomePage({ onLogin, onOpenDashboard, onOpenElectrical, overhandleTasks, scheduleImage }) {
   return (
-    <main className="theme-light min-h-screen bg-slate-50 text-slate-900">
-      <nav className="sticky top-0 z-40 border-b border-slate-200 bg-white/95">
-        <div className="mx-auto flex h-16 w-full max-w-[1440px] items-center justify-between px-5 sm:px-10">
-          <button onClick={onOpenDashboard} className="text-left text-xl font-bold tracking-tight text-slate-950">Engineering TUS</button>
-          <div className="hidden items-center gap-6 text-sm font-medium text-slate-500 md:flex">
-            <a href="#product" className="text-orange-600">Product</a>
-            <a href="#solutions" className="hover:text-slate-950">Solutions</a>
+    <main className="theme-light min-h-screen bg-[#f8fafc] text-slate-900">
+      <nav className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur">
+        <div className="mx-auto flex h-16 w-full max-w-[1280px] items-center justify-between px-5 sm:px-8">
+          <button onClick={onOpenDashboard} className="flex items-center gap-3 text-left">
+            <LogoSlot compact />
+            <span>
+              <span className="block text-lg font-bold text-slate-950">Engineering TUS</span>
+              <span className="technical-label block text-[10px] text-slate-500">Management Portal</span>
+            </span>
+          </button>
+          <div className="hidden items-center gap-6 text-sm font-semibold text-slate-500 md:flex">
+            <a href="#product" className="hover:text-slate-950">Product</a>
+            <a href="#solutions" className="hover:text-slate-950">Operations</a>
             <a href="#schedule" className="hover:text-slate-950">Schedule</a>
-            <a href="#overhandle" className="hover:text-slate-950">Company</a>
+            <button type="button" onClick={onOpenElectrical} className="hover:text-slate-950">Electrical</button>
+            <a href="#team" className="hover:text-slate-950">Team</a>
           </div>
-          <ActionButton onClick={onLogin}>Sign In</ActionButton>
+          <ActionButton onClick={onLogin}>Admin Login</ActionButton>
         </div>
       </nav>
 
-      <section id="product" className="mx-auto grid w-full max-w-[1440px] gap-8 px-5 py-12 sm:px-10 lg:grid-cols-2 lg:items-center lg:py-20">
-        <div className="space-y-6">
-          <p className="technical-label text-sm text-orange-600">Technical Utility Systems</p>
-          <h1 className="max-w-3xl text-5xl font-black leading-tight tracking-tight text-slate-950">
-            Humanized Engineering. <span className="text-orange-600">Organized Precision.</span>
+      <section id="product" className="mx-auto grid w-full max-w-[1280px] gap-8 px-5 py-12 sm:px-8 lg:grid-cols-[0.95fr_1.05fr] lg:items-center lg:py-16">
+        <div className="space-y-7">
+          <p className="technical-label text-xs text-[#735c00]">Technical Utility Systems</p>
+          <h1 className="max-w-3xl text-4xl font-bold leading-tight text-slate-950 sm:text-5xl">
+            Smart room engineering portal untuk operasional hotel yang rapi dan terukur.
           </h1>
           <p className="max-w-xl text-lg leading-8 text-slate-600">
             Portal engineering untuk mengelola smart room hotel, mulai dari provisioning room, AES key, MQTT topic per kamar, sampai mapping lampu dan node fisik.
@@ -504,9 +913,22 @@ function PublicHomePage({ onLogin, onOpenDashboard }) {
           <div className="flex flex-wrap gap-3">
             <ActionButton onClick={onLogin}>Masuk Admin</ActionButton>
             <ActionButton variant="ghost" onClick={onOpenDashboard}>Buka Dashboard</ActionButton>
+            <ActionButton variant="ghost" onClick={onOpenElectrical}>Electrical Data</ActionButton>
+          </div>
+          <div className="grid max-w-xl grid-cols-3 divide-x divide-slate-200 rounded-lg border border-slate-200 bg-white">
+            {[
+              ['200+', 'Room Ready'],
+              ['AES', 'Unique Key'],
+              ['MQTT', 'Per Room'],
+            ].map(([value, label]) => (
+              <div key={label} className="p-4">
+                <p className="text-2xl font-semibold text-slate-950">{value}</p>
+                <p className="technical-label mt-1 text-[10px] text-slate-500">{label}</p>
+              </div>
+            ))}
           </div>
         </div>
-        <div className="overflow-hidden rounded-lg border border-slate-200 bg-white p-2">
+        <div className="rounded-lg border border-slate-200 bg-white p-2">
           <img
             src="https://images.unsplash.com/photo-1581092921461-eab62e97a780?auto=format&fit=crop&w=1400&q=80"
             alt="Engineering team reviewing smart building controls"
@@ -516,10 +938,15 @@ function PublicHomePage({ onLogin, onOpenDashboard }) {
       </section>
 
       <section id="solutions" className="border-y border-slate-200 bg-white py-12">
-        <div className="mx-auto w-full max-w-[1440px] px-5 sm:px-10">
-          <div className="mx-auto max-w-2xl text-center">
-            <h2 className="text-3xl font-semibold text-slate-950">Leadership Structure</h2>
-            <p className="mt-2 text-slate-500">Flow kerja dibuat untuk teknisi, engineering lead, dan operator hotel agar kontrol kamar tetap terstruktur.</p>
+        <div className="mx-auto w-full max-w-[1280px] px-5 sm:px-8">
+          <div className="grid gap-6 lg:grid-cols-[0.7fr_1.3fr] lg:items-end">
+            <div>
+              <p className="technical-label text-xs text-[#735c00]">Operations</p>
+              <h2 className="mt-2 text-3xl font-semibold text-slate-950">Satu alur kerja untuk commissioning, kontrol, dan handover.</h2>
+            </div>
+            <p className="text-sm leading-6 text-slate-500">
+              Dashboard dibuat padat untuk teknisi lapangan: room aktif terlihat cepat, data setting tersimpan, dan pekerjaan shift berikutnya tetap terbaca dari landing page.
+            </p>
           </div>
           <div className="mt-8 grid gap-4 md:grid-cols-3">
             {[
@@ -528,6 +955,7 @@ function PublicHomePage({ onLogin, onOpenDashboard }) {
               ['Gateway Sync', 'Monitoring state gateway, RF event, dan log MQTT dalam satu area kerja.'],
             ].map(([title, body]) => (
               <article key={title} className="rounded-lg border border-slate-200 bg-slate-50 p-5">
+                <p className="technical-label mb-3 text-[10px] text-[#735c00]">Module</p>
                 <h3 className="text-xl font-semibold text-slate-950">{title}</h3>
                 <p className="mt-2 text-sm leading-6 text-slate-500">{body}</p>
               </article>
@@ -536,65 +964,138 @@ function PublicHomePage({ onLogin, onOpenDashboard }) {
         </div>
       </section>
 
-      <section id="schedule" className="mx-auto w-full max-w-[1440px] px-5 py-12 sm:px-10">
+      <section id="schedule" className="mx-auto w-full max-w-[1280px] px-5 py-12 sm:px-8">
         <div className="grid overflow-hidden rounded-lg border border-slate-200 bg-white lg:grid-cols-[0.75fr_1.25fr]">
           <div className="border-b border-slate-200 bg-slate-50 p-6 lg:border-b-0 lg:border-r">
-            <p className="technical-label text-sm text-orange-600">Schedule</p>
+            <p className="technical-label text-xs text-[#735c00]">Schedule</p>
             <h2 className="mt-3 text-3xl font-semibold text-slate-950">Release & Maintenance Window</h2>
             <p className="mt-3 text-sm leading-6 text-slate-500">Gunakan halaman admin untuk memisahkan pekerjaan harian, overhandle, dan setting smart home tiap room.</p>
           </div>
-          <div className="grid gap-3 p-6 sm:grid-cols-3">
-            {['Install Room', 'AES Rotation', 'Mapping Audit'].map((item) => (
-              <div key={item} className="rounded border border-slate-200 bg-slate-50 p-4">
-                <p className="text-sm font-semibold text-slate-950">{item}</p>
-                <p className="mt-2 text-xs text-slate-500">Engineering queue</p>
+          <div className="bg-white p-3">
+            {scheduleImage ? (
+              <img src={scheduleImage} alt="Engineering schedule" className="h-auto w-full rounded object-contain" />
+            ) : (
+              <div className="grid h-[280px] place-items-center rounded border border-dashed border-slate-300 bg-slate-50 text-sm font-semibold text-slate-500">
+                Belum ada gambar schedule.
               </div>
-            ))}
+            )}
           </div>
         </div>
       </section>
 
-      <OverhandleSection />
+      <OverhandleSection tasks={overhandleTasks} />
+      <TeamHierarchySection />
       <FooterBar />
     </main>
   )
 }
 
-function LoginPage({ mqtt, onHome, onLogin }) {
+function LoginPage({ mqtt, onHome, onAuthenticated }) {
+  const [mode, setMode] = useState('signin')
+  const [form, setForm] = useState({ name: '', email: '', password: '' })
   const [remember, setRemember] = useState(true)
+  const [status, setStatus] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const update = (key, value) => setForm((current) => ({ ...current, [key]: value }))
+
+  const submit = async (event) => {
+    event.preventDefault()
+    setBusy(true)
+    setStatus(mode === 'signup' ? 'Membuat akun admin...' : 'Memverifikasi akun...')
+    try {
+      const data = mode === 'signup'
+        ? await supabaseAuthRequest('signup', {
+          method: 'POST',
+          body: JSON.stringify({
+            email: form.email,
+            password: form.password,
+            data: { full_name: form.name || form.email },
+          }),
+        })
+        : await supabaseAuthRequest('token?grant_type=password', {
+          method: 'POST',
+          body: JSON.stringify({ email: form.email, password: form.password }),
+        })
+
+      const session = normalizeAuthSession(data)
+      if (session) {
+        if (!remember) session.expiresAt = Date.now() + 60 * 60 * 1000
+        onAuthenticated(session)
+        return
+      }
+      setStatus('Akun berhasil dibuat. Jika email confirmation aktif di Supabase, silakan konfirmasi email lalu Sign In.')
+    } catch (error) {
+      setStatus(`Auth gagal: ${error.message}`)
+    } finally {
+      setBusy(false)
+    }
+  }
 
   return (
     <main className="theme-light grid min-h-screen place-items-center bg-slate-50 p-5 text-slate-900">
-      <section className="w-full max-w-[400px]">
+      <section className="w-full max-w-[440px]">
         <div className="mb-8 text-center">
-          <button onClick={onHome} className="mx-auto grid h-16 w-16 place-items-center rounded-lg border border-slate-200 bg-white text-2xl text-orange-600">⚒</button>
+          <button onClick={onHome} className="mx-auto grid h-16 w-16 place-items-center rounded-lg border border-slate-200 bg-white text-2xl text-[#735c00]">⚒</button>
           <h1 className="mt-5 text-3xl font-semibold text-slate-950">Engineering TUS</h1>
           <p className="mt-2 text-slate-500">Secure Admin Portal</p>
         </div>
 
-        <form
-          className="rounded-lg border border-slate-200 bg-white p-6"
-          onSubmit={(event) => {
-            event.preventDefault()
-            onLogin()
-          }}
-        >
-          <Field label="Username">
-            <input className="input" placeholder="admin.user" autoComplete="username" />
-          </Field>
-          <div className="mt-4">
-            <Field label="Password">
-              <input className="input" type="password" placeholder="••••••••" autoComplete="current-password" />
+        <form className="rounded-lg border border-slate-200 bg-white p-6" onSubmit={submit}>
+          <div className="mb-5 grid grid-cols-2 gap-2 rounded border border-slate-200 bg-slate-50 p-1">
+            {[
+              ['signin', 'Sign In'],
+              ['signup', 'Buat Akun'],
+            ].map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => {
+                  setMode(value)
+                  setStatus('')
+                }}
+                className={`rounded px-3 py-2 text-sm font-semibold ${mode === value ? 'bg-white text-[#735c00] shadow-sm' : 'text-slate-500'}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {mode === 'signup' && (
+            <Field label="Admin name">
+              <input className="input" value={form.name} onChange={(event) => update('name', event.target.value)} placeholder="Nama admin" autoComplete="name" />
+            </Field>
+          )}
+
+          <div className={mode === 'signup' ? 'mt-4' : ''}>
+            <Field label="Email">
+              <input className="input" type="email" value={form.email} onChange={(event) => update('email', event.target.value)} placeholder="admin@company.com" autoComplete="email" required />
             </Field>
           </div>
+
+          <div className="mt-4">
+            <Field label="Password">
+              <input className="input" type="password" value={form.password} onChange={(event) => update('password', event.target.value)} placeholder="Minimal 6 karakter" autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} required minLength={6} />
+            </Field>
+          </div>
+
           <div className="mt-4 flex items-center justify-between gap-3 text-sm">
             <label className="flex items-center gap-2 text-slate-500">
               <input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />
               Remember me
             </label>
-            <button type="button" className="font-semibold text-orange-600">Forgot password?</button>
+            <button type="button" onClick={onHome} className="font-semibold text-[#735c00]">Landing page</button>
           </div>
-          <button type="submit" className="mt-5 w-full rounded bg-orange-500 px-4 py-2 font-semibold text-white transition hover:bg-orange-600">Sign In</button>
+
+          {status && (
+            <p className={`mt-4 rounded border px-3 py-2 text-sm ${status.startsWith('Auth gagal') ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-slate-200 bg-slate-50 text-slate-600'}`}>
+              {status}
+            </p>
+          )}
+
+          <button type="submit" disabled={busy} className="mt-5 w-full rounded bg-[#735c00] px-4 py-2 font-semibold text-[#ffffff] transition hover:bg-[#5f4b00] disabled:cursor-not-allowed disabled:opacity-60">
+            {busy ? 'Processing...' : mode === 'signup' ? 'Buat Akun Admin' : 'Sign In'}
+          </button>
         </form>
 
         <div className="mt-8 text-center">
@@ -605,6 +1106,40 @@ function LoginPage({ mqtt, onHome, onLogin }) {
         </div>
       </section>
     </main>
+  )
+}
+
+function TeamHierarchySection() {
+  return (
+    <section id="team" className="border-t border-slate-200 bg-slate-50 py-12">
+      <div className="mx-auto w-full max-w-[1280px] px-5 sm:px-8">
+        <div className="mb-8 grid gap-4 lg:grid-cols-[0.8fr_1.2fr] lg:items-end">
+          <div>
+            <p className="technical-label text-xs text-[#735c00]">Team Hierarchy</p>
+            <h2 className="mt-2 text-3xl font-semibold text-slate-950">Hirarki tim untuk operasional engineering.</h2>
+          </div>
+          <p className="text-sm leading-6 text-slate-500">
+            Struktur ini membantu admin, supervisor, dan teknisi memahami jalur tanggung jawab ketika membuat task overhandle, upload schedule, dan melakukan commissioning smart room.
+          </p>
+        </div>
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+          {teamHierarchy.map((member, index) => (
+            <article key={member.role} className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+              <img src={member.photo} alt={member.role} className="h-40 w-full object-cover" />
+              <div className="p-5">
+              <div className="flex items-center justify-between gap-3">
+                <span className="technical-label text-[10px] text-slate-500">Level {index + 1}</span>
+                <span className="grid h-8 w-8 place-items-center rounded bg-[#fff8df] text-sm font-bold text-[#735c00]">{index + 1}</span>
+              </div>
+              <h3 className="mt-4 text-lg font-semibold text-slate-950">{member.role}</h3>
+              <p className="mt-1 text-sm font-semibold text-[#735c00]">{member.name}</p>
+              <p className="mt-3 text-sm leading-6 text-slate-500">{member.scope}</p>
+              </div>
+            </article>
+          ))}
+        </div>
+      </div>
+    </section>
   )
 }
 
@@ -658,23 +1193,23 @@ function DashboardSnapshot({ settings, mqtt }) {
   )
 }
 
-function AdminDashboardPage({ settings, mqtt, rooms, roomDbStatus, onLoadRooms, onSelectRoom, onSaveCurrentRoom, onOpenSmartHome }) {
+function getActiveRoomCards(mqtt, rooms) {
   const activeRoomCards = Object.values(mqtt.activeRooms || {})
     .sort((a, b) => String(b.lastSeen || '').localeCompare(String(a.lastSeen || '')))
-  const roomCards = activeRoomCards.map((room) => {
+  return activeRoomCards.map((room) => {
     const savedRoom = rooms.find((item) => item.baseTopic === room.baseTopic || item.roomName === room.roomName)
     return { ...savedRoom, ...room }
   })
-  const activeLamps = Object.values(mqtt.lampStates).filter((lamp) => lamp.on).length
-  const knownLamps = roomCards.reduce((total, room) => total + (room.knownLamps || 0), 0)
-  const alertCount = mqtt.lastError ? 1 : 0
+}
 
+function AdminDashboardPage({ settings, mqtt, rooms, roomDbStatus, onLoadRooms, onSelectRoom, onOpenSmartHome }) {
+  const roomCards = getActiveRoomCards(mqtt, rooms)
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <header className="flex flex-col gap-4 border-b border-slate-200 pb-5 lg:flex-row lg:items-center lg:justify-between">
         <div>
-          <h2 className="text-3xl font-semibold text-slate-950">Digitels Integration</h2>
-          <p className="mt-1 text-sm text-slate-500">Real-time monitoring of connected hotel environments.</p>
+          <h2 className="text-3xl font-semibold text-slate-950">Admin Dashboard</h2>
+          <p className="mt-1 text-sm text-slate-500">Ringkasan room yang sedang aktif. Modul lain dikelola dari halaman masing-masing.</p>
         </div>
         <div className="flex flex-wrap gap-3">
           <span className="inline-flex items-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-xs font-semibold uppercase tracking-[0.12em] text-slate-700">
@@ -685,76 +1220,72 @@ function AdminDashboardPage({ settings, mqtt, rooms, roomDbStatus, onLoadRooms, 
         </div>
       </header>
 
-      <section className="grid gap-4 lg:grid-cols-3">
-        <Metric label="Network Status" value={mqtt.status === 'connected' ? '99.8%' : 'Standby'} />
-        <Metric label="Active Lamps" value={`${activeLamps}/${knownLamps || 0}`} />
-        <Metric label="Critical Alerts" value={alertCount} accent={alertCount > 0} />
-      </section>
-
-      <section>
-        <div className="mb-4 flex items-end justify-between border-b border-slate-200 pb-3">
-          <div>
-            <h3 className="text-2xl font-semibold text-slate-950">Active Rooms</h3>
-            <p className="mt-1 text-sm text-slate-500">{roomDbStatus || `${rooms.length} room dari database`}</p>
-          </div>
-          <ActionButton variant="ghost" onClick={onOpenSmartHome}>Open Smart Home</ActionButton>
-        </div>
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-          {roomCards.map((room) => {
-            const selected = settings.baseTopic === room.baseTopic || settings.roomName === room.roomName
-            const hasError = mqtt.status !== 'connected'
-            return (
-              <button
-                key={room.id || room.roomName}
-                type="button"
-                onClick={() => onSelectRoom(room)}
-                className={`relative rounded-lg border bg-white p-4 text-left transition hover:border-orange-400 ${selected ? 'border-orange-400 ring-2 ring-orange-100' : 'border-slate-200'} ${hasError ? 'overflow-hidden' : ''}`}
-              >
-                {hasError && <span className="absolute bottom-0 left-0 top-0 w-1 bg-rose-500" />}
-                <div className={hasError ? 'pl-2' : ''}>
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <h4 className="text-xl font-semibold text-slate-950">{room.roomName}</h4>
-                      <p className="mt-1 font-mono text-xs text-slate-500">{room.baseTopic}</p>
-                    </div>
-                    <span className={`rounded-full px-2 py-1 text-[10px] font-semibold uppercase ${hasError ? 'bg-rose-50 text-rose-700' : selected ? 'bg-orange-50 text-orange-700' : 'bg-emerald-50 text-emerald-700'}`}>
-                      {hasError ? 'Check' : selected ? 'Active' : 'Optimal'}
-                    </span>
-                  </div>
-                  <div className="mt-4 space-y-2 text-sm">
-                    <RoomMetric label="Lighting" value={`${room.activeLamps || 0} ON`} />
-                    <RoomMetric label="Network" value={room.gatewayOnline ? 'Online' : 'Seen'} />
-                    <RoomMetric label="Known Lamp" value={room.knownLamps || 0} />
-                    <RoomMetric label="AES DB" value={room.aesKey ? 'Saved' : 'Empty'} />
-                    <RoomMetric label="Last Seen" value={formatRelativeTime(room.lastSeen)} />
-                  </div>
-                </div>
-              </button>
-            )
-          })}
-          {roomCards.length === 0 && (
-            <div className="col-span-full rounded-lg border border-dashed border-[#d0c5af] bg-white p-8 text-center">
-              <h4 className="text-xl font-semibold text-[#191c1e]">Belum ada room aktif dari topic digitels</h4>
-              <p className="mx-auto mt-2 max-w-xl text-sm leading-6 text-[#4d4635]">
-                Dashboard sedang subscribe ke <b className="font-mono">digitels/#</b>. Room akan muncul otomatis ketika gateway publish state seperti <b className="font-mono">digitels/&lt;room&gt;/state/gateway/room</b> atau state lampu.
-              </p>
-            </div>
-          )}
-        </div>
-      </section>
-
-      <section className="grid gap-5 xl:grid-cols-[1fr_0.75fr]">
-        <SystemLogTable logs={mqtt.logs} />
-        <RoomControlPanel
-          settings={settings}
-          rooms={rooms}
-          roomDbStatus={roomDbStatus}
-          onLoadRooms={onLoadRooms}
-          onSelectRoom={onSelectRoom}
-          onSaveCurrentRoom={onSaveCurrentRoom}
-        />
-      </section>
+      <ActiveRoomsSection
+        settings={settings}
+        mqtt={mqtt}
+        rooms={rooms}
+        roomCards={roomCards}
+        roomDbStatus={roomDbStatus}
+        onSelectRoom={onSelectRoom}
+        action={<ActionButton variant="ghost" onClick={onOpenSmartHome}>Open Smart Home</ActionButton>}
+      />
     </div>
+  )
+}
+
+function ActiveRoomsSection({ settings, mqtt, rooms, roomCards, roomDbStatus, onSelectRoom, action }) {
+  return (
+    <section>
+      <div className="mb-4 flex items-end justify-between border-b border-slate-200 pb-3">
+        <div>
+          <h3 className="text-2xl font-semibold text-slate-950">Active Rooms</h3>
+          <p className="mt-1 text-sm text-slate-500">{roomDbStatus || `${rooms.length} room dari database`}</p>
+        </div>
+        {action}
+      </div>
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+        {roomCards.map((room) => {
+          const selected = settings.baseTopic === room.baseTopic || settings.roomName === room.roomName
+          const hasError = mqtt.status !== 'connected'
+          return (
+            <button
+              key={room.id || room.roomName}
+              type="button"
+              onClick={() => onSelectRoom(room)}
+              className={`relative rounded-lg border bg-white p-4 text-left transition hover:border-orange-400 ${selected ? 'border-orange-400 ring-2 ring-orange-100' : 'border-slate-200'} ${hasError ? 'overflow-hidden' : ''}`}
+            >
+              {hasError && <span className="absolute bottom-0 left-0 top-0 w-1 bg-rose-500" />}
+              <div className={hasError ? 'pl-2' : ''}>
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h4 className="text-xl font-semibold text-slate-950">{room.roomName}</h4>
+                    <p className="mt-1 font-mono text-xs text-slate-500">{room.baseTopic}</p>
+                  </div>
+                  <span className={`rounded-full px-2 py-1 text-[10px] font-semibold uppercase ${hasError ? 'bg-rose-50 text-rose-700' : selected ? 'bg-orange-50 text-orange-700' : 'bg-emerald-50 text-emerald-700'}`}>
+                    {hasError ? 'Check' : selected ? 'Active' : 'Optimal'}
+                  </span>
+                </div>
+                <div className="mt-4 space-y-2 text-sm">
+                  <RoomMetric label="Lighting" value={`${room.activeLamps || 0} ON`} />
+                  <RoomMetric label="Network" value={room.gatewayOnline ? 'Online' : 'Seen'} />
+                  <RoomMetric label="Known Lamp" value={room.knownLamps || 0} />
+                  <RoomMetric label="AES DB" value={room.aesKey ? 'Saved' : 'Empty'} />
+                  <RoomMetric label="Last Seen" value={formatRelativeTime(room.lastSeen)} />
+                </div>
+              </div>
+            </button>
+          )
+        })}
+        {roomCards.length === 0 && (
+          <div className="col-span-full rounded-lg border border-dashed border-[#d0c5af] bg-white p-8 text-center">
+            <h4 className="text-xl font-semibold text-[#191c1e]">Belum ada room aktif dari topic digitels</h4>
+            <p className="mx-auto mt-2 max-w-xl text-sm leading-6 text-[#4d4635]">
+              Dashboard sedang subscribe ke <b className="font-mono">digitels/#</b>. Room akan muncul otomatis ketika gateway publish state seperti <b className="font-mono">digitels/&lt;room&gt;/state/gateway/room</b> atau state lampu.
+            </p>
+          </div>
+        )}
+      </div>
+    </section>
   )
 }
 
@@ -765,6 +1296,21 @@ function RoomMetric({ label, value }) {
       <span className="font-semibold text-slate-900">{value}</span>
     </div>
   )
+}
+
+function StatusChip({ status }) {
+  const map = {
+    pending: 'bg-amber-50 text-amber-700',
+    progress: 'bg-[#fff8df] text-[#735c00]',
+    done: 'bg-emerald-50 text-emerald-700',
+  }
+  const label = {
+    pending: 'Pending',
+    progress: 'Progress',
+    done: 'Done',
+  }[status] || status
+
+  return <span className={`rounded px-2 py-1 text-[11px] font-semibold uppercase ${map[status] || 'bg-slate-100 text-slate-600'}`}>{label}</span>
 }
 
 function formatRelativeTime(value) {
@@ -782,6 +1328,84 @@ function maskAesKey(value) {
   if (!key) return 'Belum tersimpan'
   if (key.length <= 12) return key
   return `${key.slice(0, 8)}...${key.slice(-4)}`
+}
+
+async function copyText(value) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(value)
+      return true
+    }
+  } catch {
+    return false
+  }
+  return false
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(reader.error)
+    reader.readAsDataURL(file)
+  })
+}
+
+function readFileAsText(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(reader.error)
+    reader.readAsText(file)
+  })
+}
+
+function parseCsvText(text) {
+  const rows = []
+  let row = []
+  let cell = ''
+  let quoted = false
+
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index]
+    const next = text[index + 1]
+    if (char === '"' && quoted && next === '"') {
+      cell += '"'
+      index += 1
+    } else if (char === '"') {
+      quoted = !quoted
+    } else if (char === ',' && !quoted) {
+      row.push(cell.trim())
+      cell = ''
+    } else if ((char === '\n' || char === '\r') && !quoted) {
+      if (char === '\r' && next === '\n') index += 1
+      row.push(cell.trim())
+      if (row.some(Boolean)) rows.push(row)
+      row = []
+      cell = ''
+    } else {
+      cell += char
+    }
+  }
+
+  row.push(cell.trim())
+  if (row.some(Boolean)) rows.push(row)
+  if (rows.length === 0) return []
+
+  const normalizedHeader = rows[0].map((header) => header.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, ''))
+  const headerLooksValid = normalizedHeader.some((header) => ['room', 'room_name', 'kamar', 'nama_kamar', 'nomor_meter', 'meter_number', 'sisa_kwh'].includes(header))
+  const headers = headerLooksValid ? normalizedHeader : ['room_name', 'meter_number', 'ats_panel', 'kwh_panel', 'remaining_kwh', 'notes']
+  const dataRows = headerLooksValid ? rows.slice(1) : rows
+
+  return dataRows
+    .map((values) => {
+      const record = {}
+      headers.forEach((header, index) => {
+        record[header] = values[index] || ''
+      })
+      return normalizeElectricalRow(record)
+    })
+    .filter((row) => row.roomName)
 }
 
 function SystemLogTable({ logs }) {
@@ -826,15 +1450,36 @@ function SystemLogTable({ logs }) {
   )
 }
 
-function SmartHomeWorkspace({ settings, mqtt, lampIds, groupIds, publishLamp, publishGroup, workspacePage, onWorkspacePage, onApply, onPublishRoomName, onProvisionRoomFromDefault }) {
+function SmartHomeWorkspace({
+  settings,
+  mqtt,
+  rooms,
+  roomDbStatus,
+  lampIds,
+  groupIds,
+  publishLamp,
+  publishGroup,
+  workspacePage,
+  onWorkspacePage,
+  onLoadRooms,
+  onSelectRoom,
+  onSaveCurrentRoom,
+  onApply,
+  onSaveRoomSettings,
+  onPublishRoomName,
+  onProvisionRoomFromDefault,
+}) {
   return (
-    <div className="space-y-6">
-      <header className="flex flex-col gap-4 border-b border-slate-200 pb-5 lg:flex-row lg:items-center lg:justify-between">
+    <div className="space-y-4">
+      <header className="flex flex-col gap-3 border-b border-[#d0c5af] pb-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
-          <h2 className="text-3xl font-semibold text-slate-950">Room Settings</h2>
-          <p className="mt-1 text-sm text-slate-500">Configure Digitels Smart Home environment variables.</p>
+          <h2 className="text-2xl font-semibold text-[#191c1e]">Room Smart Home Control</h2>
+          <p className="mt-1 text-sm text-[#4d4635]">Live control, mapping, dan room settings dalam satu workspace teknisi.</p>
         </div>
-        <ActionButton onClick={() => onProvisionRoomFromDefault(settings)}>Setup Room dari TUS</ActionButton>
+        <div className="flex flex-wrap gap-2">
+          {workspacePage === 'dashboard' && <ActionButton onClick={() => onWorkspacePage('control')}>Masuk Kontrol Smart Home</ActionButton>}
+          <ActionButton variant="ghost" onClick={() => onProvisionRoomFromDefault(settings)}>Setup Room dari TUS</ActionButton>
+        </div>
       </header>
 
       <div className="flex flex-wrap gap-2">
@@ -850,15 +1495,19 @@ function SmartHomeWorkspace({ settings, mqtt, lampIds, groupIds, publishLamp, pu
         ))}
       </div>
 
-      {workspacePage === 'overview' && (
-        <OverviewPanel
+      {workspacePage === 'dashboard' && (
+        <SmartHomeDashboard
           settings={settings}
           mqtt={mqtt}
-          lampIds={lampIds}
-          groupIds={groupIds}
+          rooms={rooms}
+          roomDbStatus={roomDbStatus}
+          onLoadRooms={onLoadRooms}
+          onSelectRoom={onSelectRoom}
+          onSaveCurrentRoom={onSaveCurrentRoom}
           onOpenControl={() => onWorkspacePage('control')}
         />
       )}
+
       {workspacePage === 'control' && (
         <ControlPanel
           settings={settings}
@@ -874,6 +1523,7 @@ function SmartHomeWorkspace({ settings, mqtt, lampIds, groupIds, publishLamp, pu
         <SettingsPanel
           settings={settings}
           onApply={onApply}
+          onSaveRoomSettings={onSaveRoomSettings}
           onPublishRoomName={onPublishRoomName}
           onProvisionRoomFromDefault={onProvisionRoomFromDefault}
           mqtt={mqtt}
@@ -883,41 +1533,423 @@ function SmartHomeWorkspace({ settings, mqtt, lampIds, groupIds, publishLamp, pu
   )
 }
 
-function SchedulePage() {
+function SmartHomeDashboard({ settings, mqtt, rooms, roomDbStatus, onLoadRooms, onSelectRoom, onSaveCurrentRoom, onOpenControl }) {
+  const roomCards = getActiveRoomCards(mqtt, rooms)
+  const activeLamps = Object.values(mqtt.lampStates).filter((lamp) => lamp.on).length
+  const knownLamps = roomCards.reduce((total, room) => total + (room.knownLamps || 0), 0)
+  const alertCount = mqtt.lastError ? 1 : 0
+
   return (
-    <div className="space-y-6">
-      <SectionHeader eyebrow="Schedule" title="Release Schedule" description="Track upcoming deployments, maintenance windows, and feature rollouts." />
-      <section className="grid gap-4 lg:grid-cols-3">
-        {[
-          ['Room Install Batch', 'Deploy gateway, LCD, dimmer, and relay package per hotel room.', 'This Week'],
-          ['AES Rotation Audit', 'Validate unique AES key per room and MQTT room topic isolation.', 'Next Window'],
-          ['Mapping Verification', 'Load memory gateway and verify lamp/group mapping with technician.', 'Daily'],
-        ].map(([title, body, badge]) => (
-          <article key={title} className="rounded-lg border border-slate-200 bg-white p-5">
-            <span className="rounded-full bg-orange-50 px-2 py-1 text-xs font-semibold text-orange-700">{badge}</span>
-            <h3 className="mt-4 text-xl font-semibold text-slate-950">{title}</h3>
-            <p className="mt-2 text-sm leading-6 text-slate-500">{body}</p>
-          </article>
-        ))}
+    <div className="space-y-5">
+      <section className="grid gap-4 lg:grid-cols-4">
+        <Metric label="Network Status" value={mqtt.status === 'connected' ? '99.8%' : 'Standby'} />
+        <Metric label="Active Lamps" value={`${activeLamps}/${knownLamps || 0}`} />
+        <Metric label="Active Rooms" value={roomCards.length} />
+        <Metric label="Critical Alerts" value={alertCount} accent={alertCount > 0} />
+      </section>
+
+      <ActiveRoomsSection
+        settings={settings}
+        mqtt={mqtt}
+        rooms={rooms}
+        roomCards={roomCards}
+        roomDbStatus={roomDbStatus}
+        onSelectRoom={onSelectRoom}
+        action={<ActionButton onClick={onOpenControl}>Masuk Kontrol</ActionButton>}
+      />
+
+      <section className="grid gap-5 xl:grid-cols-[1fr_0.75fr]">
+        <SystemLogTable logs={mqtt.logs} />
+        <RoomControlPanel
+          settings={settings}
+          rooms={rooms}
+          roomDbStatus={roomDbStatus}
+          onLoadRooms={onLoadRooms}
+          onSelectRoom={onSelectRoom}
+          onSaveCurrentRoom={onSaveCurrentRoom}
+        />
       </section>
     </div>
   )
 }
 
-function OverhandlePage() {
+function SchedulePage({ scheduleImage, onUpdateScheduleImage }) {
+  const handleUpload = async (event) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+    const dataUrl = await readFileAsDataUrl(file)
+    onUpdateScheduleImage(dataUrl)
+    event.target.value = ''
+  }
+
   return (
-    <div className="space-y-6">
-      <SectionHeader eyebrow="Overhandle" title="Engineering Handover Board" description="Daftar kerja teknisi saat pergantian shift atau batch instalasi kamar." />
-      <OverhandleSection framed />
+    <div className="space-y-5">
+      <SectionHeader eyebrow="Schedule" title="Upload Gambar Schedule" description="Halaman ini hanya menyimpan gambar schedule dan menampilkannya di landing page." />
+      <section className="glass-card grid gap-4 p-4 lg:grid-cols-[0.7fr_1.3fr]">
+        <div className="space-y-3">
+          <Field label="Upload image">
+            <input className="input" type="file" accept="image/*" onChange={handleUpload} />
+          </Field>
+          <ActionButton variant="ghost" onClick={() => onUpdateScheduleImage('')}>Hapus Gambar</ActionButton>
+          <p className="text-sm leading-6 text-[#4d4635]">
+            Gambar disimpan di browser dashboard melalui localStorage, lalu ditampilkan di section Schedule pada landing page.
+          </p>
+        </div>
+        <div className="rounded border border-[#d0c5af] bg-white p-2">
+          {scheduleImage ? (
+            <img src={scheduleImage} alt="Uploaded schedule" className="max-h-[520px] w-full rounded object-contain" />
+          ) : (
+            <div className="grid min-h-[320px] place-items-center rounded border border-dashed border-[#d0c5af] bg-[#f2f4f6] text-sm font-semibold text-[#4d4635]">
+              Belum ada gambar schedule.
+            </div>
+          )}
+        </div>
+      </section>
     </div>
   )
 }
 
-function OverhandleSection({ framed = false }) {
+function OtaUpdatePage({ settings, mqtt, authSession }) {
+  const [draft, setDraft] = useState({
+    target: 'all',
+    version: '1.0.0',
+    module: 'all',
+    gatewayUrl: '',
+    lcdUrl: '',
+    dimmerUrl: '',
+    relayUrl: '',
+    gatewaySha: '',
+    lcdSha: '',
+    dimmerSha: '',
+    relaySha: '',
+    notes: '',
+  })
+  const [status, setStatus] = useState('')
+  const [uploadStatus, setUploadStatus] = useState('')
+  const update = (key, value) => setDraft((current) => ({ ...current, [key]: value }))
+
+  const uploadFirmware = async (module, urlKey, shaKey, file) => {
+    if (!file) return
+    setUploadStatus(`Uploading ${module} firmware ke Supabase Storage...`)
+    try {
+      const uploaded = await uploadFirmwareToSupabase({
+        file,
+        module,
+        roomName: settings.roomName,
+        version: draft.version,
+        accessToken: authSession?.accessToken,
+      })
+      setDraft((current) => ({
+        ...current,
+        [urlKey]: uploaded.url,
+        [shaKey]: uploaded.sha256,
+      }))
+      setUploadStatus(`${module} uploaded: ${uploaded.path}`)
+    } catch (error) {
+      setUploadStatus(`Upload ${module} gagal: ${error.message}`)
+    }
+  }
+
+  const publishOta = () => {
+    const firmware = {
+      gateway: { url: draft.gatewayUrl, sha256: draft.gatewaySha },
+      lcd: { url: draft.lcdUrl, sha256: draft.lcdSha },
+      dimmer: { url: draft.dimmerUrl, sha256: draft.dimmerSha },
+      relay: { url: draft.relayUrl, sha256: draft.relaySha },
+    }
+    const payload = {
+      cmd: 'ota_start',
+      target: draft.target || 'all',
+      module: draft.module,
+      version: draft.version,
+      room: settings.roomName,
+      firmware,
+      notes: draft.notes,
+      requested_at: new Date().toISOString(),
+    }
+    mqtt.publish(topics.gatewayOtaStart(settings.baseTopic), payload)
+    setStatus(`OTA command dikirim ke ${topics.gatewayOtaStart(settings.baseTopic)}`)
+  }
+
+  return (
+    <div className="space-y-5">
+      <SectionHeader
+        eyebrow="OTA"
+        title="Firmware Update Manager"
+        description="Dashboard mengirim manifest OTA ke gateway. Gateway kemudian menjadi coordinator untuk LCD, dimmer, relay, dan reboot dirinya paling akhir."
+      />
+
+      <section className="glass-card grid gap-4 p-4 xl:grid-cols-[0.8fr_1.2fr]">
+        <div className="space-y-4">
+          <Field label="Target node">
+            <input className="input" value={draft.target} onChange={(event) => update('target', event.target.value)} placeholder="all / gateway / lcd:1 / dimmer:2 / relay:1" />
+          </Field>
+          <Field label="Module">
+            <select className="input" value={draft.module} onChange={(event) => update('module', event.target.value)}>
+              <option value="all">All modules</option>
+              <option value="gateway">Gateway only</option>
+              <option value="lcd">LCD only</option>
+              <option value="dimmer">Dimmer only</option>
+              <option value="relay">Relay only</option>
+            </select>
+          </Field>
+          <Field label="Version">
+            <input className="input" value={draft.version} onChange={(event) => update('version', event.target.value)} placeholder="1.0.1" />
+          </Field>
+          <Field label="Release notes">
+            <textarea className="input min-h-24 resize-y" value={draft.notes} onChange={(event) => update('notes', event.target.value)} placeholder="Ringkasan perubahan firmware" />
+          </Field>
+          <InfoCard title="Supabase Bucket" value={SUPABASE_FIRMWARE_BUCKET} description="Bucket harus public agar ESP32 bisa download URL tanpa header Authorization." />
+          <ActionButton onClick={publishOta}>Publish OTA Manifest</ActionButton>
+          {status && <p className="text-sm font-semibold text-[#735c00]">{status}</p>}
+          {uploadStatus && <p className="text-sm font-semibold text-[#735c00]">{uploadStatus}</p>}
+        </div>
+
+        <div className="grid gap-4 md:grid-cols-2">
+          {[
+            ['gateway', 'Gateway URL', 'gatewayUrl', 'gatewaySha'],
+            ['lcd', 'LCD URL', 'lcdUrl', 'lcdSha'],
+            ['dimmer', 'Dimmer URL', 'dimmerUrl', 'dimmerSha'],
+            ['relay', 'Relay URL', 'relayUrl', 'relaySha'],
+          ].map(([module, label, urlKey, shaKey]) => (
+            <article key={module} className="rounded-lg border border-slate-200 bg-white p-4">
+              <h3 className="technical-label text-xs text-[#735c00]">{module}</h3>
+              <div className="mt-3 grid gap-3">
+                <Field label="Upload .bin ke Supabase">
+                  <input
+                    className="input"
+                    type="file"
+                    accept=".bin,application/octet-stream"
+                    onChange={(event) => {
+                      uploadFirmware(module, urlKey, shaKey, event.target.files?.[0])
+                      event.target.value = ''
+                    }}
+                  />
+                </Field>
+                <Field label={label}>
+                  <input className="input" value={draft[urlKey]} onChange={(event) => update(urlKey, event.target.value)} placeholder={`https://.../${module}.bin`} />
+                </Field>
+                <Field label="SHA256">
+                  <input className="input font-mono" value={draft[shaKey]} onChange={(event) => update(shaKey, event.target.value)} placeholder="optional tetapi disarankan" />
+                </Field>
+              </div>
+            </article>
+          ))}
+        </div>
+      </section>
+    </div>
+  )
+}
+
+function ElectricalPage({ publicMode = false, rows, status, onHome, onLogin, onReload, onImportRows, onSaveRow, onDeleteRow }) {
+  const [draft, setDraft] = useState({ id: '', roomName: '', meterNumber: '', atsPanel: '', kwhPanel: '', remainingKwh: '', notes: '' })
+  const [query, setQuery] = useState('')
+  const update = (key, value) => setDraft((current) => ({ ...current, [key]: value }))
+  const filteredRows = rows.filter((row) => {
+    const haystack = `${row.roomName} ${row.meterNumber} ${row.atsPanel} ${row.kwhPanel}`.toLowerCase()
+    return haystack.includes(query.toLowerCase())
+  })
+
+  const submit = (event) => {
+    event.preventDefault()
+    onSaveRow(draft)
+    setDraft({ id: '', roomName: '', meterNumber: '', atsPanel: '', kwhPanel: '', remainingKwh: '', notes: '' })
+  }
+
+  const importCsv = async (event) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+    const text = await readFileAsText(file)
+    onImportRows(parseCsvText(text))
+    event.target.value = ''
+  }
+
+  return (
+    <main className={`theme-light min-h-screen bg-[#f8fafc] text-slate-900 ${publicMode ? '' : 'space-y-5'}`}>
+      {publicMode && (
+        <nav className="sticky top-0 z-40 border-b border-slate-200 bg-white/95">
+          <div className="mx-auto flex h-16 w-full max-w-[1280px] items-center justify-between px-5 sm:px-8">
+            <button type="button" onClick={onHome} className="text-left text-lg font-bold text-slate-950">Engineering TUS</button>
+            <div className="flex gap-2">
+              <ActionButton variant="ghost" onClick={onHome}>Landing</ActionButton>
+              <ActionButton onClick={onLogin}>Admin</ActionButton>
+            </div>
+          </div>
+        </nav>
+      )}
+
+      <div className={publicMode ? 'mx-auto w-full max-w-[1280px] space-y-5 px-5 py-8 sm:px-8' : 'space-y-5'}>
+        <SectionHeader
+          eyebrow="Electrical"
+          title="Room Meter & Panel Database"
+          description="Data room, nomor meter, posisi panel ATS, posisi panel KWH, dan sisa KWH. Bisa diisi manual atau import CSV."
+        />
+
+        <section className="glass-card grid gap-4 p-4 xl:grid-cols-[0.75fr_1.25fr]">
+          <form className="space-y-3" onSubmit={submit}>
+            <Field label="Room">
+              <input className="input" value={draft.roomName} onChange={(event) => update('roomName', event.target.value)} placeholder="Room 101" required />
+            </Field>
+            <Field label="Nomor meter">
+              <input className="input" value={draft.meterNumber} onChange={(event) => update('meterNumber', event.target.value)} placeholder="Nomor meter PLN/KWH" />
+            </Field>
+            <Field label="Posisi panel ATS">
+              <input className="input" value={draft.atsPanel} onChange={(event) => update('atsPanel', event.target.value)} placeholder="Contoh: Panel ATS Lantai 1 / Shaft A" />
+            </Field>
+            <Field label="Posisi panel KWH">
+              <input className="input" value={draft.kwhPanel} onChange={(event) => update('kwhPanel', event.target.value)} placeholder="Contoh: KWH Panel Koridor Utara" />
+            </Field>
+            <Field label="Sisa KWH">
+              <input className="input" value={draft.remainingKwh} onChange={(event) => update('remainingKwh', event.target.value)} placeholder="Contoh: 125.5" />
+            </Field>
+            <Field label="Catatan">
+              <textarea className="input min-h-20 resize-y" value={draft.notes} onChange={(event) => update('notes', event.target.value)} placeholder="Catatan teknisi" />
+            </Field>
+            <div className="flex flex-wrap gap-2">
+              <button type="submit" className="rounded bg-[#735c00] px-4 py-2 text-sm font-semibold text-white">{draft.id ? 'Update Data' : 'Tambah Data'}</button>
+              {draft.id && <ActionButton variant="ghost" onClick={() => setDraft({ id: '', roomName: '', meterNumber: '', atsPanel: '', kwhPanel: '', remainingKwh: '', notes: '' })}>Batal Edit</ActionButton>}
+            </div>
+          </form>
+
+          <div className="space-y-3">
+            <div className="grid gap-3 md:grid-cols-[1fr_auto_auto]">
+              <input className="input" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Cari room, meter, panel..." />
+              <label className="rounded border border-[#d0c5af] bg-white px-4 py-2 text-sm font-semibold text-[#191c1e]">
+                Import CSV
+                <input className="hidden" type="file" accept=".csv,text/csv" onChange={importCsv} />
+              </label>
+              <ActionButton variant="ghost" onClick={onReload}>Reload DB</ActionButton>
+            </div>
+            {status && <p className="text-sm font-semibold text-[#735c00]">{status}</p>}
+            <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+              <div className="overflow-auto">
+                <table className="min-w-full text-left text-sm">
+                  <thead className="bg-slate-50 text-xs uppercase text-slate-500">
+                    <tr>
+                      <th className="px-4 py-3">Room</th>
+                      <th className="px-4 py-3">Meter</th>
+                      <th className="px-4 py-3">Panel ATS</th>
+                      <th className="px-4 py-3">Panel KWH</th>
+                      <th className="px-4 py-3">Sisa KWH</th>
+                      <th className="px-4 py-3">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredRows.map((row) => (
+                      <tr key={row.id}>
+                        <td className="px-4 py-3 font-semibold text-slate-950">{row.roomName}</td>
+                        <td className="px-4 py-3">{row.meterNumber || '-'}</td>
+                        <td className="px-4 py-3">{row.atsPanel || '-'}</td>
+                        <td className="px-4 py-3">{row.kwhPanel || '-'}</td>
+                        <td className="px-4 py-3 font-semibold text-[#735c00]">{row.remainingKwh || '-'}</td>
+                        <td className="px-4 py-3">
+                          <div className="flex gap-2">
+                            <ActionButton variant="ghost" onClick={() => setDraft(row)}>Edit</ActionButton>
+                            <ActionButton variant="danger" onClick={() => onDeleteRow(row.id)}>Delete</ActionButton>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                    {filteredRows.length === 0 && (
+                      <tr>
+                        <td colSpan="6" className="px-4 py-8 text-center text-slate-500">Belum ada data electrical.</td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  )
+}
+
+function OverhandlePage({ tasks, onSaveTask, onDeleteTask }) {
+  return (
+    <div className="space-y-5">
+      <SectionHeader eyebrow="Overhandle" title="Engineering Handover Board" description="Daftar kerja teknisi saat pergantian shift atau batch instalasi kamar." />
+      <OverhandleCrud tasks={tasks} onSaveTask={onSaveTask} onDeleteTask={onDeleteTask} />
+      <OverhandleSection framed tasks={tasks} />
+    </div>
+  )
+}
+
+function OverhandleCrud({ tasks, onSaveTask, onDeleteTask }) {
+  const [draft, setDraft] = useState({ id: '', title: '', description: '', status: 'pending' })
+  const update = (key, value) => setDraft((current) => ({ ...current, [key]: value }))
+  const submit = (event) => {
+    event.preventDefault()
+    onSaveTask(draft)
+    setDraft({ id: '', title: '', description: '', status: 'pending' })
+  }
+
+  return (
+    <section className="glass-card grid gap-4 p-4 lg:grid-cols-[0.75fr_1.25fr]">
+      <form className="space-y-3" onSubmit={submit}>
+        <Field label="Task title">
+          <input className="input" value={draft.title} onChange={(event) => update('title', event.target.value)} placeholder="Contoh: Audit mapping Room 101" />
+        </Field>
+        <Field label="Description">
+          <textarea className="input min-h-28 resize-y" value={draft.description} onChange={(event) => update('description', event.target.value)} placeholder="Catatan pekerjaan untuk tim berikutnya" />
+        </Field>
+        <Field label="Status">
+          <div className="grid grid-cols-3 gap-2">
+            {[
+              ['pending', 'Pending'],
+              ['progress', 'Progress'],
+              ['done', 'Done'],
+            ].map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => update('status', value)}
+                className={`rounded border px-3 py-2 text-sm font-semibold ${draft.status === value ? 'border-[#735c00] bg-[#735c00] text-[#ffffff]' : 'border-[#d0c5af] bg-white text-[#4d4635]'}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </Field>
+        <div className="flex flex-wrap gap-2">
+          <button type="submit" className="rounded bg-[#735c00] px-4 py-2 text-sm font-semibold text-[#ffffff] transition hover:bg-[#5f4b00]">
+            {draft.id ? 'Update Task' : 'Tambah Task'}
+          </button>
+          {draft.id && <ActionButton variant="ghost" onClick={() => setDraft({ id: '', title: '', description: '', status: 'pending' })}>Batal Edit</ActionButton>}
+        </div>
+      </form>
+
+      <div className="max-h-[420px] overflow-auto rounded border border-[#d0c5af] bg-white">
+        {tasks.length === 0 ? (
+          <p className="p-4 text-sm text-[#4d4635]">Belum ada task overhandle.</p>
+        ) : (
+          tasks.map((task) => (
+            <div key={task.id} className="grid gap-2 border-b border-[#eceef0] p-3 last:border-0">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="font-semibold text-[#191c1e]">{task.title}</p>
+                  <p className="mt-1 text-sm text-[#4d4635]">{task.description || '-'}</p>
+                </div>
+                <StatusChip status={task.status} />
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <ActionButton variant="ghost" onClick={() => setDraft(task)}>Edit</ActionButton>
+                <ActionButton variant="danger" onClick={() => onDeleteTask(task.id)}>Delete</ActionButton>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+    </section>
+  )
+}
+
+function OverhandleSection({ framed = false, tasks = [] }) {
   const columns = [
-    ['Pending Handover', [['Database room seed', 'Transfer daftar room dan AES generated key ke dashboard.'], ['LCD mapping audit', 'Pastikan LCD bisa load group name, node, pin, dan role.']]],
-    ['In Progress', [['Frontend room flow', 'Samakan dashboard, smart home, dan settings dengan flow Stitch.']]],
-    ['Completed', [['Legacy topic fallback', 'TUS tetap menjadi default sebelum room topic aktif.']]],
+    ['Pending Handover', tasks.filter((task) => task.status === 'pending')],
+    ['In Progress', tasks.filter((task) => task.status === 'progress')],
+    ['Completed', tasks.filter((task) => task.status === 'done')],
   ]
 
   return (
@@ -932,10 +1964,11 @@ function OverhandleSection({ framed = false }) {
           {columns.map(([title, tasks]) => (
             <div key={title} className="space-y-3">
               <h3 className="technical-label text-xs text-slate-500">{title}</h3>
-              {tasks.map(([taskTitle, body]) => (
-                <article key={taskTitle} className="rounded border border-slate-200 bg-white p-4">
-                  <h4 className="font-semibold text-slate-950">{taskTitle}</h4>
-                  <p className="mt-2 text-sm leading-6 text-slate-500">{body}</p>
+              {tasks.length === 0 && <p className="rounded border border-dashed border-slate-200 bg-white p-4 text-sm text-slate-500">Kosong</p>}
+              {tasks.map((task) => (
+                <article key={task.id} className="rounded border border-slate-200 bg-white p-4">
+                  <h4 className="font-semibold text-slate-950">{task.title}</h4>
+                  <p className="mt-2 text-sm leading-6 text-slate-500">{task.description || '-'}</p>
                 </article>
               ))}
             </div>
@@ -1051,96 +2084,75 @@ function RoomControlPanel({ settings, rooms, roomDbStatus, onLoadRooms, onSelect
   )
 }
 
-function OverviewPanel({ settings, mqtt, lampIds, groupIds, onOpenControl }) {
-  return (
-    <div className="space-y-6">
-      <section className="glass-card overflow-hidden p-6">
-        <div>
-          <p className="technical-label text-sm text-sky-700">SISTEM KONTROL SMARTHOME BY @WRART</p>
-          <h2 className="mt-3 max-w-4xl text-3xl font-bold tracking-tight text-white sm:text-4xl">
-            KELOLA SMARTHOME DI DALAM GENGGAMANMU, ANJAY!
-          </h2>
-          <p className="mt-4 max-w-2xl text-slate-300">
-            Dashboard ini di desain untuk kamu para engineer handal, gunakan dengan bijak dan tetap semangat
-          </p>
-          <div className="mt-6 flex flex-wrap gap-3">
-            <ActionButton onClick={onOpenControl}>Buka Control</ActionButton>
-            <ActionButton variant="ghost" onClick={() => mqtt.publish(topics.gatewayPair(settings.gatewayTopic, 'start'), '')}>
-              Start Gateway Pairing
-            </ActionButton>
-          </div>
-        </div>
-      </section>
-
-      <section className="grid gap-4 md:grid-cols-3">
-        <InfoCard title="Virtual Lamp" value={`${lampIds.length} lamp`} description={`Publish ke ${settings.baseTopic}/cmd/lamp/{id}/set`} />
-        <InfoCard title="Group Control" value={`${groupIds.length} group`} description={`Publish ke ${settings.baseTopic}/cmd/group/{id}/set`} />
-        <InfoCard title="Gateway Pairing" value={mqtt.gatewayPairing ? 'Aktif' : 'Standby'} description={`${settings.gatewayTopic}/cmd/gateway/pair/start`} />
-      </section>
-    </div>
-  )
-}
-
 function ControlPanel({ settings, mqtt, lampIds, groupIds, publishLamp, publishGroup }) {
   return (
-    <div className="space-y-6">
-      <section>
-        <SectionHeader
-          eyebrow="Virtual Lamp"
-          title="Kontrol Lampu Virtual"
-          description="ON/OFF dan dimming 0-255. State real-time dibaca dari topic state lamp."
-        />
-        <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          {lampIds.map((id) => (
-            <LampCard
-              key={id}
-              id={id}
-              name={getLampName(settings, id)}
-              state={mqtt.lampStates[id]}
-              onSet={(value) => publishLamp(id, value)}
-            />
-          ))}
-        </div>
-      </section>
-
-      <section>
-        <SectionHeader
-          eyebrow="Group"
-          title="Kontrol Grup Lampu"
-          description="Kirim satu command untuk semua lampu dalam grup virtual."
-        />
-        <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          {groupIds.map((id) => (
-            <GroupCard key={id} id={id} name={getGroupName(settings, id)} state={mqtt.groupStates[id]} onSet={(value) => publishGroup(id, value)} />
-          ))}
-        </div>
-      </section>
-
+    <div className="grid gap-4 xl:grid-cols-[1fr_1fr]">
+      <SingleLampControl settings={settings} mqtt={mqtt} lampIds={lampIds} publishLamp={publishLamp} />
+      <SingleGroupControl settings={settings} mqtt={mqtt} groupIds={groupIds} publishGroup={publishGroup} />
+      <div className="xl:col-span-2">
+        <GatewayPairingCard settings={settings} mqtt={mqtt} compact />
+      </div>
+      <div className="xl:col-span-2">
       <NodeControl settings={settings} mqtt={mqtt} />
+      </div>
     </div>
   )
 }
 
-function LampCard({ id, name, state, onSet }) {
+function SingleLampControl({ settings, mqtt, lampIds, publishLamp }) {
+  const [lampId, setLampId] = useState(lampIds[0] || 0)
+  const selectedLampId = clampInteger(lampId, 0, settings.lampCount - 1)
+  const state = mqtt.lampStates[selectedLampId]
   const [value, setValue] = useSyncedLevel(state?.value ?? 0)
   const isOn = state?.on ?? value > 0
 
+  useEffect(() => {
+    setLampId((current) => clampInteger(current, 0, lampIds.at(-1) ?? 0))
+  }, [lampIds])
+
+  const send = (nextValue) => {
+    const level = clampLevel(nextValue)
+    setValue(level)
+    publishLamp(selectedLampId, level)
+  }
+
   return (
-    <article className="glass-card p-3">
-      <div className="flex items-start justify-between gap-3">
+    <article className="glass-card p-4">
+      <div className="flex flex-col gap-3 border-b border-[#d0c5af] pb-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <p className="text-xs text-slate-400">Lamp ID {id}</p>
-          <h3 className="mt-1 text-lg font-semibold text-white">{name}</h3>
+          <p className="technical-label text-xs text-[#735c00]">Virtual Lamp</p>
+          <h3 className="mt-1 text-xl font-semibold text-[#191c1e]">Kontrol Lampu</h3>
+          <p className="mt-1 text-xs text-[#4d4635]">Satu panel untuk semua lampu virtual.</p>
         </div>
-        <span className={`rounded-full px-2 py-1 text-[11px] font-semibold ${isOn ? 'bg-emerald-400/15 text-emerald-200' : 'bg-slate-500/15 text-slate-300'}`}>
+        <span className={`w-fit rounded-full px-2 py-1 text-[11px] font-semibold ${isOn ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
           {isOn ? 'ON' : 'OFF'}
         </span>
+      </div>
+
+      <div className="mt-4 grid gap-4 md:grid-cols-[minmax(220px,0.8fr)_1fr]">
+        <StepperSelect
+          label="Pilih Lampu"
+          value={selectedLampId}
+          min={0}
+          max={lampIds.at(-1) ?? 0}
+          onChange={setLampId}
+          options={lampIds.map((id) => ({ value: id, label: getLampName(settings, id) }))}
+        />
+
+        <div className="rounded border border-[#d0c5af] bg-[#f2f4f6] p-3">
+          <p className="text-xs text-[#4d4635]">Lamp ID {selectedLampId}</p>
+          <h4 className="mt-1 text-lg font-semibold text-[#191c1e]">{getLampName(settings, selectedLampId)}</h4>
+          <div className="mt-2 grid grid-cols-2 gap-2 text-xs text-[#4d4635]">
+            <span>State: <b className="text-[#191c1e]">{isOn ? 'ON' : 'OFF'}</b></span>
+            <span>Value: <b className="text-[#191c1e]">{value}/255</b></span>
+          </div>
+        </div>
       </div>
 
       <LevelBar value={state?.value ?? value} />
 
       <div className="mt-3">
-        <div className="mb-2 flex justify-between text-xs text-slate-400">
+        <div className="mb-2 flex justify-between text-xs text-[#4d4635]">
           <span>Brightness</span>
           <span>{value}/255</span>
         </div>
@@ -1155,28 +2167,65 @@ function LampCard({ id, name, state, onSet }) {
       </div>
 
       <div className="mt-3 grid grid-cols-4 gap-2">
-        <MiniButton onClick={() => { setValue(0); onSet(0) }}>OFF</MiniButton>
-        <MiniButton onClick={() => { setValue(128); onSet(128) }}>50%</MiniButton>
-        <MiniButton onClick={() => { setValue(255); onSet(255) }}>ON</MiniButton>
-        <MiniButton intent="primary" onClick={() => onSet(value)}>Kirim</MiniButton>
+        <MiniButton onClick={() => send(0)}>OFF</MiniButton>
+        <MiniButton onClick={() => send(128)}>50%</MiniButton>
+        <MiniButton onClick={() => send(255)}>ON</MiniButton>
+        <MiniButton intent="primary" onClick={() => send(value)}>Kirim</MiniButton>
       </div>
     </article>
   )
 }
 
-function GroupCard({ id, name, state, onSet }) {
+function SingleGroupControl({ settings, mqtt, groupIds, publishGroup }) {
+  const [groupId, setGroupId] = useState(groupIds[0] || 0)
+  const selectedGroupId = clampInteger(groupId, 0, settings.groupCount - 1)
+  const state = mqtt.groupStates[selectedGroupId]
   const [value, setValue] = useSyncedLevel(state?.value ?? 0)
   const isOn = state?.on ?? value > 0
 
+  useEffect(() => {
+    setGroupId((current) => clampInteger(current, 0, groupIds.at(-1) ?? 0))
+  }, [groupIds])
+
+  const send = (nextValue) => {
+    const level = clampLevel(nextValue)
+    setValue(level)
+    publishGroup(selectedGroupId, level)
+  }
+
   return (
-    <article className="glass-card p-3">
-      <div className="flex items-center justify-between">
+    <article className="glass-card p-4">
+      <div className="flex flex-col gap-3 border-b border-[#d0c5af] pb-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <p className="text-xs text-slate-400">Group ID {id}</p>
-          <h3 className="text-lg font-semibold text-white">{name}</h3>
+          <p className="technical-label text-xs text-[#735c00]">Group</p>
+          <h3 className="mt-1 text-xl font-semibold text-[#191c1e]">Kontrol Grup</h3>
+          <p className="mt-1 text-xs text-[#4d4635]">Satu command untuk grup lampu pilihan.</p>
         </div>
-        <span className={`h-3 w-3 rounded-full ${isOn ? 'bg-emerald-300 shadow-[0_0_18px_#6ee7b7]' : 'bg-slate-600'}`} />
+        <span className={`w-fit rounded-full px-2 py-1 text-[11px] font-semibold ${isOn ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
+          {isOn ? 'ON' : 'OFF'}
+        </span>
       </div>
+
+      <div className="mt-4 grid gap-4 md:grid-cols-[minmax(220px,0.8fr)_1fr]">
+        <StepperSelect
+          label="Pilih Group"
+          value={selectedGroupId}
+          min={0}
+          max={groupIds.at(-1) ?? 0}
+          onChange={setGroupId}
+          options={groupIds.map((id) => ({ value: id, label: getGroupName(settings, id) }))}
+        />
+
+        <div className="rounded border border-[#d0c5af] bg-[#f2f4f6] p-3">
+          <p className="text-xs text-[#4d4635]">Group ID {selectedGroupId}</p>
+          <h4 className="mt-1 text-lg font-semibold text-[#191c1e]">{getGroupName(settings, selectedGroupId)}</h4>
+          <div className="mt-2 grid grid-cols-2 gap-2 text-xs text-[#4d4635]">
+            <span>State: <b className="text-[#191c1e]">{isOn ? 'ON' : 'OFF'}</b></span>
+            <span>Value: <b className="text-[#191c1e]">{value}/255</b></span>
+          </div>
+        </div>
+      </div>
+
       <LevelBar value={state?.value ?? value} compact />
       <input
         type="range"
@@ -1187,9 +2236,9 @@ function GroupCard({ id, name, state, onSet }) {
         className="mt-4 w-full accent-violet-300"
       />
       <div className="mt-3 grid grid-cols-3 gap-2">
-        <MiniButton onClick={() => { setValue(0); onSet(0) }}>OFF</MiniButton>
-        <MiniButton onClick={() => { setValue(255); onSet(255) }}>ON</MiniButton>
-        <MiniButton intent="primary" onClick={() => onSet(value)}>Set</MiniButton>
+        <MiniButton onClick={() => send(0)}>OFF</MiniButton>
+        <MiniButton onClick={() => send(255)}>ON</MiniButton>
+        <MiniButton intent="primary" onClick={() => send(value)}>Set</MiniButton>
       </div>
     </article>
   )
@@ -1231,8 +2280,8 @@ function NodeControl({ settings, mqtt }) {
         description="Gunakan untuk set channel, pairing kinetik per channel, unpair, reboot, dan factory reset node."
       />
 
-      <div className="glass-card mt-4 grid gap-4 p-5 lg:grid-cols-[1fr_1.2fr]">
-        <div className="grid gap-4 sm:grid-cols-2">
+      <div className="glass-card mt-3 grid gap-3 p-4 lg:grid-cols-[1fr_1.2fr]">
+        <div className="grid gap-3 sm:grid-cols-2">
           <OptionStepper label="Role" value={form.role} options={ROLE_OPTIONS} onChange={(value) => update('role', value)} />
           <NumberStepper label="Node ID" value={form.nodeId} min={0} max={255} onChange={(value) => update('nodeId', value)} />
           <NumberStepper label="Channel / Pin" value={form.channel} min={0} max={32} onChange={(value) => update('channel', value)} />
@@ -1242,7 +2291,7 @@ function NodeControl({ settings, mqtt }) {
           </Field>
         </div>
 
-        <div className="grid content-start gap-3 sm:grid-cols-2">
+        <div className="grid content-start gap-2 sm:grid-cols-2">
           <ActionButton onClick={() => sendNode('set', form.channel, asPayload(form.value))}>Set Channel</ActionButton>
           <ActionButton variant="ghost" onClick={sendMultiChannel}>Set Multi Channel JSON</ActionButton>
           <ActionButton variant="ghost" onClick={() => sendNode('pair', form.channel, '')}>Pair Kinetik Channel</ActionButton>
@@ -1368,7 +2417,7 @@ function MappingPanel({ settings, mqtt, lampIds, groupIds }) {
   const targetOptions = Number(rfMap.targetType) === RF_TARGET_TYPES.group ? groupIds : lampIds
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <SectionHeader
         eyebrow="Mapping"
         title="Mapping Lampu Virtual & RF Kinetik"
@@ -1461,13 +2510,13 @@ function MappingPanel({ settings, mqtt, lampIds, groupIds }) {
   )
 }
 
-function GatewayPairingCard({ settings, mqtt }) {
+function GatewayPairingCard({ settings, mqtt, compact = false }) {
   return (
-    <section className="glass-card p-5">
-      <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+    <section className={`glass-card ${compact ? 'p-4' : 'p-5'}`}>
+      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
         <div>
           <p className="technical-label text-sm text-sky-700">Gateway Pairing</p>
-          <h3 className="mt-2 text-2xl font-semibold text-white">Mode Pairing Node Baru</h3>
+          <h3 className={`${compact ? 'mt-1 text-xl' : 'mt-2 text-2xl'} font-semibold text-white`}>Mode Pairing Node Baru</h3>
           <p className="mt-1 text-sm text-slate-400">Status: {mqtt.gatewayPairing ? 'Aktif menerima node baru' : 'Nonaktif'}</p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -1479,9 +2528,11 @@ function GatewayPairingCard({ settings, mqtt }) {
   )
 }
 
-function SettingsPanel({ settings, onApply, onPublishRoomName, onProvisionRoomFromDefault, mqtt }) {
+function SettingsPanel({ settings, onApply, onSaveRoomSettings, onPublishRoomName, onProvisionRoomFromDefault, mqtt }) {
   const [draft, setDraft] = useState(settings)
   const [settingSection, setSettingSection] = useState('room')
+  const [copyStatus, setCopyStatus] = useState('')
+  const [saveStatus, setSaveStatus] = useState('')
 
   useEffect(() => setDraft(settings), [settings])
 
@@ -1515,10 +2566,38 @@ function SettingsPanel({ settings, onApply, onPublishRoomName, onProvisionRoomFr
       return { ...current, baseTopic: topicPrefix, gatewayTopic: topicPrefix }
     })
   }
-  const generateAesKey = () => update('aesKey', generateAesKeyHex())
+  const persistDraft = async (nextDraft, message = 'Menyimpan room ke Supabase...') => {
+    const normalized = normalizeSettings(nextDraft)
+    setDraft(normalized)
+    onApply(normalized)
+    setSaveStatus(message)
+    try {
+      const saved = await onSaveRoomSettings(normalized)
+      setSaveStatus(saved ? 'Room dan AES tersimpan ke Supabase' : 'Room tersimpan lokal, Supabase belum berhasil')
+    } catch (error) {
+      setSaveStatus(`Gagal menyimpan Supabase: ${error.message}`)
+    }
+  }
+
+  const generateAesKey = () => {
+    const nextDraft = normalizeSettings({ ...draft, aesKey: generateAesKeyHex() })
+    persistDraft(nextDraft, 'AES baru dibuat, menyimpan ke Supabase...')
+  }
+  const copyAesKey = async () => {
+    const aesKey = String(draft.aesKey || '').trim()
+    if (!aesKey) {
+      setCopyStatus('AES kosong')
+      return
+    }
+
+    const copied = await copyText(aesKey)
+    setCopyStatus(copied ? 'AES disalin' : 'Copy gagal')
+    window.setTimeout(() => setCopyStatus(''), 1800)
+  }
   const pushAesToRoom = () => {
     const aesKey = String(draft.aesKey || '').replace(/[^a-fA-F0-9]/g, '').slice(0, 32).toUpperCase()
     if (aesKey.length !== 32) return
+    persistDraft({ ...draft, aesKey }, 'Menyimpan AES sebelum push MQTT...')
 
     const targetTopics = new Set([
       draft.baseTopic,
@@ -1554,7 +2633,7 @@ function SettingsPanel({ settings, onApply, onPublishRoomName, onProvisionRoomFr
         description="Perubahan koneksi akan disimpan ke localStorage dan dashboard otomatis reconnect."
       />
 
-      <section className="glass-card p-5">
+      <section className="glass-card p-4">
         <div className="flex flex-wrap gap-2">
           {settingTabs.map((tab) => (
             <button
@@ -1605,7 +2684,11 @@ function SettingsPanel({ settings, onApply, onPublishRoomName, onProvisionRoomFr
         {settingSection === 'security' && (
           <div className="mt-5 grid gap-4 md:grid-cols-2">
             <Field label="AES Key Room" wide>
-              <input className="input font-mono" maxLength="32" value={draft.aesKey} onChange={(event) => update('aesKey', event.target.value)} placeholder="32 hex chars" />
+              <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
+                <input className="input font-mono" maxLength="32" value={draft.aesKey} onChange={(event) => update('aesKey', event.target.value)} placeholder="32 hex chars" />
+                <ActionButton variant="ghost" onClick={copyAesKey}>Copy AES</ActionButton>
+              </div>
+              {copyStatus && <span className="text-xs font-semibold text-[#735c00]">{copyStatus}</span>}
             </Field>
             <InfoCard title="AES Database" value={draft.aesKey ? maskAesKey(draft.aesKey) : 'Kosong'} description="Nilai ini di-load dari database saat room dipilih, lalu bisa di-generate atau dipush ulang." />
             <InfoCard title="Rotate AES" value={draft.aesKey ? 'Ready' : 'Generate dulu'} description="Push AES akan dikirim ke gateway dan semua node aktif." />
@@ -1645,7 +2728,7 @@ function SettingsPanel({ settings, onApply, onPublishRoomName, onProvisionRoomFr
         )}
 
         <div className="mt-6 flex flex-wrap gap-2">
-          <ActionButton onClick={() => { onApply(draft); onPublishRoomName(draft.roomName, draft.gatewayTopic) }}>Simpan & Reconnect</ActionButton>
+          <ActionButton onClick={() => { persistDraft(draft); onPublishRoomName(draft.roomName, draft.gatewayTopic) }}>Simpan & Reconnect</ActionButton>
           <ActionButton variant="ghost" onClick={applyRoomTopic}>Gunakan Topic Nama Room</ActionButton>
           <ActionButton variant="ghost" onClick={() => onProvisionRoomFromDefault(draft)}>Setup Room dari TUS</ActionButton>
           <ActionButton variant="ghost" onClick={generateAesKey}>Generate AES</ActionButton>
@@ -1655,9 +2738,10 @@ function SettingsPanel({ settings, onApply, onPublishRoomName, onProvisionRoomFr
           <ActionButton variant="ghost" onClick={restoreGatewayLimits}>Set 23 Lamp / 7 Group</ActionButton>
           <ActionButton variant="ghost" onClick={() => mqtt.connect()}>Test Reconnect</ActionButton>
         </div>
+        {saveStatus && <p className="mt-3 text-sm font-semibold text-[#735c00]">{saveStatus}</p>}
       </section>
 
-      <section className="glass-card p-5">
+      <section className="glass-card p-4">
         <h3 className="text-xl font-semibold text-white">Provisioning Kamar</h3>
         <div className="mt-4 grid gap-4 lg:grid-cols-[0.9fr_1.1fr]">
           <div className="rounded-lg border border-[#d0c5af] bg-white p-4">

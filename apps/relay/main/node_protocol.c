@@ -3,6 +3,7 @@
 #include "relay_gpio.h"
 #include "radio_link.h"
 #include "digitels_config.h"
+#include "digitels_ota.h"
 #include "app_config.h"
 #include "proto.h"
 #include "cJSON.h"
@@ -218,6 +219,25 @@ static void handle_rotate_aes(cJSON *root) {
     xTaskCreate(delayed_reboot_task, "aes_reboot", 2048, (void *)(uintptr_t)reboot_ms, 8, NULL);
 }
 
+static void publish_ota_status(const char *status, const char *message) {
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "type", "ota_status");
+    cJSON_AddStringToObject(root, "from", "relay");
+    cJSON_AddNumberToObject(root, "id", node_id());
+    cJSON_AddStringToObject(root, "status", status ? status : "");
+    cJSON_AddStringToObject(root, "message", message ? message : "");
+
+    char *msg = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!msg) return;
+
+    if (s_gw_paired) radio_link_send_queued(s_gw_mac, msg, true);
+    if (s_lcd_paired && (!s_gw_paired || !mac_equal(s_lcd_mac, s_gw_mac))) {
+        radio_link_send_queued(s_lcd_mac, msg, true);
+    }
+    cJSON_free(msg);
+}
+
 static void execute_cmd(const char *cmd, cJSON *root) {
     if (strcmp(cmd, "set") == 0) {
         cJSON *p_item = cJSON_GetObjectItem(root, "p");
@@ -250,6 +270,8 @@ static void execute_cmd(const char *cmd, cJSON *root) {
         esp_restart();
     } else if (strcmp(cmd, "rotate_aes") == 0) {
         handle_rotate_aes(root);
+    } else if (strcmp(cmd, "ota_start") == 0 || strcmp(cmd, "ota") == 0) {
+        digitels_ota_start_from_json(root);
     } else if (strcmp(cmd, "factory_reset") == 0) {
         node_storage_factory_reset();
         esp_restart();
@@ -399,6 +421,14 @@ void node_protocol_init(void) {
         s_lcd_paired = true;
     }
     node_storage_load_rf(s_rf_routes);
+
+    digitels_ota_context_t ota_ctx = {
+        .role = DIGITELS_DEVICE_RELAY,
+        .role_name = "relay",
+        .node_id = node_id(),
+        .status_cb = publish_ota_status,
+    };
+    digitels_ota_init(&ota_ctx);
 }
 
 void node_protocol_start(void) {

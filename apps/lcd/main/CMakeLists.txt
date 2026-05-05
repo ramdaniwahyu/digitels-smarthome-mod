@@ -11,6 +11,8 @@ idf_component_register(
         radio_link
         storage_port
         crypto_port
+        ota_manager
+        app_update
         
         esp_wifi
         esp_event

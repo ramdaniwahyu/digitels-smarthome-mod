@@ -17,4 +17,6 @@ idf_component_register(
         esp_netif
         nvs_flash
         cjson
+        ota_manager
+        app_update
 )

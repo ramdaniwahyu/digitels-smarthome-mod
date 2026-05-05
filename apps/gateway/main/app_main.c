@@ -16,6 +16,7 @@
 #include "esp_wifi.h"
 #include "esp_sntp.h"
 #include "esp_event.h"
+#include "esp_ota_ops.h"
 #include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -101,6 +102,7 @@ static void wifi_event_handler(void* arg, esp_event_base_t event_base, int32_t e
 
 void app_main(void) {
     printf("[GW] boot\n");
+    esp_ota_mark_app_valid_cancel_rollback();
 
     gw_store_init();
     digitels_config_load(&s_runtime_cfg, DIGITELS_DEVICE_GATEWAY);

@@ -100,6 +100,10 @@ export const topics = {
   gatewayAesRotate(baseTopic = 'TUS') {
     return `${normalizeBaseTopic(baseTopic)}/cmd/gateway/aes/rotate`
   },
+
+  gatewayOtaStart(baseTopic = 'TUS') {
+    return `${normalizeBaseTopic(baseTopic)}/cmd/ota/start`
+  },
 }
 
 export function parseSmartHomeMessage(topic, payloadText, baseTopic = 'TUS', gatewayTopic = 'home') {

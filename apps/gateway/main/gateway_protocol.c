@@ -719,6 +719,24 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
         return;
     }
 
+    if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "ota_status") == 0) {
+        cJSON *jfrom = cJSON_GetObjectItem(root, "from");
+        cJSON *jid = cJSON_GetObjectItem(root, "id");
+        cJSON *jstatus = cJSON_GetObjectItem(root, "status");
+        cJSON *jmessage = cJSON_GetObjectItem(root, "message");
+
+        if (cJSON_IsString(jfrom) && cJSON_IsNumber(jid) && cJSON_IsString(jstatus)) {
+            gw_mqtt_publish_ota_status(
+                jfrom->valuestring,
+                jid->valueint,
+                jstatus->valuestring,
+                cJSON_IsString(jmessage) ? jmessage->valuestring : NULL
+            );
+        }
+        cJSON_Delete(root);
+        return;
+    }
+
     cJSON *jevent = cJSON_GetObjectItem(root, "event");
     if (cJSON_IsString(jevent) && strcmp(jevent->valuestring, "pair_ok") == 0) {
         cJSON *jfrom = cJSON_GetObjectItem(root, "from");
