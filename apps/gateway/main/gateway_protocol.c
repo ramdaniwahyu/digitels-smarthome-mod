@@ -3,7 +3,9 @@
 #include "gateway_routes.h"
 #include "gateway_store.h"
 #include "gateway_mqtt.h"
+#include "gateway_sync.h"
 #include "proto.h"
+#include "lamp_catalog.h"
 #include "app_config.h"
 #include "radio_link.h"
 
@@ -177,7 +179,7 @@ static void protocol_tick_task(void *arg) {
             cJSON_AddStringToObject(resp, "type", "time");
             cJSON_AddStringToObject(resp, "time", t_str);
             cJSON_AddStringToObject(resp, "date", d_str);
-            cJSON_AddBoolToObject(resp, "wifi", true); // assume connected if task is running normally
+            cJSON_AddBoolToObject(resp, "wifi", gw_sync_is_wifi_connected());
             
             char *msg = cJSON_PrintUnformatted(resp);
             cJSON_Delete(resp);
@@ -207,11 +209,13 @@ static void send_lamp_map_resp(const uint8_t *mac, int lamp_id) {
     cJSON_AddNumberToObject(resp, "lamp", lamp_id);
 
     if (lamp_id >= 0 && lamp_id < MAX_LAMPS) {
+        cJSON_AddStringToObject(resp, "name", lamp_catalog_name(lamp_id));
+        cJSON_AddStringToObject(resp, "alias", lamp_catalog_alias(lamp_id));
         cJSON_AddBoolToObject(resp, "assigned", routes[lamp_id].assigned ? 1 : 0);
         cJSON_AddStringToObject(resp, "role", routes[lamp_id].role);
         cJSON_AddNumberToObject(resp, "node", routes[lamp_id].node_id);
         cJSON_AddNumberToObject(resp, "pin", routes[lamp_id].pin);
-        cJSON_AddNumberToObject(resp, "group", routes[lamp_id].group_id);
+        cJSON_AddNumberToObject(resp, "group", routes[lamp_id].assigned ? routes[lamp_id].group_id : lamp_catalog_group(lamp_id));
         cJSON_AddNumberToObject(resp, "state", routes[lamp_id].last_state);
     } else {
         cJSON_AddBoolToObject(resp, "assigned", 0);
@@ -235,11 +239,13 @@ static void broadcast_lamp_map_resp(int lamp_id) {
     cJSON_AddNumberToObject(resp, "lamp", lamp_id);
 
     if (lamp_id >= 0 && lamp_id < MAX_LAMPS) {
+        cJSON_AddStringToObject(resp, "name", lamp_catalog_name(lamp_id));
+        cJSON_AddStringToObject(resp, "alias", lamp_catalog_alias(lamp_id));
         cJSON_AddBoolToObject(resp, "assigned", routes[lamp_id].assigned ? 1 : 0);
         cJSON_AddStringToObject(resp, "role", routes[lamp_id].role);
         cJSON_AddNumberToObject(resp, "node", routes[lamp_id].node_id);
         cJSON_AddNumberToObject(resp, "pin", routes[lamp_id].pin);
-        cJSON_AddNumberToObject(resp, "group", routes[lamp_id].group_id);
+        cJSON_AddNumberToObject(resp, "group", routes[lamp_id].assigned ? routes[lamp_id].group_id : lamp_catalog_group(lamp_id));
         cJSON_AddNumberToObject(resp, "state", routes[lamp_id].last_state);
     } else {
         cJSON_AddBoolToObject(resp, "assigned", 0);
@@ -258,6 +264,21 @@ static void broadcast_lamp_map_resp(int lamp_id) {
     }
 
     free(msg);
+}
+
+static void send_lamp_catalog_resp(const uint8_t *mac) {
+    cJSON *resp = cJSON_CreateObject();
+    cJSON_AddStringToObject(resp, "type", "cfg_resp");
+    cJSON_AddStringToObject(resp, "resp", "lamp_catalog");
+    cJSON_AddNumberToObject(resp, "count", lamp_catalog_count());
+
+    char *msg = proto_print_unformatted(resp);
+    cJSON_Delete(resp);
+
+    if (msg) {
+        radio_link_send_direct(mac, msg);
+        free(msg);
+    }
 }
 
 static void send_node_list_resp(const uint8_t *mac) {
@@ -400,7 +421,7 @@ static void handle_cfg_from_lcd(const uint8_t *mac, cJSON *root) {
                 if (cJSON_IsString(jrole)) strncpy(routes[lamp].role, jrole->valuestring, sizeof(routes[lamp].role) - 1);
                 if (cJSON_IsNumber(jnode)) routes[lamp].node_id = jnode->valueint;
                 if (cJSON_IsNumber(jpin))  routes[lamp].pin = jpin->valueint;
-                if (cJSON_IsNumber(jgrp))  routes[lamp].group_id = jgrp->valueint;
+                routes[lamp].group_id = cJSON_IsNumber(jgrp) ? jgrp->valueint : lamp_catalog_group(lamp);
 
                 gw_store_save_routes(routes, MAX_LAMPS);
                 send_lamp_map_resp(mac, lamp);
@@ -426,11 +447,36 @@ static void handle_cfg_from_lcd(const uint8_t *mac, cJSON *root) {
         return;
     }
 
+    if (strcmp(cmd, "clear_all_lamp_maps") == 0 ||
+        strcmp(cmd, "clear_all_maps") == 0) {
+        memset(routes, 0, sizeof(lamp_route_t) * MAX_LAMPS);
+        gw_store_save_routes(routes, MAX_LAMPS);
+
+        for (int lamp = 0; lamp < MAX_LAMPS; lamp++) {
+            broadcast_lamp_map_resp(lamp);
+            gw_mqtt_publish_lamp_map_state(lamp);
+        }
+
+        cJSON *resp = proto_make_cfg_resp("clear_all_lamp_maps", true);
+        char *msg = proto_print_unformatted(resp);
+        cJSON_Delete(resp);
+        if (msg) {
+            radio_link_send_direct(mac, msg);
+            free(msg);
+        }
+        return;
+    }
+
     if (strcmp(cmd, "get_lamp_map") == 0) {
         cJSON *jlamp = cJSON_GetObjectItem(root, "lamp");
         if (cJSON_IsNumber(jlamp)) {
             send_lamp_map_resp(mac, jlamp->valueint);
         }
+        return;
+    }
+
+    if (strcmp(cmd, "get_lamp_catalog") == 0) {
+        send_lamp_catalog_resp(mac);
         return;
     }
 
@@ -652,6 +698,10 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
 
             if (s_pairing_mode || strcmp(jrole->valuestring, "lcd") == 0) {
                 send_req_to_node(mac, jrole->valuestring, jnode->valueint);
+            }
+
+            if (strcmp(jrole->valuestring, "lcd") == 0) {
+                gw_sync_send_time_to_lcds();
             }
         }
 

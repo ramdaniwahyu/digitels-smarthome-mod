@@ -3,6 +3,7 @@
 #include "nvs.h"
 #include "esp_log.h"
 #include <string.h>
+#include <stdlib.h>
 
 static const char *TAG = "lcd_store";
 
@@ -88,8 +89,19 @@ void lcd_store_load_routes(lamp_route_t *routes, int route_count) {
     nvs_handle_t h;
     if (nvs_open("lcd_routes", NVS_READONLY, &h) != ESP_OK) return;
 
-    size_t required = sizeof(lamp_route_t) * route_count;
-    nvs_get_blob(h, "map", routes, &required);
+    size_t stored_size = 0;
+    if (nvs_get_blob(h, "map", NULL, &stored_size) == ESP_OK && stored_size > 0) {
+        size_t max_size = sizeof(lamp_route_t) * route_count;
+        size_t copy_size = stored_size < max_size ? stored_size : max_size;
+        void *tmp = calloc(1, stored_size);
+        if (tmp) {
+            size_t read_size = stored_size;
+            if (nvs_get_blob(h, "map", tmp, &read_size) == ESP_OK) {
+                memcpy(routes, tmp, copy_size);
+            }
+            free(tmp);
+        }
+    }
     nvs_close(h);
 }
 

@@ -11,11 +11,45 @@ Konvensi penting:
 - Contoh Room 101: digitels/room-101
 - Saat room_name sudah ada, gateway mengabaikan command TUS/home agar command
   antar kamar tidak bentrok.
-- Lamp ID: 0..22
+- Lamp ID: 0..27
 - Group ID: 0..6
 - RF map slot: 0..31
 - Value lamp/group: 0 = OFF, 255 = ON, 254 = TOGGLE, 1..253 = dimming
 - Role node fisik: dimmer, relay, lcd
+
+Katalog lampu gateway:
+- 0  = Living Track / LivTrack
+- 1  = Living Ceiling / LivCeil
+- 2  = Living Wall / LivWall
+- 3  = Living Dining / LivDine
+- 4  = Kitchen Pendant / KitPend
+- 5  = Kitchen Ceiling / KitCeil
+- 6  = Kitchen Wall / KitWall
+- 7  = Balkon Ceiling / BalCeil
+- 8  = Balkon Storage / BalStor
+- 9  = Master Bath Ceiling / MBathCeil
+- 10 = Master Bath Wall / MBathWall
+- 11 = Master Bath Blur / MBathBlur
+- 12 = Master Bedroom Ceiling / MBedCeil
+- 13 = Master Bedroom Track / MBedTrack
+- 14 = Master Bedroom Wall / MBedWall
+- 15 = Master Bedroom Head / MBedHead
+- 16 = Guest Bath Ceiling / GBathCeil
+- 17 = Guest Bath Wall / GBathWall
+- 18 = Guest Bath Blur / GBathBlur
+- 19 = Guest Bedroom Ceiling / GBedCeil
+- 20 = Guest Bedroom Track / GBedTrack
+- 21 = Guest Bedroom Wall / GBedWall
+- 22 = Guest Bedroom Head / GBedHead
+- 23 = Living Track Dining / LivTrackDining
+- 24 = Entrance / Entrance, masuk group Living
+- 25 = Symphony Living / SymphonyLiving, masuk group Living
+- 26 = Symphony Master Bedroom / SymphonyMasterBedroom, masuk group M.Bed
+- 27 = Symphony Guest Bedroom / SymphonyGuestBedroom, masuk group G.Bed
+- Dashboard mengambil daftar nama lampu dari gateway melalui MQTT:
+  digitels/<room_slug>/cmd/gateway/lamp_catalog/get
+  lalu gateway publish:
+  digitels/<room_slug>/state/lamp/catalog
 
 Aturan room_slug:
 - Diambil dari room_name gateway.
@@ -107,6 +141,41 @@ Catatan group saat load memori LCD:
 - Pastikan command mapping memakai ID angka atau alias group yang ada di daftar
   di atas.
 
+Template room Master/Guest di Nextion:
+- Project Nextion lama memakai format:
+  print "prh <id>"
+  printh 0a
+- Kirim saat masuk/menampilkan template Master:
+  print "prh 300"
+  printh 0a
+- Kirim saat masuk/menampilkan template Guest:
+  print "prh 301"
+  printh 0a
+- Object tombol group generik:
+  btRoomBath -> Master = group 3, Guest = group 5
+  btRoomBed  -> Master = group 4, Guest = group 6
+- Text judul opsional:
+  tRoomTitle
+- ID prh tombol group generik:
+  302 = btRoomBath
+  303 = btRoomBed
+- ID prh tombol channel generik:
+  310 = btRoomBathCeil
+  311 = btRoomBathWall
+  312 = btRoomBathBlur
+  320 = btRoomBedCeil
+  321 = btRoomBedTrack
+  322 = btRoomBedWall
+  323 = btRoomBedHead
+- Alias CMD string juga diterima firmware, jika suatu saat event Nextion mau
+  memakai print "CMD:...":
+  CMD:ROOM:MASTER
+  CMD:ROOM:GUEST
+  CMD:GROUP:RoomBath
+  CMD:GROUP:RoomBed
+  CMD:LAMP:RoomBathCeil
+  CMD:LAMP:RoomBedHead
+
 
 ---------------------------------------------------------
 1. MQTT - KONEKSI
@@ -116,8 +185,8 @@ Broker default firmware:
 - URI: mqtt://broker.hivemq.com
 - Port TCP: 1883
 
-Dashboard browser harus memakai MQTT WebSocket:
-- Contoh: ws://broker.hivemq.com:8000/mqtt
+Dashboard browser harus memakai MQTT Secure WebSocket:
+- Contoh: wss://broker.hivemq.com:8884/mqtt
 
 Topic command:
 - digitels/<room_slug>/cmd/...
@@ -381,6 +450,13 @@ Contoh pakai alias group:
 
 Hapus mapping:
 - CMD:UNMAP:<lamp_id_atau_alias>
+
+Hapus semua mapping lokal LCD dan gateway:
+- Format tombol Nextion lama:
+  print "prh 901"
+  printh 0a
+- Alias string:
+  CMD:CLEAR_MAPS
 
 Load mapping dari memori gateway:
 - CMD:GETMAP:<lamp_id_atau_alias>

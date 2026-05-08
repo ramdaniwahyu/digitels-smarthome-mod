@@ -15,14 +15,54 @@ static int s_cached_lamp[MAX_LAMPS];
 static int s_cached_group[MAX_GROUPS];
 static int s_cached_slider_master = -1;
 static int s_cached_slider_guest = -1;
+static bool s_wifi_connected = false;
 
-static void send_to_all_lcd(const char *msg) {
+static void send_to_all_lcd(const char *msg, bool high_priority) {
     for (int i = 0; i < gw_node_count(); i++) {
         node_entry_t *n = gw_node_at(i);
         if (!n || !n->active) continue;
         if (strcmp(n->role, "lcd") == 0) {
-            radio_link_send_queued(n->mac, msg, false);
+            radio_link_send_queued(n->mac, msg, high_priority);
         }
+    }
+}
+
+void gw_sync_set_wifi_connected(bool connected) {
+    s_wifi_connected = connected;
+}
+
+bool gw_sync_is_wifi_connected(void) {
+    return s_wifi_connected;
+}
+
+void gw_sync_send_time_to_lcds(void) {
+    time_t now;
+    struct tm timeinfo;
+    char jam[16];
+    char tgl_short[32];
+    char tgl_long[48];
+
+    time(&now);
+    localtime_r(&now, &timeinfo);
+
+    strftime(jam, sizeof(jam), "%H:%M", &timeinfo);
+    strftime(tgl_short, sizeof(tgl_short), "%d %b %Y", &timeinfo);
+    strftime(tgl_long, sizeof(tgl_long), "%A, %d %B %Y", &timeinfo);
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "type", "time");
+    cJSON_AddStringToObject(root, "time", jam);
+    cJSON_AddStringToObject(root, "jam", jam);
+    cJSON_AddStringToObject(root, "date", tgl_long);
+    cJSON_AddStringToObject(root, "tgl", tgl_short);
+    cJSON_AddBoolToObject(root, "wifi", s_wifi_connected);
+
+    char *msg = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+
+    if (msg) {
+        send_to_all_lcd(msg, false);
+        cJSON_free(msg);
     }
 }
 
@@ -46,7 +86,7 @@ static void sync_task(void *arg) {
                 cJSON_Delete(root);
 
                 if (msg) {
-                    send_to_all_lcd(msg);
+                    send_to_all_lcd(msg, false);
                     cJSON_free(msg);
                 }
             }
@@ -79,7 +119,7 @@ static void sync_task(void *arg) {
                 cJSON_Delete(root);
 
                 if (msg) {
-                    send_to_all_lcd(msg);
+                    send_to_all_lcd(msg, false);
                     cJSON_free(msg);
                 }
             }
@@ -106,7 +146,7 @@ static void sync_task(void *arg) {
             cJSON_Delete(root);
 
             if (msg) {
-                send_to_all_lcd(msg);
+                send_to_all_lcd(msg, false);
                 cJSON_free(msg);
             }
         }
@@ -132,7 +172,7 @@ static void sync_task(void *arg) {
             cJSON_Delete(root);
 
             if (msg) {
-                send_to_all_lcd(msg);
+                send_to_all_lcd(msg, false);
                 cJSON_free(msg);
             }
         }
@@ -153,31 +193,8 @@ static void beacon_task(void *arg) {
 
 static void time_task(void *arg) {
     while (1) {
-        time_t now;
-        struct tm timeinfo;
-        char jam[16];
-        char tgl[32];
-
-        time(&now);
-        localtime_r(&now, &timeinfo);
-
-        strftime(jam, sizeof(jam), "%H:%M", &timeinfo);
-        strftime(tgl, sizeof(tgl), "%d %b %Y", &timeinfo);
-
-        cJSON *root = cJSON_CreateObject();
-        cJSON_AddStringToObject(root, "type", "time");
-        cJSON_AddStringToObject(root, "jam", jam);
-        cJSON_AddStringToObject(root, "tgl", tgl);
-
-        char *msg = cJSON_PrintUnformatted(root);
-        cJSON_Delete(root);
-
-        if (msg) {
-            send_to_all_lcd(msg);
-            cJSON_free(msg);
-        }
-
-        vTaskDelay(pdMS_TO_TICKS(10000));
+        gw_sync_send_time_to_lcds();
+        vTaskDelay(pdMS_TO_TICKS(30000));
     }
 }
 

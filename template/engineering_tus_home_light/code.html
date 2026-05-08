@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+
+<html class="light" lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Engineering TUS</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;900&amp;family=Space+Grotesk:wght@400;600&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+        tailwind.config = {
+            darkMode: "class",
+            theme: {
+                extend: {
+                    "colors": {
+                        "surface": "#f7f9fb",
+                        "surface-container-high": "#e6e8ea",
+                        "on-primary-fixed-variant": "#574500",
+                        "tertiary-fixed-dim": "#b7c8e1",
+                        "on-error-container": "#93000a",
+                        "on-surface": "#191c1e",
+                        "surface-container": "#eceef0",
+                        "on-primary": "#ffffff",
+                        "tertiary-fixed": "#d3e4fe",
+                        "on-primary-fixed": "#241a00",
+                        "on-secondary": "#ffffff",
+                        "on-tertiary-fixed": "#0b1c30",
+                        "inverse-on-surface": "#eff1f3",
+                        "on-background": "#191c1e",
+                        "surface-tint": "#735c00",
+                        "on-primary-container": "#554300",
+                        "on-secondary-fixed-variant": "#3f465c",
+                        "tertiary-container": "#a4b4cd",
+                        "secondary-fixed": "#dae2fd",
+                        "on-tertiary-container": "#36465b",
+                        "tertiary": "#505f76",
+                        "surface-container-low": "#f2f4f6",
+                        "on-secondary-container": "#5c647a",
+                        "on-secondary-fixed": "#131b2e",
+                        "on-tertiary-fixed-variant": "#38485d",
+                        "secondary": "#565e74",
+                        "inverse-primary": "#e9c349",
+                        "on-surface-variant": "#4d4635",
+                        "outline-variant": "#d0c5af",
+                        "secondary-container": "#dae2fd",
+                        "surface-container-highest": "#e0e3e5",
+                        "surface-container-lowest": "#ffffff",
+                        "surface-bright": "#f7f9fb",
+                        "primary-container": "#d4af37",
+                        "surface-dim": "#d8dadc",
+                        "inverse-surface": "#2d3133",
+                        "error-container": "#ffdad6",
+                        "surface-variant": "#e0e3e5",
+                        "outline": "#7f7663",
+                        "primary-fixed": "#ffe088",
+                        "secondary-fixed-dim": "#bec6e0",
+                        "error": "#ba1a1a",
+                        "background": "#f7f9fb",
+                        "primary-fixed-dim": "#e9c349",
+                        "on-error": "#ffffff",
+                        "primary": "#735c00",
+                        "on-tertiary": "#ffffff"
+                    },
+                    "borderRadius": {
+                        "DEFAULT": "0.125rem",
+                        "lg": "0.25rem",
+                        "xl": "0.5rem",
+                        "full": "0.75rem"
+                    },
+                    "spacing": {
+                        "margin-page": "48px",
+                        "stack-lg": "48px",
+                        "stack-md": "24px",
+                        "unit": "8px",
+                        "gutter": "24px",
+                        "stack-sm": "8px",
+                        "container-max": "1440px"
+                    },
+                    "fontFamily": {
+                        "label-caps": ["Inter"],
+                        "h1": ["Space Grotesk"],
+                        "body-md": ["Space Grotesk"],
+                        "body-lg": ["Space Grotesk"],
+                        "h3": ["Space Grotesk"],
+                        "h2": ["Space Grotesk"]
+                    },
+                    "fontSize": {
+                        "label-caps": ["12px", { "lineHeight": "1.4", "letterSpacing": "0.1em", "fontWeight": "700" }],
+                        "h1": ["48px", { "lineHeight": "1.1", "letterSpacing": "-0.02em", "fontWeight": "700" }],
+                        "body-md": ["16px", { "lineHeight": "1.5", "fontWeight": "400" }],
+                        "body-lg": ["18px", { "lineHeight": "1.6", "fontWeight": "400" }],
+                        "h3": ["24px", { "lineHeight": "1.3", "fontWeight": "600" }],
+                        "h2": ["32px", { "lineHeight": "1.2", "letterSpacing": "-0.01em", "fontWeight": "600" }]
+                    }
+                },
+            },
+        }
+    </script>
+</head>
+<body class="bg-background text-on-surface font-body-md text-body-md antialiased min-h-screen flex flex-col">
+<!-- TopNavBar -->
+<nav class="bg-surface-container-lowest font-inter antialiased border-b border-outline-variant sticky top-0 z-50 w-full">
+<div class="flex justify-between items-center px-10 h-16 w-full max-w-container-max mx-auto">
+<div class="text-xl font-bold text-on-surface tracking-tight">
+                Engineering TUS
+            </div>
+<div class="hidden md:flex items-center space-x-gutter h-full">
+<a class="text-primary border-b-2 border-primary h-full flex items-center px-2 hover:text-primary-fixed-dim transition-colors duration-200 ease-in-out font-medium" href="#">Product</a>
+<a class="text-on-surface-variant h-full flex items-center px-2 hover:text-primary transition-colors duration-200 ease-in-out" href="#">Solutions</a>
+<a class="text-on-surface-variant h-full flex items-center px-2 hover:text-primary transition-colors duration-200 ease-in-out" href="#">Pricing</a>
+<a class="text-on-surface-variant h-full flex items-center px-2 hover:text-primary transition-colors duration-200 ease-in-out" href="#">Company</a>
+</div>
+<div class="flex items-center">
+<button class="bg-primary-container text-on-primary-container font-bold px-6 py-2 rounded duration-200 ease-in-out hover:brightness-95">Sign In</button>
+</div>
+</div>
+</nav>
+<main class="flex-grow">
+<!-- Hero Section -->
+<section class="max-w-container-max mx-auto px-10 py-stack-lg md:py-[80px]">
+<div class="grid grid-cols-1 lg:grid-cols-2 gap-gutter items-center">
+<div class="space-y-stack-lg">
+<h1 class="font-h1 text-h1 text-on-surface">Humanized Engineering. <br/><span class="text-primary">Organized Precision.</span></h1>
+<p class="font-body-lg text-body-lg text-on-surface-variant max-w-lg">
+                        We balance the cold precision of technical data with the approachability of a collaborative workplace. Engineering TUS is the digital equivalent of a well-organized engineering workshop, built for teams that value structural integrity and high-utility density.
+                    </p>
+<div class="flex gap-gutter pt-stack-sm">
+<button class="bg-primary text-on-primary font-bold px-6 py-3 rounded hover:brightness-95 transition-all">Hubungi</button>
+<button class="bg-surface-container-lowest text-on-surface border border-outline font-bold px-6 py-3 rounded hover:bg-surface-container-low transition-colors">View Documentation</button>
+</div>
+</div>
+<div class="relative h-[400px] lg:h-[500px] rounded-xl overflow-hidden border border-outline-variant bg-surface-container-high p-2">
+<img alt="Engineers collaborating" class="w-full h-full object-cover rounded-lg" data-alt="A modern engineering workspace showing a diverse team collaborating over digital blueprints. The room is brightly lit with natural light, featuring a minimalist aesthetic with clean lines, white desks, and subtle industrial accents. The mood is focused, professional, and approachable, embodying humanized engineering." src="https://lh3.googleusercontent.com/aida-public/AB6AXuCfE2xv3khcRt2CQSEj_yQ6sEMOgjQRv1oJ0pW26AdC6cZT5oEoPyyJibtU3BulnGvcwJeBOfVdDAiMh1E4_n__BkK20R8d48rE3CmFB72ylaT4G79E0_MWv-NRDGY-M0rbF7E0m55f54wyOIPRG2a7RwfqfsWz9fAQ_YI30rFgE8hTAcmjNw0yL6n6GMqpcohSJMHfzMMLrnxiaRFKuq3P8LXeXLXzL-h--4oNrvXomOME3E_IapPo2YGIs8wKg82qzI6p4cw"/>
+</div>
+</div>
+</section>
+<!-- Team Hierarchy (Bento Grid) -->
+<section class="bg-surface-container-low border-y border-outline-variant py-stack-lg">
+<div class="max-w-container-max mx-auto px-10 space-y-stack-lg">
+<div class="text-center max-w-2xl mx-auto space-y-stack-sm">
+<h2 class="font-h2 text-h2 text-on-surface">Leadership Structure</h2>
+<p class="font-body-md text-body-md text-on-surface-variant">Clear accountability driving technical excellence.</p>
+</div>
+<div class="grid grid-cols-1 md:grid-cols-3 gap-gutter mt-stack-lg">
+<!-- Lead -->
+<div class="md:col-span-3 bg-surface-container-lowest border border-outline-variant rounded-lg p-stack-md flex flex-col md:flex-row items-center gap-gutter shadow-sm">
+<img alt="Director" class="w-24 h-24 rounded-full object-cover border-2 border-outline-variant" data-alt="A professional headshot of a senior engineering director in a bright, modern office setting. They are wearing smart-casual attire, smiling confidently. The lighting is soft and even, highlighting a clean, minimal background that conveys organization and leadership." src="https://lh3.googleusercontent.com/aida-public/AB6AXuBtuXtqsR15sev5I9yFsTqpwgNWdcctUb-uULDnfKKd4Wo1txkImJ-rZ1AwdKapcIU3IItqwqvGogfeIP5UsSVYUEle4laP19N49bbjnI71fLYtlFsnqBkPemEosqWcDKCYj3SqyEQTL4DLOA9tFrO0MmwqazngKUgukJV_YURSd3DJkhNCN4SJQhA869LFRwG0w2F03wKnnHtq8g1oXMk83aSRELyiI8lAVCKZ-_fNFQRIy8Ku6qx_u89Xmj-Kjvr_hzpXqdg"/>
+<div>
+<h3 class="font-h3 text-h3 text-on-surface">Sarah Jenkins</h3>
+<p class="font-body-md text-primary font-semibold mb-2">Director of Engineering</p>
+<p class="font-body-md text-sm text-on-surface-variant">Overseeing architectural integrity and team collaboration across all technical units.</p>
+</div>
+</div>
+<!-- Leads -->
+<div class="bg-surface-container-lowest border border-outline-variant rounded-lg p-stack-md flex flex-col items-center text-center gap-stack-sm shadow-sm hover:border-primary transition-colors">
+<img alt="Lead" class="w-16 h-16 rounded-full object-cover border border-outline-variant" data-alt="Headshot of a female lead engineer in a modern tech office. Professional lighting, neutral grey background, approachable and focused expression." src="https://lh3.googleusercontent.com/aida-public/AB6AXuBr5AQhiZNlk2y7qVWyzuxDKTOzGi2subi1-jgDQrQ0LorHXvxBFahaZ5_BlpgPYlRHFP83m7S_YUZ2htUagDNdl3UbB0J7BCzwMmFAFq7j6CHc5-vOGr-i3wjeoNh8uO3owpa6KLog-z13iQq-de6MmDKyjqjbQb2u7i680RdAMDIJ343YE23F1QBsJncjSA2xCATqJS3eG1q2G1UB5IXMu6YaSRwvQdZ-FUAWokicCFJD_K2Y9HS001ZjjggSnOD6DxQNYHY"/>
+<div>
+<h4 class="font-body-md text-body-md font-semibold text-on-surface">Elena Rostova</h4>
+<p class="font-label-caps text-label-caps text-outline uppercase">Frontend Lead</p>
+</div>
+</div>
+<div class="bg-surface-container-lowest border border-outline-variant rounded-lg p-stack-md flex flex-col items-center text-center gap-stack-sm shadow-sm hover:border-primary transition-colors">
+<img alt="Lead" class="w-16 h-16 rounded-full object-cover border border-outline-variant" data-alt="Headshot of a male systems architect in a well-lit studio. Professional, smart-casual dress, serious but friendly demeanor, white background." src="https://lh3.googleusercontent.com/aida-public/AB6AXuAWuSqpLryu30slW3ATeCkpTnsNVlf6FhhttFu-OsWyqd4gWgu8aBqrOiQr3i1Mj2gmxXbduJoEK1hET-01-LQT_HTwVPuxk_jvCe9Lr_zCq8XV5JoObUJOyvLaZocgni4JmHXZ38BDYaWWyBKVPTFNZRuTtMOk9hAfOPqVzvKoaa3AvRntFNs4UEjBAI7SB963MhfQeTWC1f6ljThegG48Tf1P05UCMayYSxNF9ZuamufIcSzc6ty4yb3-Il-Xq3JX0ePIcho"/>
+<div>
+<h4 class="font-body-md text-body-md font-semibold text-on-surface">Marcus Chen</h4>
+<p class="font-label-caps text-label-caps text-outline uppercase">Systems Architect</p>
+</div>
+</div>
+<div class="bg-surface-container-lowest border border-outline-variant rounded-lg p-stack-md flex flex-col items-center text-center gap-stack-sm shadow-sm hover:border-primary transition-colors">
+<img alt="Lead" class="w-16 h-16 rounded-full object-cover border border-outline-variant" data-alt="Headshot of a male devops lead with a neat beard, in a modern workspace. Natural light, subtle technical elements in the blurred background." src="https://lh3.googleusercontent.com/aida-public/AB6AXuD5DkYtKAxHbIQn0vdDRzaBUCDsvIv53gCQ_vhGzqK2euhjcVU8ZRa3dMrYisUjJkdiI_bg3ouj31B5R8xWj02P0whiSqJEIX1QrzNqeuhKllLnwny5eegV8wCFj7UA2p94nozjGqqPbeCQEdPG5gT_sb2nLuA7GB4dUYEBxKrfVFpiydhIHWgHViVoEwoiRSV1fr6DcCzicLPMlOu4mwVTEdBjSKmcD6oIwLIQFv4WS5iVPVQoKuON10W0oypjYI50zltwu64"/>
+<div>
+<h4 class="font-body-md text-body-md font-semibold text-on-surface">David Kim</h4>
+<p class="font-label-caps text-label-caps text-outline uppercase">DevOps Lead</p>
+</div>
+</div>
+</div>
+</div>
+</section>
+<!-- Schedule Section -->
+<section class="max-w-container-max mx-auto px-10 py-stack-lg">
+<div class="bg-surface-container-lowest border border-outline-variant rounded-xl overflow-hidden flex flex-col lg:flex-row shadow-sm">
+<div class="lg:w-1/3 border-b lg:border-b-0 lg:border-r border-outline-variant p-stack-md flex flex-col justify-center bg-surface-container-low">
+<span class="material-symbols-outlined text-primary text-4xl mb-stack-sm">calendar_today</span>
+<h2 class="font-h2 text-h2 text-on-surface mb-unit">Release Schedule</h2>
+<p class="font-body-md text-sm text-on-surface-variant mb-stack-md">Track upcoming deployments, maintenance windows, and feature rollouts.</p>
+<button class="bg-primary text-on-primary font-bold px-4 py-2 rounded text-sm self-start hover:brightness-95">View Full Calendar</button>
+</div>
+<div class="lg:w-2/3 p-2 bg-surface-container">
+<img alt="Calendar interface placeholder" class="w-full h-[300px] object-cover rounded border border-outline-variant" data-alt="A clean, abstract representation of a digital calendar interface or project timeline. The visual style is minimal and corporate modern, using a light mode palette of crisp whites, soft slate grays, and precise geometric lines. Subtle data visualization elements suggest scheduling without being cluttered." src="https://lh3.googleusercontent.com/aida-public/AB6AXuABq5BHBGDo-iyJOcrZog06vsS-PIYZ2eap13baDbtgmV_mEDuQV3V0skFE-YifdfzPprsnQdoBlBCyCgDg6wQSJH6kdilXXu_HjcEc887Ir-gSOK_NgwBpp_ZhkDflgUKbcYPBcYfjLTNgLU_9WP3rpM8QjWUHdhwqss3oJKNWN3qPJEpjEVmU5_DpUHY2x6rHtEh62p1DkwnbBNVhRDV7Vbl4l1oHww9U4LTsyBWhNCfuQ8wJQwbQUaLCYYs8fUsW_UmOz-4"/>
+</div>
+</div>
+</section>
+<!-- Overhandle Tasks (Board Layout) -->
+<section class="bg-surface-container-low border-t border-outline-variant py-stack-lg">
+<div class="max-w-container-max mx-auto px-10">
+<div class="flex items-center gap-stack-sm mb-stack-md border-b border-outline-variant pb-stack-sm">
+<span class="material-symbols-outlined text-outline">engineering</span>
+<h2 class="font-h3 text-h3 text-on-surface">Overhandle Tasks</h2>
+<span class="bg-surface-container-high text-on-surface px-3 py-1 rounded-full font-label-caps text-label-caps ml-auto">Public Board</span>
+</div>
+<div class="grid grid-cols-1 md:grid-cols-3 gap-gutter">
+<!-- Column 1 -->
+<div class="space-y-stack-md">
+<h4 class="font-label-caps text-label-caps text-outline uppercase tracking-wider mb-stack-sm">Pending Handover</h4>
+<div class="bg-surface-container-lowest border border-outline-variant rounded p-stack-md shadow-sm hover:border-primary transition-colors cursor-pointer group">
+<div class="flex justify-between items-start mb-2">
+<span class="bg-primary-container text-on-primary-container font-label-caps text-[10px] px-2 py-1 rounded-full">High Priority</span>
+<span class="material-symbols-outlined text-outline text-sm group-hover:text-primary">more_horiz</span>
+</div>
+<h5 class="font-body-md text-body-md font-semibold text-on-surface mb-1">Database Migration Auth</h5>
+<p class="font-body-md text-sm text-on-surface-variant mb-3 line-clamp-2">Transfer ownership of the new auth cluster credentials to the security team.</p>
+<div class="flex items-center gap-2 pt-2 border-t border-outline-variant">
+<img alt="User" class="w-6 h-6 rounded-full" data-alt="Small avatar headshot of a male developer" src="https://lh3.googleusercontent.com/aida-public/AB6AXuACHq_JPtyyazANqCsqDmAxYgCLCUeo7l1-ONMk1QNVsLxChgVQs_8miviyJoppJ871t3v_FKnKIim_qHepXir5Sxm-qXxNWfhO77rXQcWC6PasnBO3PXlM2nvLNeZt5abXFbwkjwKujdn6tcViY4LvCkFY3Gxuvys3O5fwASGglHr-r0Ypy-kLFRRaxXWpWPUx9lrWkT8PQRezbflB36ZJ7YJFbX4itL4s7n4vd4IRiAznmqRvv2ilJtG9RHWRHolZ640aoP4"/>
+<span class="font-body-md text-[11px] text-outline">TUS-4092</span>
+</div>
+</div>
+<div class="bg-surface-container-lowest border border-outline-variant rounded p-stack-md shadow-sm hover:border-primary transition-colors cursor-pointer">
+<div class="flex justify-between items-start mb-2">
+<span class="bg-surface-container-high text-on-surface font-label-caps text-[10px] px-2 py-1 rounded-full">Routine</span>
+</div>
+<h5 class="font-body-md text-body-md font-semibold text-on-surface mb-1">Update CI/CD Pipelines</h5>
+<p class="font-body-md text-sm text-on-surface-variant mb-3 line-clamp-2">Review and merge staging pipeline configurations for Q3 release.</p>
+<div class="flex items-center gap-2 pt-2 border-t border-outline-variant">
+<span class="font-body-md text-[11px] text-outline">TUS-4105</span>
+</div>
+</div>
+</div>
+<!-- Column 2 -->
+<div class="space-y-stack-md">
+<h4 class="font-label-caps text-label-caps text-outline uppercase tracking-wider mb-stack-sm">In Progress</h4>
+<div class="bg-surface-container-lowest border border-outline-variant rounded p-stack-md shadow-md border-l-4 border-l-primary">
+<div class="flex justify-between items-start mb-2">
+<span class="bg-tertiary-container text-on-tertiary-container font-label-caps text-[10px] px-2 py-1 rounded-full">Active</span>
+</div>
+<h5 class="font-body-md text-body-md font-semibold text-on-surface mb-1">Frontend Asset Optimization</h5>
+<p class="font-body-md text-sm text-on-surface-variant mb-3 line-clamp-2">Compressing SVG assets and updating Webpack configuration for dashboard.</p>
+<div class="flex items-center gap-2 pt-2 border-t border-outline-variant">
+<img alt="User" class="w-6 h-6 rounded-full" data-alt="Small avatar headshot of a female developer" src="https://lh3.googleusercontent.com/aida-public/AB6AXuDFn99aqFjVK126YPi0IxX6dqk9QbUoZK_yYR3bGsQn8VRx71wzbunN6vJEKpOyfIAcBGJvkFt5WexOyH6W_4EEql7wjzxDI6kp4ZvPXURqoyiRSlCb0PjU-aoaql8iF7BGT1xg3EnnrkDl7o22tiL3DI7ZcZMm4js1byxI_jxAcSeDLk6e_fmkC-B4TUG36E8NdWIF4dLO1dlJxFVGZ7DVqavaC1ZO-lrIQvD5kFaYEocxUBAQu4kkI7r7A4f-Bt7d9Gt-dek"/>
+<span class="font-body-md text-[11px] text-outline">TUS-4088</span>
+</div>
+</div>
+</div>
+<!-- Column 3 -->
+<div class="space-y-stack-md">
+<h4 class="font-label-caps text-label-caps text-outline uppercase tracking-wider mb-stack-sm">Completed</h4>
+<div class="bg-surface-container border border-outline-variant rounded p-stack-md opacity-75">
+<div class="flex justify-between items-start mb-2">
+<span class="bg-secondary text-on-secondary font-label-caps text-[10px] px-2 py-1 rounded-full">Done</span>
+</div>
+<h5 class="font-body-md text-body-md font-semibold text-on-surface-variant mb-1 line-through">Legacy API Deprecation</h5>
+<div class="flex items-center gap-2 pt-2 border-t border-outline-variant mt-3">
+<span class="font-body-md text-[11px] text-outline">TUS-4001</span>
+</div>
+</div>
+</div>
+</div>
+</div>
+</section>
+</main>
+<!-- Footer -->
+<footer class="bg-surface-container-lowest font-inter text-xs text-on-surface-variant full-width border-t border-outline-variant mt-auto">
+<div class="w-full py-8 px-10 flex flex-col md:flex-row justify-between items-center max-w-container-max mx-auto">
+<div class="mb-4 md:mb-0 font-medium">
+                © 2024 Engineering TUS. All rights reserved.
+            </div>
+<div class="flex space-x-6">
+<a class="text-on-surface-variant hover:text-primary hover:underline transition-colors" href="#">Privacy Policy</a>
+<a class="text-on-surface-variant hover:text-primary hover:underline transition-colors" href="#">Terms of Service</a>
+<a class="text-on-surface-variant hover:text-primary hover:underline transition-colors" href="#">Contact</a>
+</div>
+</div>
+</footer>
+</body></html>

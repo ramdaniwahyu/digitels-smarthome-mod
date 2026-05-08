@@ -7,6 +7,7 @@
 #include "digitels_ota.h"
 #include "proto.h"
 #include "proto_defs.h"
+#include "lamp_catalog.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_system.h"
@@ -18,11 +19,25 @@
 #endif
 
 #define SLIDER_MIDDLE_VALUE 128
-#define LCD_ACK_TIMEOUT_MS 180
+#define LCD_ACK_TIMEOUT_MS 350
 #define LCD_ACK_RETRY_MAX 3
 #define HMI_CMD_LAMP_BASE 100
 #define HMI_CMD_GROUP_BASE 200
+#define WIFI_ICON_PIC_OFF 14
+#define WIFI_ICON_PIC_ON 15
+#define HMI_CMD_ROOM_MASTER 300
+#define HMI_CMD_ROOM_GUEST 301
+#define HMI_CMD_ROOM_GROUP_BATH 302
+#define HMI_CMD_ROOM_GROUP_BED 303
+#define HMI_CMD_ROOM_BATH_CEIL 310
+#define HMI_CMD_ROOM_BATH_WALL 311
+#define HMI_CMD_ROOM_BATH_BLUR 312
+#define HMI_CMD_ROOM_BED_CEIL 320
+#define HMI_CMD_ROOM_BED_TRACK 321
+#define HMI_CMD_ROOM_BED_WALL 322
+#define HMI_CMD_ROOM_BED_HEAD 323
 #define HMI_CMD_SYNC 900
+#define HMI_CMD_CLEAR_ALL_MAPS 901
 
 static const char *TAG = "lcd_logic";
 static uint8_t s_gw_mac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}; 
@@ -35,6 +50,7 @@ static int s_node_count = 0;
 static lamp_route_t s_routes[MAX_LAMPS];
 static int8_t s_lamp_display_state[MAX_LAMPS];
 static int8_t s_group_display_state[MAX_GROUPS];
+static bool s_room_context_master = true;
 static bool s_node_pairing_mode = false;
 static uint32_t s_node_pairing_timeout = 0;
 static uint16_t s_lcd_msg_counter = 1;
@@ -88,6 +104,17 @@ static const button_alias_t s_lamp_aliases[] = {
     {"GBedTrack", "btGBedTrack", 20},
     {"GBedWall", "btGBedWall", 21},
     {"GBedHead", "btGBedHead", 22},
+    {"LivTrackDining", "btLivTrackDining", 23},
+    {"Entrance", "btEntrance", 24},
+    {"SymphonyLiving", "btSymphonyLiving", 25},
+    {"SymphonyMasterBedroom", "btSymphonyMasterBedroom", 26},
+    {"SymphonyGuestBedroom", "btSymphonyGuestBedroom", 27},
+    {"ShymponiLiving", "btSymphonyLiving", 25},
+    {"ShymponiMasterBedroom", "btSymphonyMasterBedroom", 26},
+    {"ShymponiGuestBedroom", "btSymphonyGuestBedroom", 27},
+    {"SyhmponiLiving", "btSymphonyLiving", 25},
+    {"SyhmponiMasterBedroom", "btSymphonyMasterBedroom", 26},
+    {"SyhmponiGuestBedroom", "btSymphonyGuestBedroom", 27},
 };
 
 static const button_alias_t s_group_aliases[] = {
@@ -132,6 +159,49 @@ static const char *s_group_display_names[MAX_GROUPS] = {
     "G.Bed",
 };
 
+static bool str_eq_any3(const char *value, const char *a, const char *b, const char *c) {
+    if (!value) return false;
+    return (a && strcmp(value, a) == 0) ||
+           (b && strcmp(value, b) == 0) ||
+           (c && strcmp(value, c) == 0);
+}
+
+static bool is_room_bath_alias(const char *value) {
+    return str_eq_any3(value, "RoomBath", "Bath", "btRoomBath");
+}
+
+static bool is_room_bed_alias(const char *value) {
+    return str_eq_any3(value, "RoomBed", "Bed", "btRoomBed");
+}
+
+static bool is_room_bath_ceil_alias(const char *value) {
+    return str_eq_any3(value, "RoomBathCeil", "BathCeil", "btRoomBathCeil");
+}
+
+static bool is_room_bath_wall_alias(const char *value) {
+    return str_eq_any3(value, "RoomBathWall", "BathWall", "btRoomBathWall");
+}
+
+static bool is_room_bath_blur_alias(const char *value) {
+    return str_eq_any3(value, "RoomBathBlur", "BathBlur", "btRoomBathBlur");
+}
+
+static bool is_room_bed_ceil_alias(const char *value) {
+    return str_eq_any3(value, "RoomBedCeil", "BedCeil", "btRoomBedCeil");
+}
+
+static bool is_room_bed_track_alias(const char *value) {
+    return str_eq_any3(value, "RoomBedTrack", "BedTrack", "btRoomBedTrack");
+}
+
+static bool is_room_bed_wall_alias(const char *value) {
+    return str_eq_any3(value, "RoomBedWall", "BedWall", "btRoomBedWall");
+}
+
+static bool is_room_bed_head_alias(const char *value) {
+    return str_eq_any3(value, "RoomBedHead", "BedHead", "btRoomBedHead");
+}
+
 static const button_alias_t *find_alias_entry(const button_alias_t *aliases, int count, int id) {
     for (int i = 0; i < count; i++) {
         if (aliases[i].id == id) return &aliases[i];
@@ -156,10 +226,54 @@ static int parse_alias_id(const button_alias_t *aliases, int count, const char *
     return -1;
 }
 
+static int parse_group_id(const char *value) {
+    if (is_room_bath_alias(value)) return s_room_context_master ? 3 : 5;
+    if (is_room_bed_alias(value)) return s_room_context_master ? 4 : 6;
+
+    return parse_alias_id(s_group_aliases, sizeof(s_group_aliases) / sizeof(s_group_aliases[0]), value);
+}
+
+static int parse_lamp_id(const char *value) {
+    if (is_room_bath_ceil_alias(value)) return s_room_context_master ? 9 : 16;
+    if (is_room_bath_wall_alias(value)) return s_room_context_master ? 10 : 17;
+    if (is_room_bath_blur_alias(value)) return s_room_context_master ? 11 : 18;
+    if (is_room_bed_ceil_alias(value)) return s_room_context_master ? 12 : 19;
+    if (is_room_bed_track_alias(value)) return s_room_context_master ? 13 : 20;
+    if (is_room_bed_wall_alias(value)) return s_room_context_master ? 14 : 21;
+    if (is_room_bed_head_alias(value)) return s_room_context_master ? 15 : 22;
+
+    int lamp_id = parse_alias_id(s_lamp_aliases, sizeof(s_lamp_aliases) / sizeof(s_lamp_aliases[0]), value);
+    if (lamp_id >= 0) return lamp_id;
+    return lamp_catalog_find_id(value);
+}
+
+static int room_group_id_from_hmi(int id) {
+    if (id == HMI_CMD_ROOM_GROUP_BATH) return s_room_context_master ? 3 : 5;
+    if (id == HMI_CMD_ROOM_GROUP_BED) return s_room_context_master ? 4 : 6;
+    return -1;
+}
+
+static int room_lamp_id_from_hmi(int id) {
+    if (id == HMI_CMD_ROOM_BATH_CEIL) return s_room_context_master ? 9 : 16;
+    if (id == HMI_CMD_ROOM_BATH_WALL) return s_room_context_master ? 10 : 17;
+    if (id == HMI_CMD_ROOM_BATH_BLUR) return s_room_context_master ? 11 : 18;
+    if (id == HMI_CMD_ROOM_BED_CEIL) return s_room_context_master ? 12 : 19;
+    if (id == HMI_CMD_ROOM_BED_TRACK) return s_room_context_master ? 13 : 20;
+    if (id == HMI_CMD_ROOM_BED_WALL) return s_room_context_master ? 14 : 21;
+    if (id == HMI_CMD_ROOM_BED_HEAD) return s_room_context_master ? 15 : 22;
+    return -1;
+}
+
 static const char *group_display_name(int group_id) {
     if (group_id < 0 || group_id >= MAX_GROUPS) return "Kosong";
     return s_group_display_names[group_id];
 }
+
+static void sync_all_hmi_state(void);
+static void clear_map_fields_display(void);
+static void clear_all_local_maps(void);
+static void update_lamp_button_display(int lamp_id, int on);
+static void update_group_button_display(int group_id, int on);
 
 static void send_hmi_button_value(const char *name, int value) {
     if (!name || name[0] == '\0') return;
@@ -169,6 +283,18 @@ static void send_hmi_button_value(const char *name, int value) {
     nextion_send_cmd(cmd_buf);
     snprintf(cmd_buf, sizeof(cmd_buf), "ref %s", name);
     nextion_send_cmd(cmd_buf);
+}
+
+static void update_room_context_display(void) {
+    char cmd_buf[96];
+    snprintf(cmd_buf, sizeof(cmd_buf), "tRoomTitle.txt=\"%s\"", s_room_context_master ? "Master" : "Guest");
+    nextion_send_cmd(cmd_buf);
+}
+
+static void set_room_context(bool master) {
+    s_room_context_master = master;
+    update_room_context_display();
+    sync_all_hmi_state();
 }
 
 static bool mac_equal(const uint8_t *a, const uint8_t *b) {
@@ -270,6 +396,23 @@ static bool send_json_with_ack(const uint8_t *mac, cJSON *root) {
     return ok;
 }
 
+static void clear_all_maps_local_and_gateway(void) {
+    bool sent = false;
+
+    if (s_gw_paired) {
+        cJSON *cmd = cJSON_CreateObject();
+        if (cmd) {
+            cJSON_AddStringToObject(cmd, "type", "cfg");
+            cJSON_AddStringToObject(cmd, "cmd", "clear_all_lamp_maps");
+            sent = send_json_with_ack(s_gw_mac, cmd);
+            cJSON_Delete(cmd);
+        }
+    }
+
+    clear_all_local_maps();
+    nextion_log(sent ? "Semua map dihapus" : "Map lokal dihapus");
+}
+
 static void delayed_reboot_task(void *arg) {
     uint32_t delay_ms = (uint32_t)(uintptr_t)arg;
     vTaskDelay(pdMS_TO_TICKS(delay_ms));
@@ -315,7 +458,7 @@ static void publish_ota_status(const char *status, const char *message) {
     cJSON_Delete(root);
     if (!msg) return;
 
-    if (s_gw_paired) radio_link_send_queued(s_gw_mac, msg, true);
+    if (s_gw_paired) radio_link_send_queued(s_gw_mac, msg, false);
     free(msg);
 }
 
@@ -332,7 +475,7 @@ static void retry_pending_tick(void) {
                 continue;
             }
 
-            if (radio_link_send_queued(s_pending[i].mac, s_pending[i].msg, true)) {
+            if (radio_link_send_queued(s_pending[i].mac, s_pending[i].msg, false)) {
                 s_pending[i].last_send_ms = now;
                 s_pending[i].retry++;
                 ESP_LOGW(TAG, "Retry command LCD id=%u percobaan=%u", s_pending[i].id, s_pending[i].retry);
@@ -374,6 +517,23 @@ static void update_room_name_display(const char *name) {
     char cmd_buf[96];
     snprintf(cmd_buf, sizeof(cmd_buf), "t2.txt=\"%s\"", name);
     nextion_send_cmd(cmd_buf);
+    snprintf(cmd_buf, sizeof(cmd_buf), "tRoomName.txt=\"%s\"", name);
+    nextion_send_cmd(cmd_buf);
+    snprintf(cmd_buf, sizeof(cmd_buf), "tRoom.txt=\"%s\"", name);
+    nextion_send_cmd(cmd_buf);
+}
+
+static void clear_all_local_maps(void) {
+    memset(s_routes, 0, sizeof(s_routes));
+    lcd_store_save_routes(s_routes, MAX_LAMPS);
+    clear_map_fields_display();
+
+    for (int lamp = 0; lamp < MAX_LAMPS; lamp++) {
+        update_lamp_button_display(lamp, 0);
+    }
+    for (int group = 0; group < MAX_GROUPS; group++) {
+        update_group_button_display(group, 0);
+    }
 }
 
 static void request_room_name_from_gateway(void) {
@@ -387,7 +547,7 @@ static void request_room_name_from_gateway(void) {
     cJSON_Delete(cmd);
 
     if (msg) {
-        radio_link_send_queued(s_gw_mac, msg, true);
+        radio_link_send_queued(s_gw_mac, msg, false);
         free(msg);
     }
 }
@@ -408,7 +568,7 @@ static void request_lamp_map_from_gateway(int lamp_id, bool show_on_response) {
     cJSON_Delete(cmd);
 
     if (msg) {
-        radio_link_send_queued(s_gw_mac, msg, true);
+        radio_link_send_queued(s_gw_mac, msg, show_on_response);
         free(msg);
     }
 }
@@ -440,7 +600,7 @@ static void sync_route_to_gateway(int lamp_id) {
     char *msg = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     if (msg) {
-        radio_link_send_queued(s_gw_mac, msg, true);
+        radio_link_send_queued(s_gw_mac, msg, false);
         free(msg);
     }
 }
@@ -488,13 +648,9 @@ static void set_group_state_local_if_valid(int group_id, int value);
 static void set_lamp_state_local_if_valid(int lamp_id, int value);
 static void sync_all_hmi_state(void);
 static bool handle_hmi_command_id(int id);
+static void clear_all_maps_local_and_gateway(void);
 
 static bool send_group_value(int group_id, int value) {
-    if (send_control_to_gateway("group", group_id, value)) {
-        set_group_state_local(group_id, value);
-        return true;
-    }
-
     bool any = false;
     bool sent[MAX_LAMPS];
     memset(sent, 0, sizeof(sent));
@@ -546,6 +702,13 @@ static bool send_group_value(int group_id, int value) {
 
     if (any) set_group_state_local(group_id, value);
 
+    if (any) return true;
+
+    if (send_control_to_gateway("group", group_id, value)) {
+        set_group_state_local(group_id, value);
+        return true;
+    }
+
     return any;
 }
 
@@ -579,14 +742,18 @@ static bool send_route_value(const lamp_route_t *route, int value) {
 static bool send_lamp_value(int lamp_id, int value) {
     if (lamp_id < 0 || lamp_id >= MAX_LAMPS || !s_routes[lamp_id].assigned) return false;
 
+    bool ok = send_route_value(&s_routes[lamp_id], value);
+    if (ok) {
+        set_route_state_local(lamp_id, value);
+        return true;
+    }
+
     if (send_control_to_gateway("lamp", lamp_id, value)) {
         set_route_state_local(lamp_id, value);
         return true;
     }
 
-    bool ok = send_route_value(&s_routes[lamp_id], value);
-    if (ok) set_route_state_local(lamp_id, value);
-    return ok;
+    return false;
 }
 
 static int group_toggle_value(int group_id) {
@@ -615,6 +782,25 @@ static void update_lamp_button_display(int lamp_id, int on) {
         snprintf(name_buf, sizeof(name_buf), "btLamp%d", lamp_id);
         send_hmi_button_value(name_buf, val);
     }
+
+    if (s_room_context_master) {
+        if (lamp_id == 9) send_hmi_button_value("btRoomBathCeil", val);
+        if (lamp_id == 10) send_hmi_button_value("btRoomBathWall", val);
+        if (lamp_id == 11) send_hmi_button_value("btRoomBathBlur", val);
+        if (lamp_id == 12) send_hmi_button_value("btRoomBedCeil", val);
+        if (lamp_id == 13) send_hmi_button_value("btRoomBedTrack", val);
+        if (lamp_id == 14) send_hmi_button_value("btRoomBedWall", val);
+        if (lamp_id == 15) send_hmi_button_value("btRoomBedHead", val);
+    } else {
+        if (lamp_id == 16) send_hmi_button_value("btRoomBathCeil", val);
+        if (lamp_id == 17) send_hmi_button_value("btRoomBathWall", val);
+        if (lamp_id == 18) send_hmi_button_value("btRoomBathBlur", val);
+        if (lamp_id == 19) send_hmi_button_value("btRoomBedCeil", val);
+        if (lamp_id == 20) send_hmi_button_value("btRoomBedTrack", val);
+        if (lamp_id == 21) send_hmi_button_value("btRoomBedWall", val);
+        if (lamp_id == 22) send_hmi_button_value("btRoomBedHead", val);
+    }
+
     s_lamp_display_state[lamp_id] = on;
 }
 
@@ -635,6 +821,15 @@ static void update_group_button_display(int group_id, int on) {
         snprintf(name_buf, sizeof(name_buf), "btGroup%d", group_id);
         send_hmi_button_value(name_buf, val);
     }
+
+    if (s_room_context_master) {
+        if (group_id == 3) send_hmi_button_value("btRoomBath", val);
+        if (group_id == 4) send_hmi_button_value("btRoomBed", val);
+    } else {
+        if (group_id == 5) send_hmi_button_value("btRoomBath", val);
+        if (group_id == 6) send_hmi_button_value("btRoomBed", val);
+    }
+
     s_group_display_state[group_id] = on;
 }
 
@@ -655,6 +850,8 @@ static void refresh_group_button_from_routes(int group_id) {
 }
 
 static void sync_all_hmi_state(void) {
+    update_room_context_display();
+
     for (int lamp = 0; lamp < MAX_LAMPS; lamp++) {
         if (!s_routes[lamp].assigned) continue;
         update_lamp_button_display(lamp, s_routes[lamp].last_state > 0);
@@ -801,6 +998,41 @@ static bool handle_hmi_command_id(int id) {
         return true;
     }
 
+    if (id == HMI_CMD_CLEAR_ALL_MAPS) {
+        clear_all_maps_local_and_gateway();
+        return true;
+    }
+
+    if (id == HMI_CMD_ROOM_MASTER) {
+        set_room_context(true);
+        return true;
+    }
+
+    if (id == HMI_CMD_ROOM_GUEST) {
+        set_room_context(false);
+        return true;
+    }
+
+    int room_lamp_id = room_lamp_id_from_hmi(id);
+    if (room_lamp_id >= 0 && room_lamp_id < MAX_LAMPS) {
+        int value = (s_routes[room_lamp_id].last_state > 0) ? 0 : 255;
+        set_lamp_state_local_if_valid(room_lamp_id, value);
+        if (!send_lamp_value(room_lamp_id, value)) {
+            nextion_log("Lampu gagal");
+        }
+        return true;
+    }
+
+    int room_group_id = room_group_id_from_hmi(id);
+    if (room_group_id >= 0 && room_group_id < MAX_GROUPS) {
+        int value = group_toggle_value(room_group_id);
+        set_group_state_local_if_valid(room_group_id, value);
+        if (!send_group_value(room_group_id, value)) {
+            nextion_log("Group gagal");
+        }
+        return true;
+    }
+
     if (id >= HMI_CMD_LAMP_BASE && id < (HMI_CMD_LAMP_BASE + MAX_LAMPS)) {
         int lamp_id = id - HMI_CMD_LAMP_BASE;
         int value = (lamp_id >= 0 && lamp_id < MAX_LAMPS && s_routes[lamp_id].last_state > 0) ? 0 : 255;
@@ -933,7 +1165,9 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
     // Tangkap data waktu dari Gateway
     if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "time") == 0) {
         cJSON *jtime = cJSON_GetObjectItem(root, "time");
+        if (!cJSON_IsString(jtime)) jtime = cJSON_GetObjectItem(root, "jam");
         cJSON *jdate = cJSON_GetObjectItem(root, "date");
+        if (!cJSON_IsString(jdate)) jdate = cJSON_GetObjectItem(root, "tgl");
         cJSON *jwifi = cJSON_GetObjectItem(root, "wifi");
 
         char cmd_buf[64];
@@ -946,7 +1180,7 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
             nextion_send_cmd(cmd_buf);
         }
         if (cJSON_IsBool(jwifi)) {
-            snprintf(cmd_buf, sizeof(cmd_buf), "p0.pic=%d", cJSON_IsTrue(jwifi) ? 22 : 21);
+            snprintf(cmd_buf, sizeof(cmd_buf), "p0.pic=%d", cJSON_IsTrue(jwifi) ? WIFI_ICON_PIC_ON : WIFI_ICON_PIC_OFF);
             nextion_send_cmd(cmd_buf);
         }
     }
@@ -973,6 +1207,8 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
                         update_room_name_display(jname->valuestring);
                     }
                 }
+            } else if (strcmp(jresp->valuestring, "clear_all_lamp_maps") == 0) {
+                nextion_log("Map gateway dihapus");
             } else if (strcmp(jresp->valuestring, "reset_node") == 0) {
                 nextion_log("Node Di-restart");
             } else if (strcmp(jresp->valuestring, "factory_reset_node") == 0) {
@@ -1049,6 +1285,7 @@ static void on_nextion_str(const char *str) {
 
     // Format: CMD:LAMP:<id>
     // Format: CMD:LAMP_SET:<id>:<0|1>
+    // Format: CMD:ROOM:<MASTER|GUEST>
     // Format: CMD:GROUP:<id>
     // Format: CMD:GROUP_SET:<id>:<0|1>
     // Format: CMD:GWPAIR
@@ -1062,6 +1299,7 @@ static void on_nextion_str(const char *str) {
     // Format: CMD:MAPSEL:<lamp_id>
     // Format: CMD:MAP:<lamp_id>:<role>:<node>:<pin>:<group_id>
     // Format: CMD:UNMAP:<lamp_id>
+    // Format: CMD:CLEAR_MAPS
     // Format: CMD:GETMAP[:<lamp_id>]
 
     if (strncmp(str, "CMD:", 4) != 0) return;
@@ -1090,7 +1328,7 @@ static void on_nextion_str(const char *str) {
     } else if (strcmp(token, "LAMP") == 0) {
         char *id_str = strtok(NULL, ":");
         if (id_str) {
-            int lamp_id = parse_alias_id(s_lamp_aliases, sizeof(s_lamp_aliases) / sizeof(s_lamp_aliases[0]), id_str);
+            int lamp_id = parse_lamp_id(id_str);
             if (lamp_id >= 0 && lamp_id < MAX_LAMPS) s_selected_map_lamp = lamp_id;
             int value = (lamp_id >= 0 && lamp_id < MAX_LAMPS && s_routes[lamp_id].last_state > 0) ? 0 : 255;
             handled = true;
@@ -1101,7 +1339,7 @@ static void on_nextion_str(const char *str) {
         char *id_str = strtok(NULL, ":");
         char *val_str = strtok(NULL, ":");
         if (id_str && val_str) {
-            int lamp_id = parse_alias_id(s_lamp_aliases, sizeof(s_lamp_aliases) / sizeof(s_lamp_aliases[0]), id_str);
+            int lamp_id = parse_lamp_id(id_str);
             if (lamp_id >= 0 && lamp_id < MAX_LAMPS) s_selected_map_lamp = lamp_id;
             int value = atoi(val_str) > 0 ? 255 : 0;
             handled = true;
@@ -1114,7 +1352,7 @@ static void on_nextion_str(const char *str) {
         char *id_str = strtok(NULL, ":");
         handled = true;
         if (id_str) {
-            int lamp_id = parse_alias_id(s_lamp_aliases, sizeof(s_lamp_aliases) / sizeof(s_lamp_aliases[0]), id_str);
+            int lamp_id = parse_lamp_id(id_str);
             if (lamp_id >= 0 && lamp_id < MAX_LAMPS) {
                 s_selected_map_lamp = lamp_id;
                 nextion_log("Lampu dipilih");
@@ -1122,10 +1360,24 @@ static void on_nextion_str(const char *str) {
                 nextion_log("Lampu tidak valid");
             }
         }
+    } else if (strcmp(token, "ROOM") == 0) {
+        char *room_str = strtok(NULL, ":");
+        handled = true;
+        if (room_str) {
+            if (strcmp(room_str, "MASTER") == 0 || strcmp(room_str, "Master") == 0 ||
+                strcmp(room_str, "MBR") == 0 || strcmp(room_str, "M") == 0) {
+                set_room_context(true);
+            } else if (strcmp(room_str, "GUEST") == 0 || strcmp(room_str, "Guest") == 0 ||
+                       strcmp(room_str, "GBR") == 0 || strcmp(room_str, "G") == 0) {
+                set_room_context(false);
+            } else {
+                nextion_log("Room tidak valid");
+            }
+        }
     } else if (strcmp(token, "GROUP") == 0) {
         char *id_str = strtok(NULL, ":");
         if (id_str) {
-            int group_id = parse_alias_id(s_group_aliases, sizeof(s_group_aliases) / sizeof(s_group_aliases[0]), id_str);
+            int group_id = parse_group_id(id_str);
             int value = group_toggle_value(group_id);
             handled = true;
             set_group_state_local_if_valid(group_id, value);
@@ -1135,7 +1387,7 @@ static void on_nextion_str(const char *str) {
         char *id_str = strtok(NULL, ":");
         char *val_str = strtok(NULL, ":");
         if (id_str && val_str) {
-            int group_id = parse_alias_id(s_group_aliases, sizeof(s_group_aliases) / sizeof(s_group_aliases[0]), id_str);
+            int group_id = parse_group_id(id_str);
             int value = atoi(val_str) > 0 ? 255 : 0;
             handled = true;
             set_group_state_local_if_valid(group_id, value);
@@ -1148,12 +1400,12 @@ static void on_nextion_str(const char *str) {
         if (target && id_str && val_str) {
             handled = true;
             if (strcmp(target, "GROUP") == 0) {
-                int group_id = atoi(id_str);
+                int group_id = parse_group_id(id_str);
                 int value = atoi(val_str);
                 set_group_state_local_if_valid(group_id, value);
                 if (!send_group_value(group_id, value)) nextion_log("Dim group gagal");
             } else {
-                int lamp_id = atoi(id_str);
+                int lamp_id = parse_lamp_id(id_str);
                 int value = atoi(val_str);
                 set_lamp_state_local_if_valid(lamp_id, value);
                 if (!send_lamp_value(lamp_id, value)) nextion_log("Dim lampu gagal");
@@ -1172,7 +1424,7 @@ static void on_nextion_str(const char *str) {
             int sent_count = 0;
 
             while (group_str) {
-                int group_id = atoi(group_str);
+                int group_id = parse_group_id(group_str);
                 if (group_id >= 0) {
                     set_group_state_local_if_valid(group_id, value);
                     if (send_group_value(group_id, value)) sent_count++;
@@ -1285,10 +1537,10 @@ static void on_nextion_str(const char *str) {
         char *pin     = strtok(NULL, ":");
         char *group   = strtok(NULL, ":");
         if (lamp_id && role && node && pin && group) {
-            int lamp = parse_alias_id(s_lamp_aliases, sizeof(s_lamp_aliases) / sizeof(s_lamp_aliases[0]), lamp_id);
+            int lamp = parse_lamp_id(lamp_id);
             handled = true;
             if (lamp >= 0 && lamp < MAX_LAMPS) {
-                int group_id = parse_alias_id(s_group_aliases, sizeof(s_group_aliases) / sizeof(s_group_aliases[0]), group);
+                int group_id = parse_group_id(group);
                 if (group_id < 0 || group_id >= MAX_GROUPS) {
                     nextion_log("Group tidak valid");
                     cJSON_Delete(cmd);
@@ -1310,7 +1562,7 @@ static void on_nextion_str(const char *str) {
     } else if (strcmp(token, "UNMAP") == 0) {
         char *lamp_id = strtok(NULL, ":");
         if (lamp_id) {
-            int lamp = parse_alias_id(s_lamp_aliases, sizeof(s_lamp_aliases) / sizeof(s_lamp_aliases[0]), lamp_id);
+            int lamp = parse_lamp_id(lamp_id);
             handled = true;
             if (lamp >= 0 && lamp < MAX_LAMPS) {
                 memset(&s_routes[lamp], 0, sizeof(lamp_route_t));
@@ -1319,9 +1571,14 @@ static void on_nextion_str(const char *str) {
                 nextion_log("Map lokal dihapus");
             }
         }
+    } else if (strcmp(token, "CLEAR_MAPS") == 0 ||
+               strcmp(token, "CLEAR_ALL_MAPS") == 0 ||
+               strcmp(token, "UNMAP_ALL") == 0) {
+        handled = true;
+        clear_all_maps_local_and_gateway();
     } else if (strcmp(token, "GETMAP") == 0) {
         char *lamp_id = strtok(NULL, ":");
-        int lamp = lamp_id ? parse_alias_id(s_lamp_aliases, sizeof(s_lamp_aliases) / sizeof(s_lamp_aliases[0]), lamp_id) : s_selected_map_lamp;
+        int lamp = lamp_id ? parse_lamp_id(lamp_id) : s_selected_map_lamp;
         handled = true;
         if (lamp >= 0 && lamp < MAX_LAMPS) {
             s_selected_map_lamp = lamp;

@@ -4,7 +4,7 @@
 #include <stdbool.h>
 
 #define MAX_NODE                20
-#define MAX_LAMPS               23
+#define MAX_LAMPS               28
 #define MAX_GROUPS              7
 #define MAX_RF_ROUTES           32
 #define MAX_SCENE_STEPS         64

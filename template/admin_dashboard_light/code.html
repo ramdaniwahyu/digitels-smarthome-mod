@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+
+<html class="light" lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Admin Dashboard - Smart Home | Engineering TUS</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=Manrope:wght@400;500;600;700&amp;family=Space+Grotesk:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+        tailwind.config = {
+            darkMode: "class",
+            theme: {
+                extend: {
+                    "colors": {
+                        "surface": "#f7f9fb",
+                        "surface-container-high": "#e6e8ea",
+                        "on-primary-fixed-variant": "#574500",
+                        "tertiary-fixed-dim": "#b7c8e1",
+                        "on-error-container": "#93000a",
+                        "on-surface": "#191c1e",
+                        "surface-container": "#eceef0",
+                        "on-primary": "#ffffff",
+                        "tertiary-fixed": "#d3e4fe",
+                        "on-primary-fixed": "#241a00",
+                        "on-secondary": "#ffffff",
+                        "on-tertiary-fixed": "#0b1c30",
+                        "inverse-on-surface": "#eff1f3",
+                        "on-background": "#191c1e",
+                        "surface-tint": "#735c00",
+                        "on-primary-container": "#554300",
+                        "on-secondary-fixed-variant": "#3f465c",
+                        "tertiary-container": "#a4b4cd",
+                        "secondary-fixed": "#dae2fd",
+                        "on-tertiary-container": "#36465b",
+                        "tertiary": "#505f76",
+                        "surface-container-low": "#f2f4f6",
+                        "on-secondary-container": "#5c647a",
+                        "on-secondary-fixed": "#131b2e",
+                        "on-tertiary-fixed-variant": "#38485d",
+                        "secondary": "#565e74",
+                        "inverse-primary": "#e9c349",
+                        "on-surface-variant": "#4d4635",
+                        "outline-variant": "#d0c5af",
+                        "secondary-container": "#dae2fd",
+                        "surface-container-highest": "#e0e3e5",
+                        "surface-container-lowest": "#ffffff",
+                        "surface-bright": "#f7f9fb",
+                        "primary-container": "#d4af37",
+                        "surface-dim": "#d8dadc",
+                        "inverse-surface": "#2d3133",
+                        "error-container": "#ffdad6",
+                        "surface-variant": "#e0e3e5",
+                        "outline": "#7f7663",
+                        "primary-fixed": "#ffe088",
+                        "secondary-fixed-dim": "#bec6e0",
+                        "error": "#ba1a1a",
+                        "background": "#f7f9fb",
+                        "primary-fixed-dim": "#e9c349",
+                        "on-error": "#ffffff",
+                        "primary": "#735c00",
+                        "on-tertiary": "#ffffff"
+                    },
+                    "borderRadius": {
+                        "DEFAULT": "0.125rem",
+                        "lg": "0.25rem",
+                        "xl": "0.5rem",
+                        "full": "0.75rem"
+                    },
+                    "spacing": {
+                        "margin-page": "48px",
+                        "stack-lg": "48px",
+                        "stack-md": "24px",
+                        "unit": "8px",
+                        "gutter": "24px",
+                        "stack-sm": "8px",
+                        "container-max": "1440px"
+                    },
+                    "fontFamily": {
+                        "label-caps": [
+                            "Inter"
+                        ],
+                        "h1": [
+                            "Space Grotesk"
+                        ],
+                        "body-md": [
+                            "Manrope"
+                        ],
+                        "body-lg": [
+                            "Manrope"
+                        ],
+                        "h3": [
+                            "Space Grotesk"
+                        ],
+                        "h2": [
+                            "Space Grotesk"
+                        ]
+                    },
+                    "fontSize": {
+                        "label-caps": [
+                            "12px",
+                            {
+                                "lineHeight": "1.0",
+                                "letterSpacing": "0.1em",
+                                "fontWeight": "600"
+                            }
+                        ],
+                        "h1": [
+                            "48px",
+                            {
+                                "lineHeight": "1.1",
+                                "letterSpacing": "-0.02em",
+                                "fontWeight": "700"
+                            }
+                        ],
+                        "body-md": [
+                            "16px",
+                            {
+                                "lineHeight": "1.6",
+                                "fontWeight": "400"
+                            }
+                        ],
+                        "body-lg": [
+                            "18px",
+                            {
+                                "lineHeight": "1.6",
+                                "fontWeight": "400"
+                            }
+                        ],
+                        "h3": [
+                            "24px",
+                            {
+                                "lineHeight": "1.3",
+                                "letterSpacing": "0",
+                                "fontWeight": "500"
+                            }
+                        ],
+                        "h2": [
+                            "32px",
+                            {
+                                "lineHeight": "1.2",
+                                "letterSpacing": "-0.01em",
+                                "fontWeight": "600"
+                            }
+                        ]
+                    }
+                },
+            },
+        }
+    </script>
+<style>
+        .material-symbols-outlined {
+            font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+        }
+        .material-symbols-outlined[data-weight="fill"] {
+            font-variation-settings: 'FILL' 1, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+        }
+        /* Custom scrollbar for data tables */
+        ::-webkit-scrollbar {
+            width: 8px;
+            height: 8px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #f7f9fb;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #d0c5af;
+            border-radius: 4px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #7f7663;
+        }
+    </style>
+</head>
+<body class="bg-background text-on-background font-body-md min-h-screen flex antialiased">
+<!-- SideNavBar Component -->
+<nav class="bg-surface-container font-body-md text-sm font-medium docked left-0 h-full w-64 border-r border-outline-variant flex flex-col h-screen fixed left-0 top-0 z-40 p-4 shrink-0">
+<!-- Header -->
+<div class="mb-8 flex items-center gap-3">
+<div class="h-10 w-10 rounded-full bg-surface-container-high overflow-hidden flex items-center justify-center shrink-0">
+<img alt="Admin User Profile" class="h-full w-full object-cover" data-alt="A professional headshot of a corporate engineering manager with a slight smile, wearing a subtle blue collared shirt. The background is a clean, bright, out-of-focus office space. The lighting is soft, even, and flattering, suggesting a modern, high-tech corporate environment. The image is cropped in a tight circle." src="https://lh3.googleusercontent.com/aida-public/AB6AXuBQo7CHpgTH5qFnt8M1qOpxcwsY_Kwq6DvIFNVyj4D0Lv6j-wD5yeLllTiKoowztQb9ID41FZmuztneoDyJzUqH_YFANJxpvQYnGnZ_9etAoAvuNpxq9z34mwA0BCTrlpDrEzIwF1GkPncMoF5MLfWsvoCdjBopPEVQq8fhKbebuIDGaUypcQXbl1BM2mThgbTnrV5UqGE3S1d8BZq1YOj_4_jOW964OKkTCuoVQXFB_PA4THLcm2wW-P0cPI9SLJjnrvRLskk"/>
+</div>
+<div class="flex flex-col">
+<span class="text-lg font-h3 text-on-surface leading-tight">Engineering TUS</span>
+<span class="text-xs text-on-surface-variant">Admin Dashboard</span>
+</div>
+</div>
+<!-- Navigation Links -->
+<div class="flex-1 flex flex-col gap-1">
+<a class="text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-all active:scale-95 duration-150 flex items-center gap-3 px-3 py-2 rounded-DEFAULT" href="#">
+<span class="material-symbols-outlined" data-icon="calendar_today">calendar_today</span>
+<span>Schedule</span>
+</a>
+<a class="text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-all active:scale-95 duration-150 flex items-center gap-3 px-3 py-2 rounded-DEFAULT" href="#">
+<span class="material-symbols-outlined" data-icon="engineering">engineering</span>
+<span>Overhandle</span>
+</a>
+<!-- Active State -->
+<a class="bg-surface-container-highest text-primary border-l-4 border-primary shadow-sm flex items-center gap-3 px-3 py-2 rounded-r-DEFAULT -ml-4 pl-7" href="#">
+<span class="material-symbols-outlined" data-icon="home_max_dots" data-weight="fill">home_max_dots</span>
+<span class="font-semibold">Smart Home</span>
+</a>
+</div>
+<!-- Footer Links -->
+<div class="mt-auto flex flex-col gap-1 border-t border-outline-variant pt-4">
+<a class="text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-all active:scale-95 duration-150 flex items-center gap-3 px-3 py-2 rounded-DEFAULT" href="#">
+<span class="material-symbols-outlined" data-icon="settings">settings</span>
+<span>Settings</span>
+</a>
+<a class="text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-all active:scale-95 duration-150 flex items-center gap-3 px-3 py-2 rounded-DEFAULT" href="#">
+<span class="material-symbols-outlined" data-icon="logout">logout</span>
+<span>Logout</span>
+</a>
+</div>
+</nav>
+<!-- Main Content Area -->
+<main class="ml-64 flex-1 flex flex-col max-h-screen overflow-hidden">
+<!-- Header / Canvas Area -->
+<header class="bg-surface-container-lowest border-b border-outline-variant px-gutter py-md flex items-center justify-between shrink-0">
+<div>
+<h1 class="font-h2 text-h2 text-on-surface">Digitels Integration</h1>
+<p class="font-body-sm text-body-md text-on-surface-variant">Real-time monitoring of connected environments.</p>
+</div>
+<div class="flex items-center gap-4">
+<div class="flex items-center bg-surface-container-high border border-outline-variant rounded-DEFAULT px-3 py-1.5">
+<span class="h-2 w-2 rounded-full bg-primary mr-2 animate-pulse"></span>
+<span class="font-label-caps text-label-caps text-on-surface">SYSTEM ONLINE</span>
+</div>
+<button class="bg-primary text-on-primary font-body-sm text-body-md font-bold px-4 py-2 rounded-DEFAULT hover:bg-primary/90 transition-colors flex items-center gap-2 shadow-sm">
+<span class="material-symbols-outlined text-[18px]">sync</span>
+                Sync Devices
+            </button>
+</div>
+</header>
+<!-- Scrollable Content -->
+<div class="flex-1 overflow-y-auto p-gutter bg-surface">
+<div class="max-w-[container-max] mx-auto w-full grid grid-cols-1 lg:grid-cols-3 gap-gutter">
+<!-- Bento Box: Global Metrics -->
+<div class="bg-surface-container-lowest border border-outline-variant rounded-lg p-md col-span-1 lg:col-span-3 flex flex-col md:flex-row gap-gutter justify-between items-center shadow-sm">
+<div class="flex flex-col">
+<span class="font-label-caps text-label-caps text-on-surface-variant uppercase">Network Status</span>
+<div class="flex items-baseline gap-2">
+<span class="font-h1 text-h1 text-on-surface">99.8%</span>
+<span class="font-body-sm text-body-md text-primary font-bold">Uptime</span>
+</div>
+</div>
+<div class="h-12 w-[1px] bg-outline-variant hidden md:block"></div>
+<div class="flex flex-col">
+<span class="font-label-caps text-label-caps text-on-surface-variant uppercase">Active Nodes</span>
+<div class="flex items-baseline gap-2">
+<span class="font-h1 text-h1 text-on-surface">142</span>
+<span class="font-body-sm text-body-md text-on-surface-variant">/ 150</span>
+</div>
+</div>
+<div class="h-12 w-[1px] bg-outline-variant hidden md:block"></div>
+<div class="flex flex-col">
+<span class="font-label-caps text-label-caps text-on-surface-variant uppercase">Critical Alerts</span>
+<div class="flex items-baseline gap-2">
+<span class="font-h1 text-h1 text-error">2</span>
+<span class="font-body-sm text-body-md text-error font-medium">Requires attention</span>
+</div>
+</div>
+</div>
+<!-- Room Grid Section -->
+<div class="col-span-1 lg:col-span-3">
+<div class="flex justify-between items-end border-b border-outline-variant pb-sm mb-md">
+<h2 class="font-h3 text-h3 text-on-surface">Active Rooms</h2>
+<div class="flex gap-2">
+<button class="text-on-surface-variant hover:text-on-surface transition-colors p-1"><span class="material-symbols-outlined">filter_list</span></button>
+<button class="text-on-surface-variant hover:text-on-surface transition-colors p-1"><span class="material-symbols-outlined">grid_view</span></button>
+</div>
+</div>
+<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-md">
+<!-- Room Card 1 (Normal) -->
+<div class="bg-surface-container-lowest border border-outline-variant rounded-lg p-md hover:border-primary transition-colors cursor-pointer group shadow-sm">
+<div class="flex justify-between items-start mb-4">
+<div>
+<h3 class="font-h3 text-h3 text-on-surface">Room 101</h3>
+<p class="font-body-sm text-body-md text-on-surface-variant">Main Wing</p>
+</div>
+<span class="bg-primary-container/20 text-primary font-label-caps text-label-caps px-2 py-1 rounded-full flex items-center gap-1">
+<span class="h-1.5 w-1.5 rounded-full bg-primary"></span> Optimal
+                            </span>
+</div>
+<div class="space-y-3">
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-2 text-on-surface-variant">
+<span class="material-symbols-outlined text-[18px]">thermostat</span>
+<span class="font-body-sm text-body-md">Temp</span>
+</div>
+<span class="font-body-md text-body-md font-semibold text-on-surface">22°C</span>
+</div>
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-2 text-on-surface-variant">
+<span class="material-symbols-outlined text-[18px]">lightbulb</span>
+<span class="font-body-sm text-body-md">Lighting</span>
+</div>
+<span class="font-body-md text-body-md font-semibold text-on-surface">Off</span>
+</div>
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-2 text-on-surface-variant">
+<span class="material-symbols-outlined text-[18px]">router</span>
+<span class="font-body-sm text-body-md">Network</span>
+</div>
+<span class="font-body-md text-body-md font-semibold text-on-surface">Stable</span>
+</div>
+</div>
+</div>
+<!-- Room Card 2 (Alert) -->
+<div class="bg-surface-container-lowest border border-outline-variant rounded-lg p-md relative overflow-hidden group shadow-sm">
+<div class="absolute left-0 top-0 bottom-0 w-1 bg-error"></div>
+<div class="flex justify-between items-start mb-4 pl-2">
+<div>
+<h3 class="font-h3 text-h3 text-on-surface">Villa A 02</h3>
+<p class="font-body-sm text-body-md text-on-surface-variant">South Sector</p>
+</div>
+<span class="bg-error-container text-on-error-container font-label-caps text-label-caps px-2 py-1 rounded-full flex items-center gap-1">
+<span class="h-1.5 w-1.5 rounded-full bg-error"></span> HVAC Fault
+                            </span>
+</div>
+<div class="space-y-3 pl-2">
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-2 text-error">
+<span class="material-symbols-outlined text-[18px]">thermostat</span>
+<span class="font-body-sm text-body-md">Temp</span>
+</div>
+<span class="font-body-md text-body-md font-semibold text-error">28°C ↑</span>
+</div>
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-2 text-on-surface-variant">
+<span class="material-symbols-outlined text-[18px]">lightbulb</span>
+<span class="font-body-sm text-body-md">Lighting</span>
+</div>
+<span class="font-body-md text-body-md font-semibold text-on-surface">Auto</span>
+</div>
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-2 text-on-surface-variant">
+<span class="material-symbols-outlined text-[18px]">router</span>
+<span class="font-body-sm text-body-md">Network</span>
+</div>
+<span class="font-body-md text-body-md font-semibold text-on-surface">Stable</span>
+</div>
+</div>
+<div class="mt-4 pt-3 border-t border-outline-variant pl-2 flex justify-end">
+<button class="text-error font-body-sm text-body-md font-semibold hover:underline">Acknowledge</button>
+</div>
+</div>
+<!-- Room Card 3 (Normal) -->
+<div class="bg-surface-container-lowest border border-outline-variant rounded-lg p-md hover:border-primary transition-colors cursor-pointer group shadow-sm">
+<div class="flex justify-between items-start mb-4">
+<div>
+<h3 class="font-h3 text-h3 text-on-surface">Conf Room B</h3>
+<p class="font-body-sm text-body-md text-on-surface-variant">Executive Floor</p>
+</div>
+<span class="bg-primary-container/20 text-primary font-label-caps text-label-caps px-2 py-1 rounded-full flex items-center gap-1">
+<span class="h-1.5 w-1.5 rounded-full bg-primary"></span> In Use
+                            </span>
+</div>
+<div class="space-y-3">
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-2 text-on-surface-variant">
+<span class="material-symbols-outlined text-[18px]">thermostat</span>
+<span class="font-body-sm text-body-md">Temp</span>
+</div>
+<span class="font-body-md text-body-md font-semibold text-on-surface">21°C</span>
+</div>
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-2 text-on-surface-variant">
+<span class="material-symbols-outlined text-[18px]">lightbulb</span>
+<span class="font-body-sm text-body-md">Lighting</span>
+</div>
+<span class="font-body-md text-body-md font-semibold text-on-surface">75%</span>
+</div>
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-2 text-on-surface-variant">
+<span class="material-symbols-outlined text-[18px]">tv</span>
+<span class="font-body-sm text-body-md">Display</span>
+</div>
+<span class="font-body-md text-body-md font-semibold text-primary">Active</span>
+</div>
+</div>
+</div>
+<!-- Room Card 4 (Offline) -->
+<div class="bg-surface-container-low border border-outline-variant rounded-lg p-md hover:border-outline transition-colors cursor-pointer opacity-80 group shadow-sm">
+<div class="flex justify-between items-start mb-4">
+<div>
+<h3 class="font-h3 text-h3 text-on-surface text-on-surface-variant">Storage 04</h3>
+<p class="font-body-sm text-body-md text-on-surface-variant">Basement Level</p>
+</div>
+<span class="bg-surface-container-high text-on-surface-variant font-label-caps text-label-caps px-2 py-1 rounded-full flex items-center gap-1 border border-outline-variant">
+<span class="h-1.5 w-1.5 rounded-full bg-outline"></span> Offline
+                            </span>
+</div>
+<div class="space-y-3">
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-2 text-on-surface-variant">
+<span class="material-symbols-outlined text-[18px]">thermostat</span>
+<span class="font-body-sm text-body-md">Temp</span>
+</div>
+<span class="font-body-md text-body-md font-semibold text-on-surface-variant">--</span>
+</div>
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-2 text-on-surface-variant">
+<span class="material-symbols-outlined text-[18px]">lightbulb</span>
+<span class="font-body-sm text-body-md">Lighting</span>
+</div>
+<span class="font-body-md text-body-md font-semibold text-on-surface-variant">--</span>
+</div>
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-2 text-on-surface-variant">
+<span class="material-symbols-outlined text-[18px]">router</span>
+<span class="font-body-sm text-body-md">Network</span>
+</div>
+<span class="font-body-md text-body-md font-semibold text-on-surface-variant">Lost</span>
+</div>
+</div>
+</div>
+</div>
+</div>
+<!-- Event Log Data Table -->
+<div class="col-span-1 lg:col-span-3 mt-md">
+<div class="border-b border-outline-variant pb-sm mb-md flex justify-between items-end">
+<h2 class="font-h3 text-h3 text-on-surface">System Logs</h2>
+<button class="text-xs text-primary font-bold hover:underline">View All Logs</button>
+</div>
+<div class="bg-surface-container-lowest border border-outline-variant rounded-lg overflow-hidden shadow-sm">
+<table class="w-full text-left border-collapse">
+<thead>
+<tr class="bg-surface-container-low border-b border-outline-variant">
+<th class="py-2 px-4 font-label-caps text-label-caps text-on-surface-variant uppercase font-bold">Timestamp</th>
+<th class="py-2 px-4 font-label-caps text-label-caps text-on-surface-variant uppercase font-bold">Event</th>
+<th class="py-2 px-4 font-label-caps text-label-caps text-on-surface-variant uppercase font-bold">Node ID</th>
+<th class="py-2 px-4 font-label-caps text-label-caps text-on-surface-variant uppercase font-bold text-right">Status Code</th>
+</tr>
+</thead>
+<tbody class="font-body-sm text-body-md">
+<tr class="border-b border-outline-variant hover:bg-surface-container-low transition-colors">
+<td class="py-3 px-4 text-on-surface-variant">2024-10-27 14:32:01</td>
+<td class="py-3 px-4 text-on-surface font-medium">HVAC Temp threshold exceeded</td>
+<td class="py-3 px-4 text-on-surface-variant">VILLA-A02-TH</td>
+<td class="py-3 px-4 text-right"><span class="text-on-error bg-error/90 px-2 py-0.5 rounded-DEFAULT text-xs font-bold">ERR_401</span></td>
+</tr>
+<tr class="border-b border-outline-variant hover:bg-surface-container-low transition-colors">
+<td class="py-3 px-4 text-on-surface-variant">2024-10-27 14:30:15</td>
+<td class="py-3 px-4 text-on-surface font-medium">Display powered on via motion</td>
+<td class="py-3 px-4 text-on-surface-variant">CONF-B-DSP</td>
+<td class="py-3 px-4 text-right"><span class="text-on-surface-variant bg-surface-container-high px-2 py-0.5 rounded-DEFAULT text-xs font-bold">INF_020</span></td>
+</tr>
+<tr class="hover:bg-surface-container-low transition-colors">
+<td class="py-3 px-4 text-on-surface-variant">2024-10-27 14:15:00</td>
+<td class="py-3 px-4 text-on-surface font-medium">Scheduled lighting routine executed</td>
+<td class="py-3 px-4 text-on-surface-variant">MAIN-WING-LT</td>
+<td class="py-3 px-4 text-right"><span class="text-primary-container bg-primary-container/10 px-2 py-0.5 rounded-DEFAULT text-xs font-bold border border-primary/20">OK_200</span></td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+</div>
+</div>
+</main>
+</body></html>

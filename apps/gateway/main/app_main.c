@@ -90,11 +90,15 @@ static void wifi_event_handler(void* arg, esp_event_base_t event_base, int32_t e
             }
         }
     } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
+        gw_sync_set_wifi_connected(false);
+        gw_sync_send_time_to_lcds();
         printf("[GW] WiFi Terputus dari router. Mencoba Reconnecting...\n");
         esp_wifi_connect();
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
+        gw_sync_set_wifi_connected(true);
         ip_event_got_ip_t* event = (ip_event_got_ip_t*) event_data;
         printf("[GW] Mendapatkan IP Address: " IPSTR "\n", IP2STR(&event->ip_info.ip));
+        gw_sync_send_time_to_lcds();
         // Mulai MQTT setelah dapat IP untuk menghindari error DNS
         gw_mqtt_start();
     }

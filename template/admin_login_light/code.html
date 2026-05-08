@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+
+<html class="light" lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Admin Login - Engineering TUS</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@600&amp;family=Manrope:wght@400&amp;family=Space+Grotesk:wght@500;600;700&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+  tailwind.config = {
+    darkMode: "class",
+    theme: {
+      extend: {
+        "colors": {
+                "surface": "#f7f9fb",
+                "surface-container-high": "#e6e8ea",
+                "on-primary-fixed-variant": "#574500",
+                "tertiary-fixed-dim": "#b7c8e1",
+                "on-error-container": "#93000a",
+                "on-surface": "#191c1e",
+                "surface-container": "#eceef0",
+                "on-primary": "#ffffff",
+                "tertiary-fixed": "#d3e4fe",
+                "on-primary-fixed": "#241a00",
+                "on-secondary": "#ffffff",
+                "on-tertiary-fixed": "#0b1c30",
+                "inverse-on-surface": "#eff1f3",
+                "on-background": "#191c1e",
+                "surface-tint": "#735c00",
+                "on-primary-container": "#554300",
+                "on-secondary-fixed-variant": "#3f465c",
+                "tertiary-container": "#a4b4cd",
+                "secondary-fixed": "#dae2fd",
+                "on-tertiary-container": "#36465b",
+                "tertiary": "#505f76",
+                "surface-container-low": "#f2f4f6",
+                "on-surface-variant": "#4d4635",
+                "outline-variant": "#d0c5af",
+                "secondary-container": "#dae2fd",
+                "surface-container-highest": "#e0e3e5",
+                "surface-container-lowest": "#ffffff",
+                "surface-bright": "#f7f9fb",
+                "primary-container": "#d4af37",
+                "surface-dim": "#d8dadc",
+                "inverse-surface": "#2d3133",
+                "error-container": "#ffdad6",
+                "surface-variant": "#e0e3e5",
+                "outline": "#7f7663",
+                "primary-fixed": "#ffe088",
+                "secondary-fixed-dim": "#bec6e0",
+                "error": "#ba1a1a",
+                "background": "#f7f9fb",
+                "primary-fixed-dim": "#e9c349",
+                "on-error": "#ffffff",
+                "primary": "#735c00",
+                "on-tertiary": "#ffffff"
+        },
+        "borderRadius": {
+                "DEFAULT": "0.125rem",
+                "lg": "0.25rem",
+                "xl": "0.5rem",
+                "full": "0.75rem"
+        },
+        "spacing": {
+                "margin-page": "48px",
+                "stack-lg": "48px",
+                "stack-md": "24px",
+                "unit": "8px",
+                "gutter": "24px",
+                "stack-sm": "8px",
+                "container-max": "1440px"
+        },
+        "fontFamily": {
+                "label-caps": [
+                        "Inter"
+                ],
+                "h1": [
+                        "Space Grotesk"
+                ],
+                "body-md": [
+                        "Manrope"
+                ],
+                "body-lg": [
+                        "Manrope"
+                ],
+                "h3": [
+                        "Space Grotesk"
+                ],
+                "h2": [
+                        "Space Grotesk"
+                ]
+        },
+        "fontSize": {
+                "label-caps": [
+                        "12px",
+                        {
+                                "lineHeight": "1.0",
+                                "letterSpacing": "0.1em",
+                                "fontWeight": "600"
+                        }
+                ],
+                "h1": [
+                        "48px",
+                        {
+                                "lineHeight": "1.1",
+                                "letterSpacing": "-0.02em",
+                                "fontWeight": "700"
+                        }
+                ],
+                "body-md": [
+                        "16px",
+                        {
+                                "lineHeight": "1.6",
+                                "fontWeight": "400"
+                        }
+                ],
+                "body-lg": [
+                        "18px",
+                        {
+                                "lineHeight": "1.6",
+                                "fontWeight": "400"
+                        }
+                ],
+                "h3": [
+                        "24px",
+                        {
+                                "lineHeight": "1.3",
+                                "letterSpacing": "0",
+                                "fontWeight": "500"
+                        }
+                ],
+                "h2": [
+                        "32px",
+                        {
+                                "lineHeight": "1.2",
+                                "letterSpacing": "-0.01em",
+                                "fontWeight": "600"
+                        }
+                ]
+        }
+},
+    },
+  }
+</script>
+</head>
+<body class="bg-background text-on-background min-h-screen flex items-center justify-center font-body-md p-stack-md">
+<main class="w-full max-w-[400px]">
+<!-- Brand / Header -->
+<div class="text-center mb-stack-lg">
+<div class="inline-flex items-center justify-center w-16 h-16 rounded-lg bg-surface-container-lowest border border-outline-variant mb-stack-md shadow-sm">
+<span class="material-symbols-outlined text-primary text-3xl" data-icon="engineering">engineering</span>
+</div>
+<h1 class="font-h2 text-h2 text-primary">Engineering TUS</h1>
+<p class="font-body-md text-body-md text-on-surface-variant mt-stack-sm">Secure Admin Portal</p>
+</div>
+<!-- Login Card -->
+<div class="bg-surface-container-lowest border border-outline-variant rounded-lg p-gutter shadow-[0px_2px_8px_rgba(0,0,0,0.08)]">
+<form action="#" class="space-y-gutter" method="POST">
+<!-- Username Input -->
+<div class="space-y-stack-sm">
+<label class="block font-body-md text-body-md font-bold text-on-surface" for="username">Username</label>
+<div class="relative">
+<div class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
+<span class="material-symbols-outlined text-outline text-xl" data-icon="person">person</span>
+</div>
+<input class="block w-full pl-10 py-2 border border-outline-variant rounded bg-surface-container-lowest text-on-surface focus:ring-2 focus:ring-primary focus:border-primary sm:text-sm font-body-md text-body-md transition-shadow placeholder:text-outline/50" id="username" name="username" placeholder="admin.user" type="text"/>
+</div>
+</div>
+<!-- Password Input -->
+<div class="space-y-stack-sm">
+<label class="block font-body-md text-body-md font-bold text-on-surface" for="password">Password</label>
+<div class="relative">
+<div class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
+<span class="material-symbols-outlined text-outline text-xl" data-icon="lock">lock</span>
+</div>
+<input class="block w-full pl-10 py-2 border border-outline-variant rounded bg-surface-container-lowest text-on-surface focus:ring-2 focus:ring-primary focus:border-primary sm:text-sm font-body-md text-body-md transition-shadow placeholder:text-outline/50" id="password" name="password" placeholder="••••••••" type="password"/>
+</div>
+</div>
+<!-- Actions -->
+<div class="flex items-center justify-between pt-stack-sm">
+<div class="flex items-center">
+<input class="h-4 w-4 text-primary focus:ring-primary border-outline-variant bg-surface rounded" id="remember-me" name="remember-me" type="checkbox"/>
+<label class="ml-2 block font-body-md text-body-md text-on-surface-variant" for="remember-me">Remember me</label>
+</div>
+<div class="text-sm">
+<a class="font-body-md text-body-md font-medium text-primary hover:text-surface-tint transition-colors" href="#">Forgot password?</a>
+</div>
+</div>
+<!-- Submit Button -->
+<div class="pt-stack-sm">
+<button class="w-full flex justify-center py-2 px-4 border border-transparent rounded bg-primary text-on-primary font-body-md text-body-md font-bold hover:bg-surface-tint focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary focus:ring-offset-background transition-colors" type="submit">
+                        Sign In
+                    </button>
+</div>
+</form>
+</div>
+<!-- System Status Footer -->
+<div class="mt-stack-lg text-center">
+<div class="inline-flex items-center space-x-2 bg-surface-container-low border border-outline-variant rounded-full px-4 py-1">
+<span class="w-2 h-2 rounded-full bg-green-600 animate-pulse"></span>
+<span class="font-label-caps text-label-caps text-on-surface-variant uppercase tracking-wider">All Systems Operational</span>
+</div>
+</div>
+</main>
+</body></html>
