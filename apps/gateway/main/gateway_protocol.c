@@ -47,6 +47,11 @@ static uint16_t s_msg_counter = 1;
 
 static bool s_pairing_mode = false;
 static uint32_t s_pairing_end_ms = 0;
+static volatile bool s_pairing_start_requested = false;
+static volatile bool s_pairing_stop_requested = false;
+
+static void start_pairing_mode(void);
+static void stop_pairing_mode(void);
 
 static bool mac_equal(const uint8_t *a, const uint8_t *b) {
     return memcmp(a, b, 6) == 0;
@@ -154,6 +159,15 @@ static void retry_pending_tick(void) {
 static void protocol_tick_task(void *arg) {
     uint32_t last_time_broadcast = 0;
     while (1) {
+        if (s_pairing_start_requested) {
+            s_pairing_start_requested = false;
+            s_pairing_stop_requested = false;
+            start_pairing_mode();
+        } else if (s_pairing_stop_requested) {
+            s_pairing_stop_requested = false;
+            stop_pairing_mode();
+        }
+
         retry_pending_tick();
 
         if (s_pairing_mode && radio_link_now_ms() > s_pairing_end_ms) {
@@ -884,4 +898,12 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
 void gw_protocol_set_pairing(bool enable) {
     if (enable) start_pairing_mode();
     else stop_pairing_mode();
+}
+
+void gw_protocol_request_pairing(bool enable) {
+    if (enable) {
+        s_pairing_start_requested = true;
+    } else {
+        s_pairing_stop_requested = true;
+    }
 }

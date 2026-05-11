@@ -20,4 +20,6 @@ idf_component_register(
         nvs_flash
         cjson
         esp_driver_uart
+        esp_http_client
+        esp-tls
 )

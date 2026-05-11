@@ -15,8 +15,8 @@ rf_route_t   *gw_rf_routes(void);
 
 int  gw_find_lamp_by_role_node_pin(const char *role, int node_id, int pin);
 
-void gw_control_lamp_virtual(int lamp_id, int value);
-void gw_control_group(int group_id, int value);
+bool gw_control_lamp_virtual(int lamp_id, int value);
+bool gw_control_group(int group_id, int value);
 
 int  gw_find_rf_route_by_code(uint32_t code);
 void gw_execute_rf_route(const rf_route_t *route);

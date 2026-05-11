@@ -2,8 +2,11 @@
 #include "driver/uart.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 #define NEXTION_UART_NUM UART_NUM_2
 #define NEXTION_BAUD_RATE 115200
@@ -12,6 +15,8 @@
 static const char *TAG = "NEXTION";
 static nextion_touch_cb_t s_touch_cb = NULL;
 static nextion_str_cb_t s_str_cb = NULL;
+static SemaphoreHandle_t s_uart_mutex = NULL;
+static volatile bool s_exclusive = false;
 
 static void dispatch_ascii(uint8_t *data, int *buffer_index) {
     if (*buffer_index <= 0) return;
@@ -28,6 +33,10 @@ static void nextion_rx_task(void *arg) {
     int buffer_index = 0;
 
     while (1) {
+        if (s_exclusive) {
+            vTaskDelay(pdMS_TO_TICKS(25));
+            continue;
+        }
         int len = uart_read_bytes(NEXTION_UART_NUM, data + buffer_index, 1, pdMS_TO_TICKS(100));
         if (len > 0) {
             if ((data[buffer_index] == '\n' || data[buffer_index] == '\r') && buffer_index > 0) {
@@ -99,6 +108,8 @@ bool nextion_init(int tx_pin, int rx_pin, nextion_touch_cb_t touch_cb, nextion_s
     if (uart_param_config(NEXTION_UART_NUM, &uart_config) != ESP_OK) return false;
     if (uart_set_pin(NEXTION_UART_NUM, tx_pin, rx_pin, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE) != ESP_OK) return false;
     if (uart_driver_install(NEXTION_UART_NUM, RX_BUF_SIZE * 2, 0, 0, NULL, 0) != ESP_OK) return false;
+    s_uart_mutex = xSemaphoreCreateMutex();
+    if (!s_uart_mutex) return false;
 
     xTaskCreate(nextion_rx_task, "nextion_rx", 4096, NULL, 5, NULL);
     
@@ -108,10 +119,14 @@ bool nextion_init(int tx_pin, int rx_pin, nextion_touch_cb_t touch_cb, nextion_s
 
 void nextion_send_cmd(const char *cmd) {
     if (!cmd) return;
+    if (s_uart_mutex && xSemaphoreTake(s_uart_mutex, pdMS_TO_TICKS(1000)) != pdTRUE) return;
     
     int len = strlen(cmd);
     uint8_t *payload = malloc(len + 3);
-    if (!payload) return;
+    if (!payload) {
+        if (s_uart_mutex) xSemaphoreGive(s_uart_mutex);
+        return;
+    }
     
     memcpy(payload, cmd, len);
     payload[len] = 0xFF;
@@ -120,4 +135,70 @@ void nextion_send_cmd(const char *cmd) {
     
     uart_write_bytes(NEXTION_UART_NUM, (const char *)payload, len + 3);
     free(payload);
+    if (s_uart_mutex) xSemaphoreGive(s_uart_mutex);
+}
+
+static bool wait_upload_ack(TickType_t timeout) {
+    uint8_t byte = 0;
+    TickType_t start = xTaskGetTickCount();
+    while ((xTaskGetTickCount() - start) < timeout) {
+        int len = uart_read_bytes(NEXTION_UART_NUM, &byte, 1, pdMS_TO_TICKS(50));
+        if (len <= 0) continue;
+        if (byte == 0x05) return true;
+    }
+    ESP_LOGE(TAG, "Nextion upload ACK timeout");
+    return false;
+}
+
+bool nextion_begin_exclusive(TickType_t timeout) {
+    if (!s_uart_mutex) return false;
+    if (xSemaphoreTake(s_uart_mutex, timeout) != pdTRUE) return false;
+    s_exclusive = true;
+    uart_flush_input(NEXTION_UART_NUM);
+    vTaskDelay(pdMS_TO_TICKS(80));
+    return true;
+}
+
+void nextion_end_exclusive(void) {
+    nextion_reset_baud();
+    s_exclusive = false;
+    if (s_uart_mutex) xSemaphoreGive(s_uart_mutex);
+}
+
+void nextion_reset_baud(void) {
+    uart_set_baudrate(NEXTION_UART_NUM, NEXTION_BAUD_RATE);
+    uart_flush_input(NEXTION_UART_NUM);
+}
+
+bool nextion_upload_begin(size_t file_size, int baud_rate, TickType_t timeout) {
+    char cmd[64];
+    snprintf(cmd, sizeof(cmd), "whmi-wri %u,%d,0", (unsigned)file_size, baud_rate);
+    size_t len = strlen(cmd);
+    uint8_t ff[3] = {0xFF, 0xFF, 0xFF};
+    uart_write_bytes(NEXTION_UART_NUM, cmd, len);
+    uart_write_bytes(NEXTION_UART_NUM, (const char *)ff, sizeof(ff));
+    uart_wait_tx_done(NEXTION_UART_NUM, pdMS_TO_TICKS(2000));
+    if (!wait_upload_ack(timeout)) return false;
+    if (baud_rate > 0 && baud_rate != NEXTION_BAUD_RATE) {
+        if (uart_set_baudrate(NEXTION_UART_NUM, baud_rate) != ESP_OK) return false;
+        uart_flush_input(NEXTION_UART_NUM);
+        vTaskDelay(pdMS_TO_TICKS(80));
+    }
+    return true;
+}
+
+bool nextion_upload_write_chunk(const uint8_t *data, size_t len, TickType_t timeout) {
+    if (!data || len == 0) return true;
+    size_t written = 0;
+    while (written < len) {
+        size_t slice = len - written;
+        if (slice > 512) slice = 512;
+        int out = uart_write_bytes(NEXTION_UART_NUM, (const char *)data + written, slice);
+        if (out < 0) return false;
+        written += (size_t)out;
+        if (out == 0) vTaskDelay(pdMS_TO_TICKS(1));
+        else vTaskDelay(pdMS_TO_TICKS(1));
+    }
+    uart_wait_tx_done(NEXTION_UART_NUM, pdMS_TO_TICKS(10000));
+    return wait_upload_ack(timeout);
 }

@@ -126,6 +126,9 @@ void gw_store_factory_reset_local(void) {
     if (nvs_open("scenes", NVS_READWRITE, &h) == ESP_OK) {
         nvs_erase_all(h); nvs_commit(h); nvs_close(h);
     }
+    if (nvs_open("gw_cfg", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_erase_all(h); nvs_commit(h); nvs_close(h);
+    }
 
     ESP_LOGI(TAG, "factory reset local selesai");
 }
@@ -170,6 +173,31 @@ void gw_store_save_room_name(const char *name) {
         nvs_commit(h);
         nvs_close(h);
     }
+}
+
+void gw_store_load_base_topic(char *topic_out, int max_len) {
+    if (!topic_out || max_len <= 0) return;
+    topic_out[0] = '\0';
+
+    nvs_handle_t h;
+    if (nvs_open("gw_cfg", NVS_READONLY, &h) != ESP_OK) return;
+
+    size_t req = max_len;
+    if (nvs_get_str(h, "base_topic", topic_out, &req) != ESP_OK) {
+        topic_out[0] = '\0';
+    }
+    nvs_close(h);
+}
+
+void gw_store_save_base_topic(const char *topic) {
+    if (!topic) return;
+
+    nvs_handle_t h;
+    if (nvs_open("gw_cfg", NVS_READWRITE, &h) != ESP_OK) return;
+
+    nvs_set_str(h, "base_topic", topic);
+    nvs_commit(h);
+    nvs_close(h);
 }
 
 void gw_store_save_pair_on_boot(bool enable) {

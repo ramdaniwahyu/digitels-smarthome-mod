@@ -17,16 +17,34 @@
 #include "esp_sntp.h"
 #include "esp_event.h"
 #include "esp_ota_ops.h"
+#include "esp_system.h"
 #include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 #define PAIRING_BUTTON_GPIO     GPIO_NUM_0
 #define PAIRING_BUTTON_HOLD_MS  2000
+#define PAIRING_BUTTON_STACK    6144
 
 static uint8_t s_broadcast_mac[6] = {0xff,0xff,0xff,0xff,0xff,0xff};
 static uint8_t s_current_gw_channel = DIGITELS_GW_WIFI_CHANNEL;
 static digitels_runtime_config_t s_runtime_cfg;
+
+static const char *reset_reason_name(esp_reset_reason_t reason) {
+    switch (reason) {
+        case ESP_RST_POWERON: return "POWERON";
+        case ESP_RST_EXT: return "EXT";
+        case ESP_RST_SW: return "SW";
+        case ESP_RST_PANIC: return "PANIC";
+        case ESP_RST_INT_WDT: return "INT_WDT";
+        case ESP_RST_TASK_WDT: return "TASK_WDT";
+        case ESP_RST_WDT: return "WDT";
+        case ESP_RST_DEEPSLEEP: return "DEEPSLEEP";
+        case ESP_RST_BROWNOUT: return "BROWNOUT";
+        case ESP_RST_SDIO: return "SDIO";
+        default: return "UNKNOWN";
+    }
+}
 
 static void button_task(void *arg) {
     gpio_config_t io_conf = {
@@ -53,7 +71,7 @@ static void button_task(void *arg) {
                 if (hold_duration >= PAIRING_BUTTON_HOLD_MS && !action_triggered) {
                     printf("[GW] Tombol pairing ditekan lama, mengaktifkan mode pairing...\n");
                     action_triggered = true;
-                    gw_protocol_set_pairing(true);
+                    gw_protocol_request_pairing(true);
                 }
             }
         } else {
@@ -105,7 +123,8 @@ static void wifi_event_handler(void* arg, esp_event_base_t event_base, int32_t e
 }
 
 void app_main(void) {
-    printf("[GW] boot\n");
+    esp_reset_reason_t reason = esp_reset_reason();
+    printf("[GW] boot reset_reason=%s(%d)\n", reset_reason_name(reason), reason);
     esp_ota_mark_app_valid_cancel_rollback();
 
     gw_store_init();
@@ -169,7 +188,7 @@ void app_main(void) {
     gw_sync_start();
     digitels_config_console_start(DIGITELS_DEVICE_GATEWAY);
 
-    xTaskCreate(button_task, "gw_button_task", 2048, NULL, 5, NULL);
+    xTaskCreate(button_task, "gw_button_task", PAIRING_BUTTON_STACK, NULL, 5, NULL);
 
     gw_print_registry();
 

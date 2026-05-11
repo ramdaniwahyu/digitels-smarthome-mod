@@ -2,6 +2,8 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
+#include "freertos/FreeRTOS.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -26,6 +28,11 @@ bool nextion_init(int tx_pin, int rx_pin, nextion_touch_cb_t touch_cb, nextion_s
  * @param cmd Text command
  */
 void nextion_send_cmd(const char *cmd);
+bool nextion_begin_exclusive(TickType_t timeout);
+void nextion_end_exclusive(void);
+void nextion_reset_baud(void);
+bool nextion_upload_begin(size_t file_size, int baud_rate, TickType_t timeout);
+bool nextion_upload_write_chunk(const uint8_t *data, size_t len, TickType_t timeout);
 
 #ifdef __cplusplus
 }

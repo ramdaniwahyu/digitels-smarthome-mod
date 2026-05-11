@@ -194,6 +194,10 @@ static bool ensure_wifi_connected(void) {
     return false;
 }
 
+bool digitels_ota_ensure_wifi(void) {
+    return ensure_wifi_connected();
+}
+
 static void ota_task(void *arg) {
     ota_job_t *job = (ota_job_t *)arg;
     notify_status("started", job->url);

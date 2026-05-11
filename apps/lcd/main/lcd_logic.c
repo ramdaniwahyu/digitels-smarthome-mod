@@ -10,6 +10,9 @@
 #include "lamp_catalog.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_crt_bundle.h"
+#include "esp_err.h"
+#include "esp_http_client.h"
 #include "esp_system.h"
 #include <string.h>
 #include <stdlib.h>
@@ -38,6 +41,10 @@
 #define HMI_CMD_ROOM_BED_HEAD 323
 #define HMI_CMD_SYNC 900
 #define HMI_CMD_CLEAR_ALL_MAPS 901
+#define NEXTION_OTA_CHUNK_SIZE 4096
+#define NEXTION_OTA_TASK_STACK 8192
+#define NEXTION_OTA_BAUD 115200
+#define NEXTION_OTA_HTTP_RETRY_MAX 5
 
 static const char *TAG = "lcd_logic";
 static uint8_t s_gw_mac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}; 
@@ -54,6 +61,18 @@ static bool s_room_context_master = true;
 static bool s_node_pairing_mode = false;
 static uint32_t s_node_pairing_timeout = 0;
 static uint16_t s_lcd_msg_counter = 1;
+static bool s_nextion_ota_running = false;
+
+typedef struct {
+    char url[256];
+    char type[16];
+    int node_id;
+} nextion_ota_job_t;
+
+typedef struct {
+    esp_http_client_handle_t client;
+    int content_length;
+} nextion_http_stream_t;
 static int s_pending_load_map_lamp = -1;
 static int s_selected_map_lamp = 0;
 
@@ -443,9 +462,11 @@ static void handle_rotate_aes(cJSON *root) {
 }
 
 static void publish_ota_status(const char *status, const char *message) {
-    char log_buf[96];
-    snprintf(log_buf, sizeof(log_buf), "OTA %s", status ? status : "-");
-    nextion_log(log_buf);
+    if (!s_nextion_ota_running) {
+        char log_buf[96];
+        snprintf(log_buf, sizeof(log_buf), "OTA %s", status ? status : "-");
+        nextion_log(log_buf);
+    }
 
     cJSON *root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "type", "ota_status");
@@ -460,6 +481,238 @@ static void publish_ota_status(const char *status, const char *message) {
 
     if (s_gw_paired) radio_link_send_queued(s_gw_mac, msg, false);
     free(msg);
+}
+
+static void nextion_http_close(nextion_http_stream_t *stream) {
+    if (!stream || !stream->client) return;
+    esp_http_client_close(stream->client);
+    esp_http_client_cleanup(stream->client);
+    stream->client = NULL;
+    stream->content_length = 0;
+}
+
+static bool nextion_http_open(const char *url, int offset, nextion_http_stream_t *stream) {
+    if (!url || !stream) return false;
+    memset(stream, 0, sizeof(*stream));
+
+    esp_http_client_config_t config = {
+        .url = url,
+        .timeout_ms = 60000,
+        .keep_alive_enable = false,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+    };
+    stream->client = esp_http_client_init(&config);
+    if (!stream->client) return false;
+
+    char range[48];
+    if (offset > 0) {
+        snprintf(range, sizeof(range), "bytes=%d-", offset);
+        esp_http_client_set_header(stream->client, "Range", range);
+    }
+
+    esp_err_t err = esp_http_client_open(stream->client, 0);
+    if (err != ESP_OK) {
+        nextion_http_close(stream);
+        return false;
+    }
+
+    stream->content_length = esp_http_client_fetch_headers(stream->client);
+    int status = esp_http_client_get_status_code(stream->client);
+    if (offset > 0 && status != 206) {
+        ESP_LOGE(TAG, "HTTP Range tidak didukung status=%d", status);
+        nextion_http_close(stream);
+        return false;
+    }
+    if (offset == 0 && status >= 400) {
+        ESP_LOGE(TAG, "HTTP status=%d", status);
+        nextion_http_close(stream);
+        return false;
+    }
+    return stream->content_length > 0;
+}
+
+static bool nextion_upload_begin_default(size_t file_size) {
+    char msg[64];
+    snprintf(msg, sizeof(msg), "Nextion baud %d", NEXTION_OTA_BAUD);
+    publish_ota_status("nextion_progress", msg);
+    nextion_reset_baud();
+    vTaskDelay(pdMS_TO_TICKS(300));
+    return nextion_upload_begin(file_size, NEXTION_OTA_BAUD, pdMS_TO_TICKS(30000));
+}
+
+static void nextion_ota_task(void *arg) {
+    nextion_ota_job_t *job = (nextion_ota_job_t *)arg;
+    if (!job) {
+        s_nextion_ota_running = false;
+        vTaskDelete(NULL);
+        return;
+    }
+
+    publish_ota_status("nextion_started", job->url);
+
+    if (!digitels_ota_ensure_wifi()) {
+        publish_ota_status("nextion_failed", "WiFi tidak siap");
+        free(job);
+        s_nextion_ota_running = false;
+        vTaskDelete(NULL);
+        return;
+    }
+
+    nextion_http_stream_t stream = {0};
+    if (!nextion_http_open(job->url, 0, &stream)) {
+        publish_ota_status("nextion_failed", "HTTP open gagal");
+        free(job);
+        s_nextion_ota_running = false;
+        vTaskDelete(NULL);
+        return;
+    }
+
+    int content_length = stream.content_length;
+    if (content_length <= 0) {
+        publish_ota_status("nextion_failed", "Content-Length .tft kosong");
+        nextion_http_close(&stream);
+        free(job);
+        s_nextion_ota_running = false;
+        vTaskDelete(NULL);
+        return;
+    }
+
+    uint8_t *chunk = malloc(NEXTION_OTA_CHUNK_SIZE);
+    if (!chunk) {
+        publish_ota_status("nextion_failed", "Memori chunk tidak cukup");
+        nextion_http_close(&stream);
+        free(job);
+        s_nextion_ota_running = false;
+        vTaskDelete(NULL);
+        return;
+    }
+
+    bool ok = false;
+    int total = 0;
+    int fill = 0;
+    int last_percent = -1;
+    int zero_reads = 0;
+    int http_retries = 0;
+
+    if (!nextion_begin_exclusive(pdMS_TO_TICKS(2000))) {
+        publish_ota_status("nextion_failed", "UART Nextion sibuk");
+        goto done;
+    }
+
+    if (!nextion_upload_begin_default((size_t)content_length)) {
+        publish_ota_status("nextion_failed", "Nextion tidak ACK mode upload");
+        nextion_end_exclusive();
+        goto done;
+    }
+    publish_ota_status("nextion_progress", "Nextion upload baud 115200");
+
+    while (total < content_length) {
+        int need = NEXTION_OTA_CHUNK_SIZE - fill;
+        int remain = content_length - total - fill;
+        if (need > remain) need = remain;
+
+        int read = esp_http_client_read(stream.client, (char *)chunk + fill, need);
+        if (read < 0) {
+            if (http_retries++ >= NEXTION_OTA_HTTP_RETRY_MAX) {
+                publish_ota_status("nextion_failed", "HTTP read gagal");
+                break;
+            }
+            int resume_at = total + fill;
+            char msg[80];
+            snprintf(msg, sizeof(msg), "HTTP retry %d @%d", http_retries, resume_at);
+            publish_ota_status("nextion_progress", msg);
+            nextion_http_close(&stream);
+            if (!nextion_http_open(job->url, resume_at, &stream)) {
+                publish_ota_status("nextion_failed", "HTTP resume gagal");
+                break;
+            }
+            zero_reads = 0;
+            continue;
+        }
+        if (read == 0) {
+            if (++zero_reads > 500) {
+                publish_ota_status("nextion_failed", "HTTP read timeout");
+                break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
+        zero_reads = 0;
+        http_retries = 0;
+
+        fill += read;
+        if (fill == NEXTION_OTA_CHUNK_SIZE || total + fill == content_length) {
+            if (!nextion_upload_write_chunk(chunk, (size_t)fill, pdMS_TO_TICKS(30000))) {
+                publish_ota_status("nextion_failed", "Nextion chunk tidak ACK");
+                break;
+            }
+            total += fill;
+            fill = 0;
+
+            int percent = (total * 100) / content_length;
+            if (percent >= last_percent + 10 || percent == 100) {
+                char msg[64];
+                snprintf(msg, sizeof(msg), "Nextion %d%%", percent);
+                publish_ota_status("nextion_progress", msg);
+                last_percent = percent;
+            }
+        }
+    }
+
+    ok = total == content_length;
+    nextion_end_exclusive();
+
+done:
+    free(chunk);
+    nextion_http_close(&stream);
+
+    if (ok) {
+        publish_ota_status("nextion_done", job->type[0] ? job->type : "tft");
+        nextion_log("Nextion OTA selesai");
+    }
+    free(job);
+    s_nextion_ota_running = false;
+    vTaskDelete(NULL);
+}
+
+static bool start_nextion_ota_from_json(cJSON *root) {
+    if (!root) return false;
+    if (s_nextion_ota_running) {
+        publish_ota_status("nextion_busy", "Nextion OTA masih berjalan");
+        return false;
+    }
+
+    cJSON *jid = cJSON_GetObjectItem(root, "id");
+    if (cJSON_IsNumber(jid) && jid->valueint != lcd_node_id()) {
+        ESP_LOGI(TAG, "Nextion OTA ignored target=%d local=%d", jid->valueint, lcd_node_id());
+        return false;
+    }
+
+    cJSON *jurl = cJSON_GetObjectItem(root, "url");
+    if (!cJSON_IsString(jurl) || jurl->valuestring[0] == '\0') {
+        publish_ota_status("nextion_failed", "URL .tft kosong");
+        return false;
+    }
+
+    nextion_ota_job_t *job = calloc(1, sizeof(*job));
+    if (!job) {
+        publish_ota_status("nextion_failed", "Memori job tidak cukup");
+        return false;
+    }
+
+    strncpy(job->url, jurl->valuestring, sizeof(job->url) - 1);
+    cJSON *jtype = cJSON_GetObjectItem(root, "nextion_type");
+    if (cJSON_IsString(jtype)) strncpy(job->type, jtype->valuestring, sizeof(job->type) - 1);
+    job->node_id = lcd_node_id();
+
+    s_nextion_ota_running = true;
+    if (xTaskCreate(nextion_ota_task, "nextion_ota", NEXTION_OTA_TASK_STACK, job, 5, NULL) != pdPASS) {
+        s_nextion_ota_running = false;
+        free(job);
+        publish_ota_status("nextion_failed", "Task Nextion OTA gagal");
+        return false;
+    }
+    return true;
 }
 
 static void retry_pending_tick(void) {
@@ -1090,6 +1343,14 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
         cJSON_IsString(jcmd) &&
         (strcmp(jcmd->valuestring, "ota_start") == 0 || strcmp(jcmd->valuestring, "ota") == 0)) {
         digitels_ota_start_from_json(root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if (from_gateway &&
+        cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0 &&
+        cJSON_IsString(jcmd) && strcmp(jcmd->valuestring, "nextion_ota") == 0) {
+        start_nextion_ota_from_json(root);
         cJSON_Delete(root);
         return;
     }

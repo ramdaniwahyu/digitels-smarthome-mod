@@ -97,11 +97,11 @@ int gw_find_lamp_by_role_node_pin(const char *role, int node_id, int pin) {
     return -1;
 }
 
-void gw_control_lamp_virtual(int lamp_id, int value) {
-    if (lamp_id < 0 || lamp_id >= MAX_LAMPS) return;
+bool gw_control_lamp_virtual(int lamp_id, int value) {
+    if (lamp_id < 0 || lamp_id >= MAX_LAMPS) return false;
     if (!s_routes[lamp_id].assigned) {
         ESP_LOGW(TAG, "Lamp virtual %d belum dimapping", lamp_id);
-        return;
+        return false;
     }
 
     if (value == 254) {
@@ -110,10 +110,14 @@ void gw_control_lamp_virtual(int lamp_id, int value) {
 
     if (send_set_command_to_route(&s_routes[lamp_id], value)) {
         s_routes[lamp_id].last_state = value;
+        return true;
     }
+    return false;
 }
 
-void gw_control_group(int group_id, int value) {
+bool gw_control_group(int group_id, int value) {
+    bool any_sent = false;
+
     if (value == 254) {
         bool any_on = false;
         for (int i = 0; i < MAX_LAMPS; i++) {
@@ -149,11 +153,14 @@ void gw_control_group(int group_id, int value) {
         }
 
         if (send_set_command_to_node(s_routes[i].role, s_routes[i].node_id, pins, count, value)) {
+            any_sent = true;
             for (int k = 0; k < count; k++) {
                 s_routes[lamp_ids[k]].last_state = value;
             }
         }
     }
+
+    return any_sent;
 }
 
 int gw_find_rf_route_by_code(uint32_t code) {
@@ -167,9 +174,9 @@ void gw_execute_rf_route(const rf_route_t *route) {
     if (!route) return;
 
     if (route->target_type == RF_LAMP) {
-        gw_control_lamp_virtual(route->target_id, route->value);
+        (void)gw_control_lamp_virtual(route->target_id, route->value);
     } else if (route->target_type == RF_GROUP) {
-        gw_control_group(route->target_id, route->value);
+        (void)gw_control_group(route->target_id, route->value);
     }
 }
 

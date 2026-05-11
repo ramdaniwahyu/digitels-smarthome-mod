@@ -17,16 +17,23 @@
 #include "digitels_ota.h"
 #include "lamp_catalog.h"
 #include "esp_system.h"
+#include "esp_timer.h"
+#include "esp_mac.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 extern void gw_protocol_set_pairing(bool enable);
 
 static const char *TAG = "GW_MQTT";
+static bool s_heartbeat_started = false;
 
 // Pastikan wajib ada awalan "mqtt://" agar library tahu protokol apa yang digunakan
-#define MQTT_URI            "mqtt://broker.hivemq.com" 
+#ifndef DIGITELS_MQTT_URI
+#define DIGITELS_MQTT_URI   "mqtt://192.168.54.148:1883"
+#endif
+#define MQTT_URI            DIGITELS_MQTT_URI
 #define MQTT_TOPIC_ROOT     "digitels"
+#define MQTT_PROVISION_ROOT "engineeringtus/provisioning"
 #define MQTT_LEGACY_BASE_TOPIC "TUS"
 #define MQTT_LEGACY_GATEWAY_TOPIC "home"
 #define MQTT_CMD_TOPIC      "cmd"
@@ -34,6 +41,13 @@ static const char *TAG = "GW_MQTT";
 static esp_mqtt_client_handle_t s_mqtt = NULL;
 
 static void mqtt_subscribe_room_topics(void);
+
+static void gateway_mac_token(char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return;
+    uint8_t mac[6] = {0};
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    snprintf(out, out_sz, "%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+}
 
 static void sanitize_topic_token(const char *input, char *out, size_t out_sz) {
     if (!out || out_sz == 0) return;
@@ -68,6 +82,14 @@ static void sanitize_topic_token(const char *input, char *out, size_t out_sz) {
 static void mqtt_base_topic(char *out, size_t out_sz) {
     if (!out || out_sz == 0) return;
 
+    char stored_topic[128];
+    gw_store_load_base_topic(stored_topic, sizeof(stored_topic));
+    if (stored_topic[0] != '\0') {
+        strncpy(out, stored_topic, out_sz - 1);
+        out[out_sz - 1] = '\0';
+        return;
+    }
+
     char room_name[64];
     char room_slug[64];
     gw_store_load_room_name(room_name, sizeof(room_name));
@@ -83,7 +105,7 @@ static void mqtt_base_topic(char *out, size_t out_sz) {
 static void mqtt_topic(char *out, size_t out_sz, const char *suffix) {
     if (!out || out_sz == 0) return;
 
-    char base[96];
+    char base[160];
     mqtt_base_topic(base, sizeof(base));
     snprintf(out, out_sz, "%s/%s", base, suffix);
 }
@@ -127,22 +149,55 @@ static void mqtt_publish_json(const char *topic, cJSON *root) {
     char *payload = cJSON_PrintUnformatted(root);
     if (!payload) return;
 
-    esp_mqtt_client_publish(s_mqtt, topic, payload, 0, 0, 0);
+    esp_mqtt_client_publish(s_mqtt, topic, payload, 0, 1, 0);
     cJSON_free(payload);
+}
+
+static void mqtt_publish_command_ack(const char *cmd_id, const char *stage, bool ok, const char *message) {
+    if (!cmd_id || cmd_id[0] == '\0') return;
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "cmd_id", cmd_id);
+    cJSON_AddStringToObject(root, "stage", stage ? stage : "unknown");
+    cJSON_AddBoolToObject(root, "ok", ok ? 1 : 0);
+    if (message) cJSON_AddStringToObject(root, "message", message);
+
+    char topic[192];
+    char suffix[96];
+    snprintf(suffix, sizeof(suffix), "state/ack/%s", cmd_id);
+    mqtt_topic(topic, sizeof(topic), suffix);
+    mqtt_publish_json(topic, root);
+    cJSON_Delete(root);
+}
+
+static bool mqtt_payload_cmd_id(const char *payload, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return false;
+    out[0] = '\0';
+    if (!payload || payload[0] != '{') return false;
+
+    cJSON *root = cJSON_Parse(payload);
+    if (!root) return false;
+    cJSON *jid = cJSON_GetObjectItem(root, "cmd_id");
+    if (cJSON_IsString(jid) && jid->valuestring && jid->valuestring[0] != '\0') {
+        strncpy(out, jid->valuestring, out_sz - 1);
+        out[out_sz - 1] = '\0';
+    }
+    cJSON_Delete(root);
+    return out[0] != '\0';
 }
 
 static void mqtt_publish_room_name_state_on_base(const char *base, const char *name) {
     cJSON *root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "name", name ? name : "");
 
-    char topic[128];
+    char topic[192];
     snprintf(topic, sizeof(topic), "%s/state/gateway/room", base ? base : MQTT_LEGACY_BASE_TOPIC);
     mqtt_publish_json(topic, root);
     cJSON_Delete(root);
 }
 
 static void mqtt_publish_room_name_state(const char *name) {
-    char base[96];
+    char base[160];
     mqtt_base_topic(base, sizeof(base));
     mqtt_publish_room_name_state_on_base(base, name);
 }
@@ -153,7 +208,7 @@ static void mqtt_publish_aes_rotate_state(const char *status, int nodes, const c
     cJSON_AddNumberToObject(root, "nodes", nodes);
     if (message) cJSON_AddStringToObject(root, "message", message);
 
-    char topic[128];
+    char topic[192];
     mqtt_topic(topic, sizeof(topic), "state/gateway/aes");
     mqtt_publish_json(topic, root);
     cJSON_Delete(root);
@@ -166,7 +221,7 @@ void gw_mqtt_publish_ota_status(const char *role, int node_id, const char *statu
     cJSON_AddStringToObject(root, "status", status ? status : "unknown");
     if (message) cJSON_AddStringToObject(root, "message", message);
 
-    char topic[128];
+    char topic[192];
     mqtt_topic(topic, sizeof(topic), "state/ota");
     mqtt_publish_json(topic, root);
     cJSON_Delete(root);
@@ -174,6 +229,65 @@ void gw_mqtt_publish_ota_status(const char *role, int node_id, const char *statu
 
 static void gateway_ota_status_cb(const char *status, const char *message) {
     gw_mqtt_publish_ota_status("gateway", 0, status, message);
+}
+
+static void mqtt_publish_gateway_heartbeat(void) {
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "online", 1);
+    cJSON_AddNumberToObject(root, "uptime_ms", (double)(esp_timer_get_time() / 1000ULL));
+    cJSON_AddNumberToObject(root, "free_heap", esp_get_free_heap_size());
+    cJSON_AddNumberToObject(root, "nodes", gw_node_count());
+    cJSON_AddNumberToObject(root, "lamp_count", lamp_catalog_count());
+
+    char topic[192];
+    mqtt_topic(topic, sizeof(topic), "state/gateway/heartbeat");
+    mqtt_publish_json(topic, root);
+    cJSON_Delete(root);
+}
+
+static void mqtt_publish_provisioning_announce(void) {
+    if (!s_mqtt) return;
+
+    char mac[24];
+    char room_name[64];
+    char base_topic[128];
+    char state_topic[96];
+    gateway_mac_token(mac, sizeof(mac));
+    gw_store_load_room_name(room_name, sizeof(room_name));
+    gw_store_load_base_topic(base_topic, sizeof(base_topic));
+    if (base_topic[0] != '\0') return;
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "mac", mac);
+    cJSON_AddStringToObject(root, "gateway_mac", mac);
+    cJSON_AddStringToObject(root, "role", "gateway");
+    cJSON_AddStringToObject(root, "name", room_name);
+    cJSON_AddStringToObject(root, "status", "unassigned");
+    cJSON_AddBoolToObject(root, "configured", 0);
+    cJSON_AddNumberToObject(root, "uptime_ms", (double)(esp_timer_get_time() / 1000ULL));
+    cJSON_AddNumberToObject(root, "free_heap", esp_get_free_heap_size());
+
+    snprintf(state_topic, sizeof(state_topic), MQTT_PROVISION_ROOT "/%s/state", mac);
+    mqtt_publish_json(MQTT_PROVISION_ROOT "/announce", root);
+    mqtt_publish_json(state_topic, root);
+    cJSON_Delete(root);
+}
+
+static bool gateway_has_base_topic(void) {
+    char base_topic[128];
+    gw_store_load_base_topic(base_topic, sizeof(base_topic));
+    return base_topic[0] != '\0';
+}
+
+static void heartbeat_task(void *arg) {
+    while (1) {
+        if (gateway_has_base_topic()) {
+            mqtt_publish_gateway_heartbeat();
+        } else {
+            mqtt_publish_provisioning_announce();
+        }
+        vTaskDelay(pdMS_TO_TICKS(10000));
+    }
 }
 
 void gw_mqtt_publish_lamp_map_state(int lamp_id) {
@@ -191,7 +305,7 @@ void gw_mqtt_publish_lamp_map_state(int lamp_id) {
     cJSON_AddNumberToObject(root, "group", routes[lamp_id].assigned ? routes[lamp_id].group_id : lamp_catalog_group(lamp_id));
     cJSON_AddNumberToObject(root, "state", routes[lamp_id].last_state);
 
-    char topic[128];
+    char topic[192];
     char suffix[48];
     snprintf(suffix, sizeof(suffix), "state/map/lamp/%d", lamp_id);
     mqtt_topic(topic, sizeof(topic), suffix);
@@ -216,7 +330,7 @@ static void gw_mqtt_publish_lamp_catalog(void) {
         cJSON_AddItemToArray(items, item);
     }
 
-    char topic[128];
+    char topic[192];
     mqtt_topic(topic, sizeof(topic), "state/lamp/catalog");
     mqtt_publish_json(topic, root);
     cJSON_Delete(root);
@@ -238,7 +352,7 @@ void gw_mqtt_publish_rf_map_state(int index) {
     cJSON_AddNumberToObject(root, "mirrorNode", rf[index].mirror_node);
     cJSON_AddNumberToObject(root, "mirrorPin", rf[index].mirror_pin);
 
-    char topic[128];
+    char topic[192];
     char suffix[48];
     snprintf(suffix, sizeof(suffix), "state/map/rf/%d", index);
     mqtt_topic(topic, sizeof(topic), suffix);
@@ -287,6 +401,11 @@ static int parse_value_from_payload(const char *payload) {
         if (!cJSON_IsNumber(jv)) jv = cJSON_GetObjectItem(root, "v");
         if (cJSON_IsNumber(jv)) {
             int v = jv->valueint;
+            cJSON_Delete(root);
+            return v;
+        }
+        if (cJSON_IsString(jv) && jv->valuestring) {
+            int v = atoi(jv->valuestring);
             cJSON_Delete(root);
             return v;
         }
@@ -461,6 +580,46 @@ static bool ota_firmware_for_role(cJSON *root, const char *role, const char **ur
     return true;
 }
 
+static bool ota_target_matches_node(cJSON *root, const char *role, int node_id) {
+    cJSON *jtarget = cJSON_GetObjectItem(root, "target");
+    if (!cJSON_IsString(jtarget) || jtarget->valuestring[0] == '\0') return true;
+    if (strcmp(jtarget->valuestring, "all") == 0) return true;
+
+    char expected[32];
+    snprintf(expected, sizeof(expected), "%s:%d", role ? role : "", node_id);
+    return strcmp(jtarget->valuestring, expected) == 0;
+}
+
+static bool ota_nextion_url(cJSON *root, const char **url, const char **type) {
+    if (!root || !url) return false;
+    *url = NULL;
+    if (type) *type = NULL;
+
+    cJSON *nextion = cJSON_GetObjectItem(root, "nextion");
+    if (!cJSON_IsObject(nextion)) return false;
+
+    cJSON *jurl = cJSON_GetObjectItem(nextion, "url");
+    if (!cJSON_IsString(jurl) || jurl->valuestring[0] == '\0') return false;
+    *url = jurl->valuestring;
+
+    cJSON *jtype = cJSON_GetObjectItem(nextion, "type");
+    if (type && cJSON_IsString(jtype)) *type = jtype->valuestring;
+    return true;
+}
+
+static int ota_nextion_target_node(cJSON *root) {
+    cJSON *nextion = cJSON_GetObjectItem(root, "nextion");
+    cJSON *jnode = cJSON_IsObject(nextion) ? cJSON_GetObjectItem(nextion, "node_id") : NULL;
+    if (cJSON_IsNumber(jnode) && jnode->valueint > 0) return jnode->valueint;
+
+    cJSON *jtarget = cJSON_GetObjectItem(root, "target");
+    int node_id = 0;
+    if (cJSON_IsString(jtarget) && sscanf(jtarget->valuestring, "lcd:%d", &node_id) == 1 && node_id > 0) {
+        return node_id;
+    }
+    return 0;
+}
+
 typedef struct {
     cJSON *manifest;
     uint32_t delay_ms;
@@ -495,6 +654,32 @@ static void handle_mqtt_ota_start(const char *payload) {
     for (int i = 0; i < gw_node_count(); i++) {
         node_entry_t *n = gw_node_at(i);
         if (!n || !n->active) continue;
+
+        if (strcmp(module, "nextion") == 0) {
+            if (strcmp(n->role, "lcd") != 0) continue;
+            const char *url = NULL;
+            const char *type = NULL;
+            if (!ota_nextion_url(root, &url, &type)) continue;
+            int target_node = ota_nextion_target_node(root);
+            if (target_node <= 0) continue;
+
+            cJSON *cmd = cJSON_CreateObject();
+            if (!cmd) continue;
+            json_put_string(cmd, "type", "cmd");
+            json_put_string(cmd, "from", "gw");
+            json_put_string(cmd, "to", n->role);
+            json_put_number(cmd, "id", target_node);
+            json_put_string(cmd, "cmd", "nextion_ota");
+            json_put_string(cmd, "module", "nextion");
+            json_put_string(cmd, "url", url);
+            if (type) json_put_string(cmd, "nextion_type", type);
+
+            if (gw_protocol_send_json_with_ack(n->mac, cmd)) sent++;
+            cJSON_Delete(cmd);
+            continue;
+        }
+
+        if (!ota_target_matches_node(root, n->role, n->node_id)) continue;
         if (strcmp(module, "all") != 0 && strcmp(module, n->role) != 0) continue;
 
         const char *url = NULL;
@@ -583,6 +768,35 @@ static void handle_mqtt_room_name(const char *payload) {
         mqtt_publish_room_name_state_on_base(old_base, room_name);
     }
     broadcast_room_name(room_name);
+}
+
+static bool handle_mqtt_provisioning_config(const char *topic, const char *payload) {
+    char mac[24];
+    char config_topic[96];
+    gateway_mac_token(mac, sizeof(mac));
+    snprintf(config_topic, sizeof(config_topic), MQTT_PROVISION_ROOT "/%s/cmd/config", mac);
+    if (!topic || strcmp(topic, config_topic) != 0) return false;
+
+    cJSON *root = payload ? cJSON_Parse(payload) : NULL;
+    if (!root) return true;
+
+    cJSON *jbase = cJSON_GetObjectItem(root, "base_topic");
+    cJSON *jroom = cJSON_GetObjectItem(root, "room_name");
+    if (cJSON_IsString(jbase) && jbase->valuestring && jbase->valuestring[0] != '\0') {
+        gw_store_save_base_topic(jbase->valuestring);
+        ESP_LOGI(TAG, "Provisioning base_topic tersimpan: %s", jbase->valuestring);
+    }
+    if (cJSON_IsString(jroom) && jroom->valuestring && jroom->valuestring[0] != '\0') {
+        gw_store_save_room_name(jroom->valuestring);
+        broadcast_room_name(jroom->valuestring);
+    }
+
+    cJSON_Delete(root);
+    mqtt_subscribe_room_topics();
+    char room_name[64];
+    gw_store_load_room_name(room_name, sizeof(room_name));
+    mqtt_publish_room_name_state(room_name);
+    return true;
 }
 
 static void handle_mqtt_map_lamp(int lamp_id, const char *action, const char *payload) {
@@ -675,7 +889,11 @@ static const char *mqtt_cmd_suffix_for_base(const char *topic, const char *base)
 }
 
 static void process_mqtt_command(const char *topic, const char *payload) {
-    char room_base[96];
+    if (handle_mqtt_provisioning_config(topic, payload)) {
+        return;
+    }
+
+    char room_base[160];
     mqtt_base_topic(room_base, sizeof(room_base));
     bool using_default_topic = strcmp(room_base, MQTT_LEGACY_BASE_TOPIC) == 0;
 
@@ -706,6 +924,12 @@ static void process_mqtt_command(const char *topic, const char *payload) {
         return;
     }
 
+    char cmd_id[64];
+    bool has_cmd_id = mqtt_payload_cmd_id(payload, cmd_id, sizeof(cmd_id));
+    if (has_cmd_id) {
+        mqtt_publish_command_ack(cmd_id, "received", true, "gateway menerima command");
+    }
+
     if (strcmp(suffix, "gateway/pair/start") == 0) {
         gw_protocol_set_pairing(true);
         return;
@@ -726,7 +950,13 @@ static void process_mqtt_command(const char *topic, const char *payload) {
         int lamp_id = parse_lamp_token_from_suffix(suffix + 5);
         if (strstr(suffix, "/set")) {
             int value = parse_value_from_payload(payload);
-            gw_control_lamp_virtual(lamp_id, value);
+            bool ok = gw_control_lamp_virtual(lamp_id, value);
+            if (ok) {
+                lamp_route_t *routes = gw_lamp_routes();
+                int state_value = (lamp_id >= 0 && lamp_id < MAX_LAMPS) ? routes[lamp_id].last_state : value;
+                gw_mqtt_publish_lamp_state(lamp_id, state_value);
+            }
+            mqtt_publish_command_ack(cmd_id, "executed", ok, ok ? "lamp command terkirim" : "lamp command gagal");
         }
         return;
     }
@@ -735,7 +965,19 @@ static void process_mqtt_command(const char *topic, const char *payload) {
         int group_id = atoi(suffix + 6);
         if (strstr(suffix, "/set")) {
             int value = parse_value_from_payload(payload);
-            gw_control_group(group_id, value);
+            bool ok = gw_control_group(group_id, value);
+            if (ok) {
+                lamp_route_t *routes = gw_lamp_routes();
+                int state_value = value;
+                for (int i = 0; i < MAX_LAMPS; i++) {
+                    if (routes[i].assigned && routes[i].group_id == group_id) {
+                        state_value = routes[i].last_state;
+                        break;
+                    }
+                }
+                gw_mqtt_publish_group_state(group_id, state_value);
+            }
+            mqtt_publish_command_ack(cmd_id, "executed", ok, ok ? "group command terkirim" : "group command gagal");
         }
         return;
     }
@@ -744,6 +986,7 @@ static void process_mqtt_command(const char *topic, const char *payload) {
         int lamp_id = parse_lamp_token_from_suffix(suffix + 9);
         const char *act = strstr(suffix + 9, "/");
         if (act) handle_mqtt_map_lamp(lamp_id, act + 1, payload);
+        mqtt_publish_command_ack(cmd_id, "executed", lamp_id >= 0 && lamp_id < MAX_LAMPS, "mapping lamp diproses");
         return;
     }
 
@@ -751,6 +994,7 @@ static void process_mqtt_command(const char *topic, const char *payload) {
         int idx = atoi(suffix + 7);
         const char *act = strstr(suffix + 7, "/");
         if (act) handle_mqtt_map_rf(idx, act + 1, payload);
+        mqtt_publish_command_ack(cmd_id, "executed", idx >= 0 && idx < MAX_RF_ROUTES, "mapping RF diproses");
         return;
     }
 
@@ -758,6 +1002,7 @@ static void process_mqtt_command(const char *topic, const char *payload) {
         strcmp(suffix, "gateway/room/set_room_name") == 0 ||
         strcmp(suffix, "gateway/set_room_name") == 0) {
         handle_mqtt_room_name(payload);
+        mqtt_publish_command_ack(cmd_id, "executed", true, "room name diproses");
         return;
     }
 
@@ -765,12 +1010,14 @@ static void process_mqtt_command(const char *topic, const char *payload) {
         strcmp(suffix, "gateway/aes/set") == 0 ||
         strcmp(suffix, "gateway/rotate_aes") == 0) {
         handle_mqtt_rotate_aes(payload);
+        mqtt_publish_command_ack(cmd_id, "executed", true, "rotasi AES diproses");
         return;
     }
 
     if (strcmp(suffix, "ota/start") == 0 ||
         strcmp(suffix, "gateway/ota/start") == 0) {
         handle_mqtt_ota_start(payload);
+        mqtt_publish_command_ack(cmd_id, "executed", true, "OTA diproses");
         return;
     }
 
@@ -785,6 +1032,7 @@ static void process_mqtt_command(const char *topic, const char *payload) {
         
         if (parsed >= 3) {
             int idx = gw_find_node_by_role_id(role, node_id);
+            bool ok = false;
             if (idx >= 0) {
                 node_entry_t *n = gw_node_at(idx);
                 if (n) {
@@ -812,14 +1060,11 @@ static void process_mqtt_command(const char *topic, const char *payload) {
                         cJSON_AddNumberToObject(cmd_out, "p", param);
                     }
                     
-                    char *msg = cJSON_PrintUnformatted(cmd_out);
+                    ok = gw_protocol_send_json_with_ack(n->mac, cmd_out);
                     cJSON_Delete(cmd_out);
-                    if (msg) {
-                        radio_link_send_queued(n->mac, msg, true);
-                        free(msg);
-                    }
                 }
             }
+            mqtt_publish_command_ack(cmd_id, "executed", ok, ok ? "node command dikirim" : "node tidak ditemukan");
         }
         return;
     }
@@ -828,9 +1073,23 @@ static void process_mqtt_command(const char *topic, const char *payload) {
 static void mqtt_subscribe_room_topics(void) {
     if (!s_mqtt) return;
 
-    char room_base[96];
-    char sub_topic[128];
+    char room_base[160];
+    char sub_topic[192];
+    char mac[24];
+    char configured_topic[128];
     mqtt_base_topic(room_base, sizeof(room_base));
+    gw_store_load_base_topic(configured_topic, sizeof(configured_topic));
+
+    gateway_mac_token(mac, sizeof(mac));
+    if (configured_topic[0] == '\0') {
+        snprintf(sub_topic, sizeof(sub_topic), MQTT_PROVISION_ROOT "/%s/cmd/config", mac);
+        esp_mqtt_client_subscribe(s_mqtt, sub_topic, 1);
+        ESP_LOGI(TAG, "Subscribed provisioning topic: %s", sub_topic);
+        return;
+    } else {
+        snprintf(sub_topic, sizeof(sub_topic), MQTT_PROVISION_ROOT "/%s/cmd/config", mac);
+        esp_mqtt_client_unsubscribe(s_mqtt, sub_topic);
+    }
 
     snprintf(sub_topic, sizeof(sub_topic), "%s/%s/#", room_base, MQTT_CMD_TOPIC);
     esp_mqtt_client_subscribe(s_mqtt, sub_topic, 0);
@@ -860,15 +1119,24 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
         case MQTT_EVENT_CONNECTED: {
             ESP_LOGI(TAG, "MQTT connected");
             mqtt_subscribe_room_topics();
-            char room_name[64];
-            gw_store_load_room_name(room_name, sizeof(room_name));
-            mqtt_publish_room_name_state(room_name);
-            gw_mqtt_publish_lamp_catalog();
+            if (gateway_has_base_topic()) {
+                char room_name[64];
+                gw_store_load_room_name(room_name, sizeof(room_name));
+                mqtt_publish_room_name_state(room_name);
+                gw_mqtt_publish_lamp_catalog();
+                mqtt_publish_gateway_heartbeat();
+            } else {
+                mqtt_publish_provisioning_announce();
+            }
+            if (!s_heartbeat_started) {
+                s_heartbeat_started = true;
+                xTaskCreate(heartbeat_task, "mqtt_heartbeat", 3072, NULL, 4, NULL);
+            }
             break;
         }
 
         case MQTT_EVENT_DATA: {
-            char topic[128];
+            char topic[192];
             char payload[2048];
 
             memset(topic, 0, sizeof(topic));
@@ -891,6 +1159,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
 }
 
 void gw_mqtt_init(void) {
+    ESP_LOGI(TAG, "MQTT broker URI: %s", MQTT_URI);
     esp_mqtt_client_config_t cfg = {
         .broker.address.uri = MQTT_URI,
     };
@@ -919,7 +1188,7 @@ void gw_mqtt_publish_lamp_state(int lamp_id, int value) {
     cJSON_AddNumberToObject(root, "value", value);
     cJSON_AddBoolToObject(root, "on", value > 0);
 
-    char topic[128];
+    char topic[192];
     char suffix[48];
     snprintf(suffix, sizeof(suffix), "state/lamp/%d", lamp_id);
     mqtt_topic(topic, sizeof(topic), suffix);
@@ -933,7 +1202,7 @@ void gw_mqtt_publish_group_state(int group_id, int value) {
     cJSON_AddNumberToObject(root, "value", value);
     cJSON_AddBoolToObject(root, "on", value > 0);
 
-    char topic[128];
+    char topic[192];
     char suffix[48];
     snprintf(suffix, sizeof(suffix), "state/group/%d", group_id);
     mqtt_topic(topic, sizeof(topic), suffix);
@@ -945,7 +1214,7 @@ void gw_mqtt_publish_pairing_state(int active) {
     cJSON *root = cJSON_CreateObject();
     cJSON_AddBoolToObject(root, "active", active ? 1 : 0);
 
-    char topic[128];
+    char topic[192];
     mqtt_topic(topic, sizeof(topic), "state/gateway/pair");
     mqtt_publish_json(topic, root);
     cJSON_Delete(root);
@@ -955,7 +1224,7 @@ void gw_mqtt_publish_rf_event(unsigned long code) {
     cJSON *root = cJSON_CreateObject();
     cJSON_AddNumberToObject(root, "code", (double)code);
 
-    char topic[128];
+    char topic[192];
     mqtt_topic(topic, sizeof(topic), "event/rf");
     mqtt_publish_json(topic, root);
     cJSON_Delete(root);
