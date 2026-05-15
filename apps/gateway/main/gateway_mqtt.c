@@ -319,9 +319,12 @@ static void gw_mqtt_publish_lamp_catalog(void) {
     cJSON *items = cJSON_AddArrayToObject(root, "lamps");
 
     lamp_route_t *routes = gw_lamp_routes();
-    for (int i = 0; i < MAX_LAMPS; i++) {
+    for (int order = 0; order < MAX_LAMPS; order++) {
+        int i = lamp_catalog_ordered_id(order);
+        if (i < 0) continue;
         cJSON *item = cJSON_CreateObject();
         cJSON_AddNumberToObject(item, "id", i);
+        cJSON_AddNumberToObject(item, "order", order);
         cJSON_AddStringToObject(item, "name", lamp_catalog_name(i));
         cJSON_AddStringToObject(item, "alias", lamp_catalog_alias(i));
         cJSON_AddNumberToObject(item, "group", routes[i].assigned ? routes[i].group_id : lamp_catalog_group(i));

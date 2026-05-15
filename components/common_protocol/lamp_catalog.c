@@ -9,7 +9,7 @@ static const lamp_catalog_entry_t s_lamp_catalog[MAX_LAMPS] = {
     {0,  "Living Track",             "LivTrack",                0},
     {1,  "Living Ceiling",           "LivCeil",                 0},
     {2,  "Living Wall",              "LivWall",                 0},
-    {3,  "Living Dining",            "LivDine",                 0},
+    {3,  "Living Dining",            "LivDine",                 1},
     {4,  "Kitchen Pendant",          "KitPend",                 1},
     {5,  "Kitchen Ceiling",          "KitCeil",                 1},
     {6,  "Kitchen Wall",             "KitWall",                 1},
@@ -29,11 +29,21 @@ static const lamp_catalog_entry_t s_lamp_catalog[MAX_LAMPS] = {
     {20, "Guest Bedroom Track",      "GBedTrack",               6},
     {21, "Guest Bedroom Wall",       "GBedWall",                6},
     {22, "Guest Bedroom Head",       "GBedHead",                6},
-    {23, "Living Track Dining",      "LivTrackDining",          0},
+    {23, "Living Track Dining",      "LivTrackDining",          1},
     {24, "Entrance",                 "Entrance",                0},
     {25, "Symphony Living",          "SymphonyLiving",          0},
     {26, "Symphony Master Bedroom",  "SymphonyMasterBedroom",   4},
     {27, "Symphony Guest Bedroom",   "SymphonyGuestBedroom",    6},
+};
+
+static const int s_lamp_display_order[MAX_LAMPS] = {
+    0, 1, 2, 24, 25,
+    3, 4, 5, 6, 23,
+    7, 8,
+    9, 10, 11,
+    12, 13, 14, 15, 26,
+    16, 17, 18,
+    19, 20, 21, 22, 27,
 };
 
 static void normalize_token(const char *src, char *dst, size_t dst_len) {
@@ -62,6 +72,18 @@ int lamp_catalog_count(void) {
 const lamp_catalog_entry_t *lamp_catalog_get(int lamp_id) {
     if (lamp_id < 0 || lamp_id >= MAX_LAMPS) return NULL;
     return &s_lamp_catalog[lamp_id];
+}
+
+int lamp_catalog_ordered_id(int order_index) {
+    if (order_index < 0 || order_index >= MAX_LAMPS) return -1;
+    return s_lamp_display_order[order_index];
+}
+
+int lamp_catalog_order_index(int lamp_id) {
+    for (int i = 0; i < MAX_LAMPS; i++) {
+        if (s_lamp_display_order[i] == lamp_id) return i;
+    }
+    return -1;
 }
 
 int lamp_catalog_find_id(const char *value) {

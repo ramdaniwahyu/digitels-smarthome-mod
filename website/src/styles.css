@@ -689,6 +689,320 @@ button {
   color: #4d4635;
 }
 
+.tus-page {
+  background: #f6f8f7;
+}
+
+.tus-hero {
+  display: grid;
+  gap: 24px;
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 0.42fr);
+  width: min(1120px, calc(100% - 48px));
+  margin: 0 auto;
+  padding: 76px 0 26px;
+}
+
+.tus-hero h1 {
+  margin: 10px 0;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: clamp(38px, 6vw, 68px);
+  line-height: 1;
+}
+
+.tus-hero p:not(.label) {
+  max-width: 720px;
+  margin: 0;
+  color: #4d4635;
+  font-size: 17px;
+  line-height: 1.65;
+}
+
+.tus-summary {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+}
+
+.tus-summary > div,
+.tus-summary button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid #d0c5af;
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 14px;
+  text-align: left;
+}
+
+.tus-summary > div strong {
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 30px;
+}
+
+.tus-summary > div span,
+.tus-summary button {
+  color: #4d4635;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.tus-summary button {
+  cursor: pointer;
+}
+
+.tus-summary button.active {
+  border-color: #735c00;
+  background: #fff8df;
+  color: #191c1e;
+}
+
+.tus-summary button .material-symbols-rounded {
+  color: #735c00;
+}
+
+.tus-workspace {
+  display: grid;
+  gap: 12px;
+  width: min(1120px, calc(100% - 48px));
+  margin: 0 auto;
+  padding: 0 0 80px;
+}
+
+.tus-search {
+  display: grid;
+  align-items: end;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  border: 1px solid #d0c5af;
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 10px;
+}
+
+.tus-search .field-label {
+  gap: 5px;
+}
+
+.tus-search .input {
+  min-height: 38px;
+  padding: 8px 10px;
+}
+
+.tus-workbook-tabs {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+}
+
+.tus-workbook-tabs button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border: 1px solid #d0c5af;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #4d4635;
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.tus-workbook-tabs button.active {
+  border-color: #735c00;
+  background: #fff8df;
+  color: #191c1e;
+}
+
+.tus-workbook-tabs strong {
+  border-radius: 999px;
+  background: #f2f4f6;
+  color: #735c00;
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+.legacy-hidden {
+  display: none !important;
+}
+
+.tus-section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 0;
+}
+
+.tus-section-head h2 {
+  max-width: 760px;
+  margin: 4px 0 0;
+  color: #4d4635;
+  font-size: 18px;
+  line-height: 1.5;
+}
+
+.tus-head-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.tus-edit-form {
+  display: grid;
+  gap: 14px;
+  border: 1px solid #d0c5af;
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 16px;
+}
+
+.tus-edit-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+}
+
+.tus-sheet-tabs {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.tus-sheet-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+  border: 1px solid #d0c5af;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #4d4635;
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.tus-sheet-tabs button.active {
+  border-color: #735c00;
+  background: #fff8df;
+  color: #191c1e;
+}
+
+.tus-sheet-tabs strong {
+  border-radius: 999px;
+  background: #f2f4f6;
+  color: #735c00;
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+.tus-table-wrap {
+  overflow: auto;
+  max-height: 72vh;
+  border: 1px solid #d0c5af;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.tus-table {
+  width: 100%;
+  min-width: 920px;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 13px;
+}
+
+.tus-table th,
+.tus-table td {
+  border-right: 1px solid #eceef0;
+  border-bottom: 1px solid #eceef0;
+  padding: 10px 12px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.tus-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #f2f4f6;
+  color: #4d4635;
+  font-size: 11px;
+  font-weight: 900;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.tus-table td {
+  max-width: 280px;
+  color: #191c1e;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.tus-actions-cell {
+  min-width: 96px;
+  white-space: nowrap;
+}
+
+.tus-table tr:hover td {
+  background: #fffdf5;
+}
+
+.tus-mobile-list {
+  display: none;
+}
+
+.tus-mobile-card {
+  display: grid;
+  gap: 10px;
+  border: 1px solid #d0c5af;
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 14px;
+}
+
+.tus-mobile-card div {
+  display: grid;
+  gap: 4px;
+  border-bottom: 1px solid #eceef0;
+  padding-bottom: 9px;
+}
+
+.tus-mobile-card div:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.tus-mobile-actions {
+  display: flex !important;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tus-mobile-card span {
+  color: #7f7663;
+  font-size: 10px;
+  font-weight: 900;
+  text-transform: uppercase;
+}
+
+.tus-mobile-card strong {
+  overflow-wrap: anywhere;
+  color: #191c1e;
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-line;
+}
+
 .sidebar-template {
   position: fixed;
   inset: 0 auto 0 0;
@@ -1689,12 +2003,57 @@ button:disabled {
 
   .landing-admin-overhandle,
   .electricity-search,
-  .electricity-meta {
+  .electricity-meta,
+  .tus-hero,
+  .tus-search {
     grid-template-columns: 1fr;
   }
 
+  .tus-hero,
+  .tus-workspace {
+    width: calc(100% - 32px);
+  }
+
+  .tus-hero {
+    padding-top: 78px;
+    gap: 14px;
+  }
+
+  .tus-hero h1 {
+    margin: 6px 0;
+    font-size: 34px;
+  }
+
+  .tus-hero p:not(.label) {
+    font-size: 14px;
+    line-height: 1.5;
+  }
+
+  .tus-summary {
+    gap: 8px;
+  }
+
+  .tus-summary > div,
+  .tus-summary button {
+    padding: 10px;
+  }
+
+  .tus-summary button {
+    justify-content: flex-start;
+  }
+
+  .tus-section-head,
   .electricity-card-head {
     flex-direction: column;
+  }
+
+  .tus-table-wrap {
+    display: none;
+  }
+
+  .tus-mobile-list {
+    display: grid;
+    gap: 12px;
   }
 
   .sticky.top-0.z-30 {
@@ -1725,12 +2084,79 @@ button:disabled {
   }
 
   .panel {
-    padding: 16px;
+    padding: 14px;
   }
 
   .panel-head {
     align-items: flex-start;
     flex-direction: column;
+    gap: 10px;
+    margin-bottom: 14px;
+    padding-bottom: 10px;
+  }
+
+  .metric-card {
+    gap: 10px;
+    padding: 12px;
+  }
+
+  .metric-card strong {
+    font-size: 18px;
+  }
+
+  .metric-card p {
+    font-size: 11px;
+  }
+
+  .status-lamp-grid {
+    gap: 8px;
+    grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
+  }
+
+  .lamp-status-box {
+    grid-template-columns: 8px minmax(0, 1fr);
+    gap: 8px;
+    min-height: 54px;
+    padding: 9px;
+  }
+
+  .lamp-status-box .chip {
+    display: none;
+  }
+
+  .lamp-status-box h3 {
+    font-size: 12px;
+  }
+
+  .lamp-status-box p {
+    font-size: 10px;
+  }
+
+  .group-row {
+    gap: 8px;
+    padding: 9px;
+  }
+
+  .group-row strong,
+  .field-label {
+    font-size: 12px;
+  }
+
+  .control-form,
+  .compact-form {
+    gap: 12px;
+  }
+
+  .form-actions .btn-primary,
+  .form-actions .btn-secondary {
+    flex: 1 1 128px;
+    justify-content: center;
+  }
+
+  .ack-box {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 4px;
   }
 
   .room-db-card-head {

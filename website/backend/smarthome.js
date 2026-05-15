@@ -155,10 +155,13 @@ export const LAMP_DEFINITIONS = [
   { id: 0, name: "Living Track", group: 0, alias: "LivTrack" },
   { id: 1, name: "Living Ceiling", group: 0, alias: "LivCeil" },
   { id: 2, name: "Living Wall", group: 0, alias: "LivWall" },
-  { id: 3, name: "Living Dining", group: 0, alias: "LivDine" },
+  { id: 24, name: "Entrance", group: 0, alias: "Entrance" },
+  { id: 25, name: "Symphony Living", group: 0, alias: "SymphonyLiving" },
+  { id: 3, name: "Living Dining", group: 1, alias: "LivDine" },
   { id: 4, name: "Kitchen Pendant", group: 1, alias: "KitPend" },
   { id: 5, name: "Kitchen Ceiling", group: 1, alias: "KitCeil" },
   { id: 6, name: "Kitchen Wall", group: 1, alias: "KitWall" },
+  { id: 23, name: "Living Track Dining", group: 1, alias: "LivTrackDining" },
   { id: 7, name: "Balkon Ceiling", group: 2, alias: "BalCeil" },
   { id: 8, name: "Balkon Storage", group: 2, alias: "BalStor" },
   { id: 9, name: "Master Bath Ceiling", group: 3, alias: "MBathCeil" },
@@ -168,6 +171,7 @@ export const LAMP_DEFINITIONS = [
   { id: 13, name: "Master Bedroom Track", group: 4, alias: "MBedTrack" },
   { id: 14, name: "Master Bedroom Wall", group: 4, alias: "MBedWall" },
   { id: 15, name: "Master Bedroom Head", group: 4, alias: "MBedHead" },
+  { id: 26, name: "Symphony Master Bedroom", group: 4, alias: "SymphonyMasterBedroom" },
   { id: 16, name: "Guest Bath Ceiling", group: 5, alias: "GBathCeil" },
   { id: 17, name: "Guest Bath Wall", group: 5, alias: "GBathWall" },
   { id: 18, name: "Guest Bath Blur", group: 5, alias: "GBathBlur" },
@@ -175,10 +179,6 @@ export const LAMP_DEFINITIONS = [
   { id: 20, name: "Guest Bedroom Track", group: 6, alias: "GBedTrack" },
   { id: 21, name: "Guest Bedroom Wall", group: 6, alias: "GBedWall" },
   { id: 22, name: "Guest Bedroom Head", group: 6, alias: "GBedHead" },
-  { id: 23, name: "Living Track Dining", group: 0, alias: "LivTrackDining" },
-  { id: 24, name: "Entrance", group: 0, alias: "Entrance" },
-  { id: 25, name: "Symphony Living", group: 0, alias: "SymphonyLiving" },
-  { id: 26, name: "Symphony Master Bedroom", group: 4, alias: "SymphonyMasterBedroom" },
   { id: 27, name: "Symphony Guest Bedroom", group: 6, alias: "SymphonyGuestBedroom" },
 ];
 
@@ -1395,6 +1395,7 @@ export class SmartHomeBackend {
           name: item.name || current.name || `Lamp ${id}`,
           alias: item.alias || current.alias || `Lamp${id}`,
           group: Number(item.group ?? current.group ?? 0),
+          order: Number(item.order ?? current.order ?? id),
           assigned: Boolean(item.assigned ?? current.assigned ?? false),
           value: Number(item.state ?? item.value ?? current.value ?? 0),
           role: item.role ?? current.role ?? "dimmer",
@@ -1403,7 +1404,7 @@ export class SmartHomeBackend {
         };
       })
       .filter(Boolean)
-      .sort((a, b) => a.id - b.id);
+      .sort((a, b) => (a.group - b.group) || (Number(a.order ?? a.id) - Number(b.order ?? b.id)) || (a.id - b.id));
     if (next.length) {
       this.lamps = next;
       this.addLog("catalog", "Lamp catalog loaded from gateway", `${next.length} lamps`);

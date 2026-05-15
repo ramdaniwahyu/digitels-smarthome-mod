@@ -1,0 +1,38 @@
+Equipment Name,ItemID,Type/Model,Manufacturer,Location,Quantity,Capacity/Rating,Voltage,Phase,Frequency,Connection,Protection,Cable Size,Load (kW),Commission Date,Remarks,Condition
+Transformer Distribution,E-TR-001,HERMETICALLY SEALED,B&D,Transformer Yard,1,400 KVA,3 KV / 50 KV,3,50 Hz,Dyn5,N/A,4x185,"28,85",11/10/2025,Main transformer,"Unit Berfungsi Dengan Baik, Ruangan Belum terawat dan kotor"
+Transformer Distribution,E-TR-002,HERMETICALLY SEALED,B&D,Transformer Yard,1,630 KVA,20 kV / 150kV,3,50 Hz,Dyn5,N/A,4x185,,11/10/2025,Main transformer,"Unit Berfungsi Dengan Baik, Ruangan Belum terawat dan kotor"
+Transformer Distribution,E-TR-003,HERMETICALLY SEALED,B&D,Transformer Yard,1,630 KVA,20 kV / 150kV,3,50 Hz,Dyn5,N/A,4x185,600,11/10/2025,Main transformer,"Unit Berfungsi Dengan Baik, Ruangan Belum terawat dan kotor"
+MVMDP Panel,E-MPN-001,SM6-QM-IAC16,SCHNEIDER,Panel Room 1,1,400,125kv,3,50 Hz,,Fuse-Switch,,24kv,11/14/2025,Load Break Switch,"Unit Berfungsi Dengan Baik, Ruangan Belum terawat dan kotor"
+MVMDP Panel,E-MPN-002,SM6-QM-IAC16,SCHNEIDER,Panel Room 1,1,630,125kv,3,50 Hz,,Fuse-Switch,,24kv,11/14/2025,Load Break Switch,"Unit Berfungsi Dengan Baik, Ruangan Belum terawat dan kotor"
+MVMDP Panel,E-MPN-003,SM6-QM-IAC16,SCHNEIDER,Panel Room 1,1,630,125kv,3,50 Hz,,Fuse-Switch,,24kv,11/14/2025,Load Break Switch,"Unit Berfungsi Dengan Baik, Ruangan Belum terawat dan kotor"
+LVMDP Panel,E-LPN-001,PL-630-4-LBS-ST,PMT,KWH Room,1,630,400,3,50 Hz,,Fuse-Switch,,,11/14/2025,Lemari Bagi TR,
+Panel Kwh FasUm,E-PKF-001,KWH PASCABAYAR,PLN,KWH Room,1,400 VA,,1,50 Hz,,,,,11/14/2025,,
+Panel MCB Genset Blok AB,E-MGEN-001,MCB 2 Pole,SCHNEIDER,KWH Room,1,,,1,50 Hz,,,3x2.5,,11/14/2025,SDP GENSET,
+Panel ATS / COS Blok AB,E-ATS-AB001,Contactor COS,SCHNEIDER,Panel Room 1,1,,,1,50 Hz,,,3x2.5,,11/14/2025,,
+Panel MCB Genset Blok CDE,E-MGEN-002,MCB 2 Pole,SCHNEIDER,KWH Room,1,,,1,50 Hz,,,3x2.5,,11/14/2025,SDP GENSET,
+Panel ATS / COS Blok CDE,E-ATS-CDE002,Contactor COS,SCHNEIDER,KWH Room,1,,,1,50 Hz,,,3x2.5,,11/14/2025,,
+Panel ATS BSM,E-ATS-BSM001,MCCB/MCB,CHINT,Genset Room,1,,,3,50 Hz,,,,,11/14/2025,,
+Panel SDP Basement,E-SDP-BSM002,MCCB/MCB,CHINT,Genset Room,1,,,3,50 Hz,,,,,11/14/2025,,
+Panel Syncron 2 Genset,E-SYN-001,MCCB/MCB,CHINT,Genset Room,1,315 A,,3,50/60 Hz,,,,,11/14/2025,,
+Panel Pool Roof,E-PNPR-001,MCB,SCHNEIDER,Genset Room,1,,,3,50 Hz,,,,,11/14/2025,,
+Panel SDP Pompa,E-PPMP-002,MCB 3 PHASE,SCHNEIDER,Genset Room,1,,,,,,,3x2.5,,11/14/2025,,
+Panel Lampu Basement,E-PNBS-002,MCB,UMG,Genset Room,1,,,,50 Hz,,,3x2.5,,11/14/2025,,
+Panel KWH GYM Rooftop,E-PNGYM-003,KWH PASCABAYAR,LINDER,Genset Room,1,,,,50 Hz,,,,,11/14/2025,,
+Panel Pompa Booster GWT 1,E-PPB-001,"MCB,KONTAKTOR",PT. SAKA PARFIMA,Genset Room,1,,,,50 Hz,,,3x2.5,,11/14/2025,,
+Panel Jockey Pump,E-PJP-001,RELAY TIMER KONTAKTOR,METASOL,Genset Room,1,,,,50 Hz,,,,,11/14/2025,,
+Panel Electric Pump,E-PEP-001,RELAY TIMER KONTAKTOR,METASOL,Genset Room,1,,,,50 Hz,,,,,11/14/2025,,
+Panel  Diesel Pump,E-PDP-001,RELAY TIMER KONTAKTOR,METASOL,Genset Room,1,,,,50 Hz,,,,,11/14/2025,,
+Generator Set 500 KVA,E-GEN-001,V-Gen 500 C,Cummins,Generator Room,1,500 kVA,400V,3,50 Hz,Standby,ATS Panel,,450,11/14/2025,Backup power source,"Belum Pernah Test Running, Jarang Warming-Up"
+Generator Set 250 KVA,E-GEN-002,N/A,N/A,Generator Room,1,250 KVA,380V,3,50 Hz,Standby,ATS Panel,,,11/14/2025,Backup power source,"Belum Pernah Test Running, Banyak Sparepart Hilang"
+Panel Pompa Booster GWT 2,E-PPB-002,MCB/KONTAKTOR,SCHNEIDER,GWT BLOK C,1,,,,50 Hz,,,3x2.5,,11/14/2025,,
+PP Pompa STP,EPP-STP-001,MCB/KONTAKTOR,SCHNEIDER,STP BLOK E,1,,,,,,,,,,,
+PP SDP Lampu BSM Blok A,E-SDP-LP001,MCB/THIMER,SCHNEIDER,Basement Blok A,1,,220V,1,50 Hz,NYM,,3x2.5,,11/14/2025,Lighting Public Area,
+PP SDP Lampu BSM Blok B,E-SDP-LP002,MCB/THIMER,SCHNEIDER,Basement Blok B,1,,220V,1,50 Hz,NYM,,3x2.5,,11/14/2025,Lighting Public Area,
+PP SDP Lampu GF Blok AB,E-SDP-LP003,MCB/THIMER,SCHNEIDER,Pantry GF Blok B,1,,220V,1,50 Hz,NYM,,3x2.5,,11/14/2025,Lighting Public Area,
+PP SDP Lampu GF Blok CDE,E-SDP-LP004,MCB/THIMER,SCHNEIDER,Pantry GF Blok D,1,,220V,1,50 Hz,NYM,,3x2.5,,11/14/2025,Lighting Public Area,
+PP SDP Lampu 1ST FL Blok AB,E-SDP-LP006,MCB/THIMER,SCHNEIDER,Pantry 1ST FLOOR Blok B,1,,220V,1,50 Hz,NYM,,3x2.5,,11/14/2025,Lighting Public Area,
+PP SDP Lampu 1ST FL Blok CDE,E-SDP-LP007,MCB/THIMER,SCHNEIDER,Pantry 1ST  FLOOR Blok D,1,,220V,1,50 Hz,NYM,,3x2.5,,11/14/2025,Lighting Public Area,
+PP SDP Lampu 2nd FL Blok AB,E-SDP-LP008,MCB/THIMER,SCHNEIDER,Pantry 2ND FLOOR Blok B,1,,220V,1,50 Hz,NYM,,3x2.5,,11/14/2025,Lighting Public Area,
+PP SDP Lampu 2nd FL Blok CDE,E-SDP-LP009,MCB/THIMER,SCHNEIDER,Pantry 2ND FLOOR Blok B,1,,220V,1,50 Hz,NYM,,3x2.5,,11/14/2025,Lighting Public Area,
+PP SDP Lampu 3rd FL Blok AB,E-SDP-LP010,MCB/THIMER,SCHNEIDER,Pantry 3RD FLOOR Blok B,1,,220V,1,50 Hz,NYM,,3x2.5,,11/14/2025,Lighting Public Area,
+PP SDP Lampu 3rd FL Blok CDE,E-SDP-LP011,MCB/THIMER,SCHNEIDER,Pantry 3RD FLOOR Blok D,1,,220V,1,50 Hz,NYM,,3x2.5,,11/14/2025,Lighting Public Area,

@@ -76,3 +76,8 @@ Desktop.ini
 *.workspace # General workspace files, can be from various tools
 *.suo       # Visual Studio Solution User Options
 *.sln.docstates # Visual Studio
+
+# Local deployment secrets and generated service data
+deployment/engineeringtus/n8n.env
+deployment/engineeringtus/n8n/
+deployment/engineeringtus/n8n-postgres/

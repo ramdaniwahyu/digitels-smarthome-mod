@@ -1,4 +1,5 @@
 import "./styles.css";
+import { TUS_WORKBOOKS } from "./tusWorkbookData.js";
 const STORAGE_KEY = "engineeringTus.state.v1";
 const AUTH_STORAGE_KEY = "engineeringTus.authToken.v1";
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
@@ -53,10 +54,13 @@ const LAMP_DEFINITIONS = [
   { id: 0, name: "Living Track", group: 0, alias: "LivTrack" },
   { id: 1, name: "Living Ceiling", group: 0, alias: "LivCeil" },
   { id: 2, name: "Living Wall", group: 0, alias: "LivWall" },
-  { id: 3, name: "Living Dining", group: 0, alias: "LivDine" },
+  { id: 24, name: "Entrance", group: 0, alias: "Entrance" },
+  { id: 25, name: "Symphony Living", group: 0, alias: "SymphonyLiving" },
+  { id: 3, name: "Living Dining", group: 1, alias: "LivDine" },
   { id: 4, name: "Kitchen Pendant", group: 1, alias: "KitPend" },
   { id: 5, name: "Kitchen Ceiling", group: 1, alias: "KitCeil" },
   { id: 6, name: "Kitchen Wall", group: 1, alias: "KitWall" },
+  { id: 23, name: "Living Track Dining", group: 1, alias: "LivTrackDining" },
   { id: 7, name: "Balkon Ceiling", group: 2, alias: "BalCeil" },
   { id: 8, name: "Balkon Storage", group: 2, alias: "BalStor" },
   { id: 9, name: "Master Bath Ceiling", group: 3, alias: "MBathCeil" },
@@ -66,6 +70,7 @@ const LAMP_DEFINITIONS = [
   { id: 13, name: "Master Bedroom Track", group: 4, alias: "MBedTrack" },
   { id: 14, name: "Master Bedroom Wall", group: 4, alias: "MBedWall" },
   { id: 15, name: "Master Bedroom Head", group: 4, alias: "MBedHead" },
+  { id: 26, name: "Symphony Master Bedroom", group: 4, alias: "SymphonyMasterBedroom" },
   { id: 16, name: "Guest Bath Ceiling", group: 5, alias: "GBathCeil" },
   { id: 17, name: "Guest Bath Wall", group: 5, alias: "GBathWall" },
   { id: 18, name: "Guest Bath Blur", group: 5, alias: "GBathBlur" },
@@ -73,10 +78,6 @@ const LAMP_DEFINITIONS = [
   { id: 20, name: "Guest Bedroom Track", group: 6, alias: "GBedTrack" },
   { id: 21, name: "Guest Bedroom Wall", group: 6, alias: "GBedWall" },
   { id: 22, name: "Guest Bedroom Head", group: 6, alias: "GBedHead" },
-  { id: 23, name: "Living Track Dining", group: 0, alias: "LivTrackDining" },
-  { id: 24, name: "Entrance", group: 0, alias: "Entrance" },
-  { id: 25, name: "Symphony Living", group: 0, alias: "SymphonyLiving" },
-  { id: 26, name: "Symphony Master Bedroom", group: 4, alias: "SymphonyMasterBedroom" },
   { id: 27, name: "Symphony Guest Bedroom", group: 6, alias: "SymphonyGuestBedroom" },
 ];
 
@@ -135,6 +136,10 @@ const defaultState = {
   electricityAdminPage: 1,
   electricityKwhInput: "",
   electricityKwhSorted: false,
+  tusTab: "tools",
+  tusSheet: "",
+  tusQuery: "",
+  tusEditRow: "",
   authError: "",
   authNotice: "",
   currentUser: null,
@@ -150,7 +155,7 @@ let backendPollTimer = null;
 
 if (authToken) {
   state.loggedIn = true;
-} else if (!["landing", "electricity", "login", "register", "setup"].includes(state.view)) {
+} else if (!["landing", "electricity", "tus-database", "login", "register", "setup"].includes(state.view)) {
   state.loggedIn = false;
   state.currentUser = null;
   state.view = "landing";
@@ -225,6 +230,10 @@ function normalizeBrokerState(nextState) {
     electricityAdminPage: Number(nextState.electricityAdminPage ?? 1),
     electricityKwhInput: nextState.electricityKwhInput ?? "",
     electricityKwhSorted: Boolean(nextState.electricityKwhSorted ?? false),
+    tusTab: nextState.tusTab ?? "tools",
+    tusSheet: nextState.tusSheet ?? "",
+    tusQuery: nextState.tusQuery ?? "",
+    tusEditRow: nextState.tusEditRow ?? "",
     authError: nextState.authError ?? "",
     authNotice: nextState.authNotice ?? "",
     setupRequired: nextState.setupRequired ?? false,
@@ -276,11 +285,104 @@ function normalizeElectricityRooms(items) {
   return Array.isArray(items) ? items.map(normalizeElectricityRoom) : [];
 }
 
+function electricityUniqueRoomKey(room = {}) {
+  return electricityRoomToken(room.room_name || room.denah_room_name || room.id);
+}
+
+function uniqueElectricityRoomsByRoomNumber(items = []) {
+  const seen = new Set();
+  return normalizeElectricityRooms(items).filter((room) => {
+    const key = electricityUniqueRoomKey(room);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function normalizeTusRoomRows(rows = []) {
+  let activeRoom = "";
+  let activeArea = "";
+  return rows
+    .map((record) => {
+      const roomValue = String(record["NO ROOM / TYPE"] || "").trim();
+      const areaValue = String(record.AREA || "").trim();
+      if (roomValue.includes("/")) activeRoom = roomValue;
+      if (areaValue) activeArea = areaValue;
+      return {
+        ...record,
+        "NO ROOM / TYPE": roomValue.includes("/") ? roomValue : activeRoom,
+        AREA: areaValue || activeArea,
+        REFERENSI: roomValue && !roomValue.includes("/") ? roomValue : "",
+      };
+    })
+    .filter((record) => record["NO ROOM / TYPE"] || record.AREA || record.UTILITY || record.KONDISI || record.KETERANGAN);
+}
+
+const TUS_DATABASES = TUS_WORKBOOKS.map((workbook) => ({
+  ...workbook,
+  sheets: workbook.sheets.map((sheet) => ({
+    ...sheet,
+    headers: sheet.headers.filter((header) => !/^Kolom \d+$/i.test(header) || sheet.rows.some((row) => row[header])),
+    rows: workbook.id === "rooms" ? normalizeTusRoomRows(sheet.rows) : sheet.rows,
+  })),
+}));
+let tusWorkbooks = structuredClone(TUS_DATABASES);
+
+function activeTusWorkbook() {
+  return tusWorkbooks.find((database) => database.id === state.tusTab) || tusWorkbooks[0];
+}
+
+function activeTusSheet(workbook = activeTusWorkbook()) {
+  return workbook.sheets.find((sheet) => sheet.name === state.tusSheet) || workbook.sheets[0] || { name: "Sheet", headers: [], rows: [] };
+}
+
+function tusRecordText(record = {}, sheet = activeTusSheet()) {
+  const keys = [...new Set(sheet.headers || [])];
+  return keys.map((key) => record[key]).filter(Boolean).join(" ").toLowerCase();
+}
+
+function filterTusRows(sheet = activeTusSheet()) {
+  const query = String(state.tusQuery || "").trim().toLowerCase();
+  const rows = (sheet.rows || []).map((record, index) => ({ record, index }));
+  if (!query) return rows;
+  const tokens = query.split(/\s+/).filter(Boolean);
+  return rows.filter((item) => {
+    const text = tusRecordText(item.record, sheet);
+    return tokens.every((token) => text.includes(token));
+  });
+}
+
+function formatTusCell(value = "") {
+  const text = String(value ?? "").trim();
+  if (!text) return "-";
+  return text.replace(/\.0$/, "");
+}
+
+function findTusSearchLocation(query = "") {
+  const tokens = String(query || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return null;
+  for (const workbook of tusWorkbooks) {
+    for (const sheet of workbook.sheets) {
+      const matchIndex = (sheet.rows || []).findIndex((record) => {
+        const text = tusRecordText(record, sheet);
+        return tokens.every((token) => text.includes(token));
+      });
+      if (matchIndex >= 0) return { workbookId: workbook.id, sheetName: sheet.name, rowIndex: matchIndex };
+    }
+  }
+  return null;
+}
+
 function parseElectricityRoomInput(value = "") {
+  const seen = new Set();
   return String(value)
     .split(/[,\s]+/g)
     .map((item) => item.trim().toUpperCase())
-    .filter(Boolean);
+    .filter((item) => {
+      if (!item || seen.has(item)) return false;
+      seen.add(item);
+      return true;
+    });
 }
 
 function electricityRoomToken(value = "") {
@@ -299,17 +401,28 @@ function electricityPositionScore(room = {}, fallbackIndex = 0) {
 
 function resolveElectricityKwhDraft() {
   const tokens = parseElectricityRoomInput(state.electricityKwhInput);
-  const rooms = normalizeElectricityRooms(state.electricityRooms);
+  const rooms = uniqueElectricityRoomsByRoomNumber(state.electricityRooms);
   const byName = new Map();
   rooms.forEach((room) => {
-    byName.set(electricityRoomToken(room.room_name), room);
-    byName.set(electricityRoomToken(room.denah_room_name), room);
+    const roomToken = electricityRoomToken(room.room_name);
+    const denahToken = electricityRoomToken(room.denah_room_name);
+    if (roomToken && !byName.has(roomToken)) byName.set(roomToken, room);
+    if (denahToken && !byName.has(denahToken)) byName.set(denahToken, room);
   });
-  const items = tokens.map((token, index) => ({
-    token,
-    index,
-    room: byName.get(token) || null,
-  }));
+  const seenRooms = new Set();
+  const items = tokens
+    .map((token, index) => ({
+      token,
+      index,
+      room: byName.get(token) || null,
+    }))
+    .filter((item) => {
+      if (!item.room) return true;
+      const key = electricityUniqueRoomKey(item.room);
+      if (seenRooms.has(key)) return false;
+      seenRooms.add(key);
+      return true;
+    });
   return state.electricityKwhSorted
     ? [...items].sort((a, b) => {
         if (a.room && b.room) return electricityPositionScore(a.room, a.index) - electricityPositionScore(b.room, b.index);
@@ -327,10 +440,26 @@ function plannerInputValueByRoomId() {
   );
 }
 
+function localDateStamp(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || "").split(",").pop() || "");
+    reader.onerror = () => reject(reader.error || new Error("Gagal membaca file Excel"));
+    reader.readAsDataURL(blob);
+  });
+}
+
 function currentElectricityPlannerItems() {
   const form = document.querySelector("[data-electricity-kwh-form]");
   const data = form ? Object.fromEntries(new FormData(form)) : {};
-  state.electricityKwhInput = data.rooms || state.electricityKwhInput || "";
+  state.electricityKwhInput = parseElectricityRoomInput(data.rooms || state.electricityKwhInput || "").join(" ");
   return resolveElectricityKwhDraft();
 }
 
@@ -381,6 +510,7 @@ function applyGatewayLampCatalog(items = []) {
         name: item.name || current.name || `Lamp ${id}`,
         alias: item.alias || current.alias || `Lamp${id}`,
         group: Number(item.group ?? current.group ?? 0),
+        order: Number(item.order ?? current.order ?? id),
         assigned: Boolean(item.assigned ?? current.assigned ?? false),
         value: Number(item.state ?? item.value ?? current.value ?? 0),
         role: current.role ?? "dimmer",
@@ -389,7 +519,7 @@ function applyGatewayLampCatalog(items = []) {
       };
     })
     .filter(Boolean)
-    .sort((a, b) => a.id - b.id);
+    .sort((a, b) => (a.group - b.group) || (Number(a.order ?? a.id) - Number(b.order ?? b.id)) || (a.id - b.id));
 
   if (!nextLamps.length) return;
 
@@ -663,6 +793,67 @@ async function loadElectricityRooms() {
     saveState();
     return state.electricityRooms;
   }
+}
+
+async function loadTusDatabase() {
+  try {
+    const result = await apiRequest(`/tus-database?t=${Date.now()}`, { auth: false, cache: "no-store" });
+    if (Array.isArray(result.workbooks)) {
+      tusWorkbooks = result.workbooks;
+      if (state.view === "tus-database") render();
+    }
+  } catch (error) {
+    addLog("tus-error", "Gagal memuat Database TUS", error.message);
+  }
+}
+
+async function saveTusDatabase() {
+  if (!isAdmin()) return;
+  const result = await apiRequest("/tus-database", {
+    method: "PUT",
+    body: JSON.stringify({ workbooks: tusWorkbooks }),
+  });
+  tusWorkbooks = result.workbooks || tusWorkbooks;
+  addLog("tus", "Database TUS disimpan", result.updated_at || "");
+}
+
+function updateTusSheetRows(updater) {
+  const workbook = activeTusWorkbook();
+  const sheet = activeTusSheet(workbook);
+  tusWorkbooks = tusWorkbooks.map((item) => item.id !== workbook.id ? item : {
+    ...item,
+    sheets: item.sheets.map((sourceSheet) => sourceSheet.name !== sheet.name ? sourceSheet : updater(sourceSheet)),
+  });
+}
+
+async function saveTusRowFromForm(form) {
+  if (!isAdmin()) return;
+  const workbook = activeTusWorkbook();
+  const sheet = activeTusSheet(workbook);
+  const data = Object.fromEntries(new FormData(form));
+  const rowIndex = data.row_index === "new" ? -1 : Number(data.row_index);
+  const row = Object.fromEntries(sheet.headers.map((header) => [header, String(data[header] || "").trim()]));
+  updateTusSheetRows((sourceSheet) => ({
+    ...sourceSheet,
+    rows: rowIndex >= 0
+      ? sourceSheet.rows.map((item, index) => index === rowIndex ? row : item)
+      : [...sourceSheet.rows, row],
+  }));
+  state.tusEditRow = "";
+  await saveTusDatabase();
+  saveState();
+  render();
+}
+
+async function deleteTusRow(rowIndex) {
+  if (!isAdmin()) return;
+  if (!window.confirm("Hapus baris Database TUS ini?")) return;
+  updateTusSheetRows((sourceSheet) => ({
+    ...sourceSheet,
+    rows: sourceSheet.rows.filter((_, index) => index !== rowIndex),
+  }));
+  await saveTusDatabase();
+  render();
 }
 
 async function saveLandingContentFromForm(form) {
@@ -939,19 +1130,7 @@ async function saveElectricityKwhPlanner() {
     return;
   }
   try {
-    const savedAt = new Date();
-    for (const item of items) {
-      const room = item.room;
-      const nextKwh = String(values[room.id] ?? room.remaining_kwh ?? "-").trim() || "-";
-      await apiRequest("/electricity", {
-        method: "POST",
-        body: JSON.stringify({
-          ...room,
-          remaining_kwh: nextKwh,
-          condition: `Update pendataan KWH pada ${savedAt.toLocaleString("id-ID")}`,
-        }),
-      });
-    }
+    await persistElectricityKwhRows(items, values, new Date());
     state.electricityKwhSorted = true;
     addLog("electricity", "Pendataan KWH disimpan", `${items.length} room`);
     await loadElectricityRooms();
@@ -961,7 +1140,220 @@ async function saveElectricityKwhPlanner() {
   }
 }
 
-function generateElectricityKwhImage() {
+async function persistElectricityKwhRows(items, values, savedAt) {
+  for (const item of items) {
+    const room = item.room;
+    const nextKwh = String(values[room.id] ?? room.remaining_kwh ?? "-").trim() || "-";
+    await apiRequest("/electricity", {
+      method: "POST",
+      body: JSON.stringify({
+        ...room,
+        remaining_kwh: nextKwh,
+        condition: `Update pendataan KWH pada ${savedAt.toLocaleString("id-ID")}`,
+      }),
+    });
+  }
+}
+
+function xmlText(value = "") {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&apos;");
+}
+
+function crc32(bytes) {
+  let crc = -1;
+  for (let index = 0; index < bytes.length; index += 1) {
+    crc ^= bytes[index];
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+    }
+  }
+  return (crc ^ -1) >>> 0;
+}
+
+function uint16(value) {
+  return [value & 0xff, (value >>> 8) & 0xff];
+}
+
+function uint32(value) {
+  return [value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff];
+}
+
+function excelColumnName(index) {
+  let name = "";
+  let value = index + 1;
+  while (value > 0) {
+    const remainder = (value - 1) % 26;
+    name = String.fromCharCode(65 + remainder) + name;
+    value = Math.floor((value - 1) / 26);
+  }
+  return name;
+}
+
+function zipDateTime(date = new Date()) {
+  const year = Math.max(1980, date.getFullYear());
+  return {
+    time: (date.getHours() << 11) | (date.getMinutes() << 5) | Math.floor(date.getSeconds() / 2),
+    date: ((year - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate(),
+  };
+}
+
+function makeZip(files) {
+  const encoder = new TextEncoder();
+  const chunks = [];
+  const central = [];
+  const now = zipDateTime();
+  let offset = 0;
+
+  files.forEach((file) => {
+    const nameBytes = encoder.encode(file.name);
+    const contentBytes = encoder.encode(file.content);
+    const checksum = crc32(contentBytes);
+    const localHeader = [
+      ...uint32(0x04034b50),
+      ...uint16(20),
+      ...uint16(0x0800),
+      ...uint16(0),
+      ...uint16(now.time),
+      ...uint16(now.date),
+      ...uint32(checksum),
+      ...uint32(contentBytes.length),
+      ...uint32(contentBytes.length),
+      ...uint16(nameBytes.length),
+      ...uint16(0),
+      ...nameBytes,
+    ];
+    chunks.push(new Uint8Array(localHeader), contentBytes);
+
+    central.push(new Uint8Array([
+      ...uint32(0x02014b50),
+      ...uint16(20),
+      ...uint16(20),
+      ...uint16(0x0800),
+      ...uint16(0),
+      ...uint16(now.time),
+      ...uint16(now.date),
+      ...uint32(checksum),
+      ...uint32(contentBytes.length),
+      ...uint32(contentBytes.length),
+      ...uint16(nameBytes.length),
+      ...uint16(0),
+      ...uint16(0),
+      ...uint16(0),
+      ...uint16(0),
+      ...uint32(0),
+      ...uint32(offset),
+      ...nameBytes,
+    ]));
+    offset += localHeader.length + contentBytes.length;
+  });
+
+  const centralOffset = offset;
+  central.forEach((item) => {
+    chunks.push(item);
+    offset += item.length;
+  });
+  chunks.push(new Uint8Array([
+    ...uint32(0x06054b50),
+    ...uint16(0),
+    ...uint16(0),
+    ...uint16(files.length),
+    ...uint16(files.length),
+    ...uint32(offset - centralOffset),
+    ...uint32(centralOffset),
+    ...uint16(0),
+  ]));
+
+  return new Blob(chunks, { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+}
+
+function makeXlsxBlob(sheetRows) {
+  const cellXml = sheetRows.map((row, rowIndex) => `
+    <row r="${rowIndex + 1}">
+      ${row.map((cell, columnIndex) => {
+        const ref = `${excelColumnName(columnIndex)}${rowIndex + 1}`;
+        const style = rowIndex === 0 ? 1 : 0;
+        return `<c r="${ref}" t="inlineStr" s="${style}"><is><t>${xmlText(cell)}</t></is></c>`;
+      }).join("")}
+    </row>
+  `).join("");
+  const sheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <cols>
+    <col min="1" max="1" width="8" customWidth="1"/>
+    <col min="2" max="2" width="18" customWidth="1"/>
+    <col min="3" max="3" width="16" customWidth="1"/>
+    <col min="4" max="4" width="14" customWidth="1"/>
+    <col min="5" max="5" width="24" customWidth="1"/>
+  </cols>
+  <sheetData>${cellXml}</sheetData>
+</worksheet>`;
+  const files = [
+    {
+      name: "[Content_Types].xml",
+      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+</Types>`,
+    },
+    {
+      name: "_rels/.rels",
+      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>`,
+    },
+    {
+      name: "xl/workbook.xml",
+      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Pendataan KWH" sheetId="1" r:id="rId1"/></sheets>
+</workbook>`,
+    },
+    {
+      name: "xl/_rels/workbook.xml.rels",
+      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`,
+    },
+    {
+      name: "xl/styles.xml",
+      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <fonts count="2"><font><sz val="11"/><name val="Arial"/></font><font><b/><sz val="11"/><name val="Arial"/></font></fonts>
+  <fills count="1"><fill><patternFill patternType="none"/></fill></fills>
+  <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="2"><xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="49" fontId="1" fillId="0" borderId="0" xfId="0"/></cellXfs>
+</styleSheet>`,
+    },
+    { name: "xl/worksheets/sheet1.xml", content: sheetXml },
+  ];
+  return makeZip(files);
+}
+
+async function saveKwhReportFile(blob, dateStamp) {
+  const fileBase64 = await blobToBase64(blob);
+  return apiRequest("/electricity/kwh-report", {
+    method: "POST",
+    body: JSON.stringify({
+      date: dateStamp,
+      file_base64: fileBase64,
+    }),
+  });
+}
+
+async function generateElectricityKwhExcel() {
   const values = plannerInputValueByRoomId();
   const rows = currentElectricityPlannerItems()
     .filter((item) => item.room)
@@ -973,72 +1365,38 @@ function generateElectricityKwhImage() {
       location: item.room.kwh_location || "-",
     }));
   if (!rows.length) {
-    window.alert("Generate room terlebih dahulu sebelum membuat gambar.");
+    window.alert("Generate room terlebih dahulu sebelum membuat file Excel.");
     return;
   }
 
-  const createdAt = new Date().toLocaleString("id-ID");
-  const width = 1080;
-  const rowHeight = 54;
-  const tableHeaderY = 140;
-  const rowsStartY = tableHeaderY + rowHeight;
-  const footerHeight = 56;
-  const height = rowsStartY + rows.length * rowHeight + footerHeight;
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext("2d");
-
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, width, height);
-  ctx.fillStyle = "#191c1e";
-  ctx.font = "700 34px Arial";
-  ctx.fillText("Pendataan KWH Room", 42, 62);
-  ctx.font = "18px Arial";
-  ctx.fillStyle = "#4d4635";
-  ctx.fillText(`Tanggal dibuat: ${createdAt}`, 42, 96);
-  ctx.fillText(`Total room: ${rows.length}`, 42, 124);
-
-  const columns = [
-    { label: "No", x: 42 },
-    { label: "Nama Room", x: 112 },
-    { label: "Denah", x: 362 },
-    { label: "Isi KWH", x: 542 },
-    { label: "Posisi KWH", x: 722 },
+  const generatedAt = new Date();
+  const dateStamp = localDateStamp(generatedAt);
+  const createdAt = generatedAt.toLocaleString("id-ID");
+  const sheetRows = [
+    ["No", "Nama Room", "Denah", "Isi KWH", "Posisi KWH"],
+    ...rows.map((row) => [row.no, row.room, row.denah, row.kwh, row.location]),
+    [],
+    ["Tanggal dibuat", createdAt, "", "Total room", rows.length],
   ];
-  ctx.fillStyle = "#191c1e";
-  ctx.fillRect(32, tableHeaderY, width - 64, rowHeight);
-  ctx.fillStyle = "#ffffff";
-  ctx.font = "700 17px Arial";
-  columns.forEach((column) => ctx.fillText(column.label, column.x, tableHeaderY + 34));
-
-  ctx.font = "16px Arial";
-  rows.forEach((row, index) => {
-    const y = rowsStartY + index * rowHeight;
-    ctx.fillStyle = index % 2 === 0 ? "#f7f9fb" : "#ffffff";
-    ctx.fillRect(32, y, width - 64, rowHeight);
-    ctx.strokeStyle = "#eceef0";
-    ctx.beginPath();
-    ctx.moveTo(32, y + rowHeight);
-    ctx.lineTo(width - 32, y + rowHeight);
-    ctx.stroke();
-    ctx.fillStyle = "#191c1e";
-    ctx.fillText(String(row.no), columns[0].x, y + 34);
-    ctx.fillText(row.room, columns[1].x, y + 34);
-    ctx.fillText(row.denah, columns[2].x, y + 34);
-    ctx.fillText(row.kwh, columns[3].x, y + 34);
-    ctx.fillText(row.location, columns[4].x, y + 34);
-  });
-
-  ctx.fillStyle = "#4d4635";
-  ctx.font = "14px Arial";
-  ctx.fillText("engineeringTus - Electricity KWH", 42, height - 24);
-
-  const link = document.createElement("a");
-  link.download = `pendataan-kwh-${new Date().toISOString().slice(0, 10)}.png`;
-  link.href = canvas.toDataURL("image/png");
-  link.click();
-  addLog("electricity", "Gambar pendataan KWH dibuat", `${rows.length} room`);
+  try {
+    const items = currentElectricityPlannerItems().filter((item) => item.room);
+    await persistElectricityKwhRows(items, values, generatedAt);
+    const blob = makeXlsxBlob(sheetRows);
+    const report = await saveKwhReportFile(blob, dateStamp);
+    const link = document.createElement("a");
+    link.download = report.file || `pendataan-kwh-${dateStamp}.xlsx`;
+    link.href = URL.createObjectURL(blob);
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    state.electricityKwhSorted = true;
+    saveState();
+    addLog("electricity", "File Excel pendataan KWH disimpan", `${report.file || rows.length + " room"}`);
+    await loadElectricityRooms();
+  } catch (error) {
+    addLog("electricity-error", "Generate Excel KWH gagal", error.message);
+    window.alert(`Generate Excel gagal: ${error.message}`);
+    render();
+  }
 }
 
 function fileToBase64(file) {
@@ -1245,6 +1603,7 @@ function renderLanding() {
               <a class="nav-link" href="#overhandle">Overhandle</a>
               <a class="nav-link" href="#team">Team</a>
               <button class="nav-link" data-view="electricity">Electricity</button>
+              <button class="nav-link" data-view="tus-database">Database TUS</button>
             </div>
             ${dashboardButton}
           </div>
@@ -1259,6 +1618,7 @@ function renderLanding() {
             <a class="side-link" href="#overhandle">Overhandle</a>
             <a class="side-link" href="#team">Team</a>
             <button class="side-link" data-view="electricity">Electricity</button>
+            <button class="side-link" data-view="tus-database">Database TUS</button>
             <div class="mt-4">${dashboardButton}</div>
         </div>
       </nav>
@@ -1349,7 +1709,7 @@ function renderLanding() {
 
 function renderElectricity() {
   const query = String(state.electricityQuery || "").trim().toLowerCase();
-  const source = normalizeElectricityRooms(state.electricityRooms);
+  const source = uniqueElectricityRoomsByRoomNumber(state.electricityRooms);
   const results = source.filter((item) => {
     if (!query) return true;
     return [item.room_name, item.denah_room_name, item.meter_number, item.kwh_location, item.ats_location].some((value) => String(value).toLowerCase().includes(query));
@@ -1362,6 +1722,7 @@ function renderElectricity() {
           <div class="landing-nav-links compact-links">
             <button class="nav-link" data-view="landing">Home</button>
             <button class="nav-link active" data-view="electricity">Electricity</button>
+            <button class="nav-link" data-view="tus-database">Database TUS</button>
           </div>
           <button class="btn-primary" data-login>${icon("login")}Admin Login</button>
         </div>
@@ -1406,6 +1767,217 @@ function renderElectricity() {
       </section>
     </main>
   `;
+}
+
+function renderTusWorkspace(adminMode = false) {
+  const workbook = activeTusWorkbook();
+  const sheet = activeTusSheet(workbook);
+  const rows = filterTusRows(sheet);
+  const sheetRows = sheet.rows.length;
+  const headers = sheet.headers.filter((header) => rows.some((item) => item.record[header]) || sheet.rows.some((record) => record[header]));
+  const editingIndex = state.tusEditRow === "new" ? -1 : Number(state.tusEditRow);
+  const editingRecord = state.tusEditRow === "new" ? {} : (Number.isFinite(editingIndex) ? sheet.rows[editingIndex] : null);
+  return `
+    <section class="tus-workspace">
+      ${adminMode ? `
+        <div class="tus-workbook-tabs">
+          ${tusWorkbooks.map((item) => {
+            const count = item.sheets.reduce((sum, sourceSheet) => sum + sourceSheet.rows.length, 0);
+            return `<button class="${workbook.id === item.id ? "active" : ""}" type="button" data-tus-tab="${item.id}">${icon(item.icon)}<span>${escapeHtml(item.title)}</span><strong>${count}</strong></button>`;
+          }).join("")}
+        </div>
+      ` : ""}
+      <form class="tus-search" data-tus-search>
+        <label class="field-label">Cari Data
+          <input class="input" name="query" value="${escapeHtml(state.tusQuery || "")}" placeholder="Contoh: A101, transformer, kunci, panel">
+        </label>
+        <button class="btn-primary" type="submit">${icon("search")}Cari</button>
+        <button class="btn-secondary" type="button" data-tus-clear>${icon("close")}Reset</button>
+      </form>
+      <div class="tus-section-head">
+        <div>
+          <p class="label">${escapeHtml(workbook.title)} · ${escapeHtml(sheet.name)}</p>
+          <h2>${escapeHtml(workbook.subtitle)}</h2>
+        </div>
+        <div class="tus-head-actions">
+          ${chip(`${rows.length} dari ${sheetRows} baris`, rows.length ? "ok" : "warn")}
+          ${adminMode ? `<button class="btn-secondary" type="button" data-tus-edit-row="new">${icon("add")}Tambah Baris</button>` : ""}
+        </div>
+      </div>
+      ${adminMode && editingRecord ? `
+        <form class="tus-edit-form" data-tus-row-form>
+          <input type="hidden" name="row_index" value="${state.tusEditRow === "new" ? "new" : editingIndex}">
+          <div class="tus-edit-grid">
+            ${sheet.headers.map((header) => `
+              <label class="field-label">${escapeHtml(header)}
+                <textarea class="input" name="${escapeHtml(header)}" rows="${String(editingRecord?.[header] || "").length > 80 ? 3 : 1}">${escapeHtml(editingRecord?.[header] || "")}</textarea>
+              </label>
+            `).join("")}
+          </div>
+          <div class="form-actions">
+            <button class="btn-primary" type="submit">${icon("save")}Simpan Baris</button>
+            <button class="btn-secondary" type="button" data-tus-cancel-edit>${icon("close")}Batal</button>
+          </div>
+        </form>
+      ` : ""}
+      <div class="tus-sheet-tabs">
+        ${workbook.sheets.map((sourceSheet) => `
+          <button class="${sourceSheet.name === sheet.name ? "active" : ""}" type="button" data-tus-sheet="${escapeHtml(sourceSheet.name)}">
+            <span>${escapeHtml(sourceSheet.name)}</span>
+            <strong>${sourceSheet.rows.length}</strong>
+          </button>
+        `).join("")}
+      </div>
+      ${rows.length ? `
+        <div class="tus-table-wrap">
+          <table class="tus-table">
+            <thead><tr>${adminMode ? "<th>Aksi</th>" : ""}${headers.map((header) => `<th>${escapeHtml(header)}</th>`).join("")}</tr></thead>
+            <tbody>
+              ${rows.map((record) => `
+                <tr>
+                  ${adminMode ? `<td class="tus-actions-cell"><button class="icon-btn" type="button" data-tus-edit-row="${record.index}" aria-label="Edit">${icon("edit")}</button><button class="icon-btn" type="button" data-tus-delete-row="${record.index}" aria-label="Hapus">${icon("delete")}</button></td>` : ""}
+                  ${headers.map((header) => `<td>${escapeHtml(formatTusCell(record.record[header]))}</td>`).join("")}
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+        <div class="tus-mobile-list">
+          ${rows.map((record) => `
+            <article class="tus-mobile-card">
+              ${adminMode ? `<div class="tus-mobile-actions"><button class="btn-secondary" type="button" data-tus-edit-row="${record.index}">${icon("edit")}Edit</button><button class="btn-secondary" type="button" data-tus-delete-row="${record.index}">${icon("delete")}Hapus</button></div>` : ""}
+              ${headers.map((header) => record.record[header] ? `<div><span>${escapeHtml(header)}</span><strong>${escapeHtml(formatTusCell(record.record[header]))}</strong></div>` : "").join("")}
+            </article>
+          `).join("")}
+        </div>
+      ` : `<div class="empty-state">${icon("search_off")}Data tidak ditemukan.</div>`}
+    </section>
+  `;
+}
+
+function renderTusDatabase(options = {}) {
+  const adminMode = options.admin === true;
+  const workbook = activeTusWorkbook();
+  const sheet = activeTusSheet(workbook);
+  const rows = filterTusRows(sheet);
+  const totalRows = tusWorkbooks.reduce((sum, item) => sum + item.sheets.reduce((sheetSum, sourceSheet) => sheetSum + sourceSheet.rows.length, 0), 0);
+  const sheetRows = sheet.rows.length;
+  const headers = sheet.headers.filter((header) => rows.some((item) => item.record[header]) || sheet.rows.some((record) => record[header]));
+  const editingIndex = state.tusEditRow === "new" ? -1 : Number(state.tusEditRow);
+  const editingRecord = state.tusEditRow === "new" ? {} : (Number.isFinite(editingIndex) ? sheet.rows[editingIndex] : null);
+  return `
+    <main class="landing-page tus-page min-h-screen bg-surface text-on-surface font-body">
+      <nav class="landing-nav">
+        <div class="mx-auto flex h-16 max-w-container-max items-center justify-between px-6 lg:px-10">
+          <button class="brand-wordmark" data-view="landing">${brandLogo()}<span>engineeringTus</span></button>
+          <div class="landing-nav-links compact-links">
+            <button class="nav-link" data-view="landing">Home</button>
+            <button class="nav-link" data-view="electricity">Electricity</button>
+            <button class="nav-link active" data-view="tus-database">Database TUS</button>
+          </div>
+          <button class="btn-primary" data-login>${icon("login")}Admin Login</button>
+        </div>
+      </nav>
+      <section class="tus-hero">
+        <div>
+          <p class="label">Technical Unit Support</p>
+          <h1>Database TUS</h1>
+          <p>Gabungan database tools, utilitas gedung, dan kelengkapan room dalam tampilan yang mudah discan dari handphone.</p>
+        </div>
+        <div class="tus-summary">
+          <div><strong>${totalRows}</strong><span>Total data</span></div>
+          ${tusWorkbooks.map((item) => {
+            const count = item.sheets.reduce((sum, sourceSheet) => sum + sourceSheet.rows.length, 0);
+            return `<button class="${workbook.id === item.id ? "active" : ""}" type="button" data-tus-tab="${item.id}">${icon(item.icon)}<span>${count}</span>${escapeHtml(item.title)}</button>`;
+          }).join("")}
+        </div>
+      </section>
+      ${renderTusWorkspace(adminMode)}
+      <section class="tus-workspace legacy-hidden">
+        <form class="tus-search" data-tus-search>
+          <label class="field-label">Cari Data
+            <input class="input" name="query" value="${escapeHtml(state.tusQuery || "")}" placeholder="Contoh: A101, transformer, kunci, panel">
+          </label>
+          <button class="btn-primary" type="submit">${icon("search")}Cari</button>
+          <button class="btn-secondary" type="button" data-tus-clear>${icon("close")}Reset</button>
+        </form>
+        <div class="tus-section-head">
+          <div>
+            <p class="label">${escapeHtml(workbook.title)} · ${escapeHtml(sheet.name)}</p>
+            <h2>${escapeHtml(workbook.subtitle)}</h2>
+          </div>
+          <div class="tus-head-actions">
+            ${chip(`${rows.length} dari ${sheetRows} baris`, rows.length ? "ok" : "warn")}
+            ${adminMode ? `<button class="btn-secondary" type="button" data-tus-edit-row="new">${icon("add")}Tambah Baris</button>` : ""}
+          </div>
+        </div>
+        ${adminMode && editingRecord ? `
+          <form class="tus-edit-form" data-tus-row-form>
+            <input type="hidden" name="row_index" value="${state.tusEditRow === "new" ? "new" : editingIndex}">
+            <div class="tus-edit-grid">
+              ${sheet.headers.map((header) => `
+                <label class="field-label">${escapeHtml(header)}
+                  <textarea class="input" name="${escapeHtml(header)}" rows="${String(editingRecord?.[header] || "").length > 80 ? 3 : 1}">${escapeHtml(editingRecord?.[header] || "")}</textarea>
+                </label>
+              `).join("")}
+            </div>
+            <div class="form-actions">
+              <button class="btn-primary" type="submit">${icon("save")}Simpan Baris</button>
+              <button class="btn-secondary" type="button" data-tus-cancel-edit>${icon("close")}Batal</button>
+            </div>
+          </form>
+        ` : ""}
+        <div class="tus-sheet-tabs">
+          ${workbook.sheets.map((sourceSheet) => `
+            <button class="${sourceSheet.name === sheet.name ? "active" : ""}" type="button" data-tus-sheet="${escapeHtml(sourceSheet.name)}">
+              <span>${escapeHtml(sourceSheet.name)}</span>
+              <strong>${sourceSheet.rows.length}</strong>
+            </button>
+          `).join("")}
+        </div>
+        ${rows.length ? `
+          <div class="tus-table-wrap">
+            <table class="tus-table">
+              <thead>
+                <tr>${adminMode ? "<th>Aksi</th>" : ""}${headers.map((header) => `<th>${escapeHtml(header)}</th>`).join("")}</tr>
+              </thead>
+              <tbody>
+                ${rows.map((record) => `
+                  <tr>
+                    ${adminMode ? `<td class="tus-actions-cell"><button class="icon-btn" type="button" data-tus-edit-row="${record.index}" aria-label="Edit">${icon("edit")}</button><button class="icon-btn" type="button" data-tus-delete-row="${record.index}" aria-label="Hapus">${icon("delete")}</button></td>` : ""}
+                    ${headers.map((header) => `<td>${escapeHtml(formatTusCell(record.record[header]))}</td>`).join("")}
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+          <div class="tus-mobile-list">
+            ${rows.map((record) => `
+              <article class="tus-mobile-card">
+                ${adminMode ? `<div class="tus-mobile-actions"><button class="btn-secondary" type="button" data-tus-edit-row="${record.index}">${icon("edit")}Edit</button><button class="btn-secondary" type="button" data-tus-delete-row="${record.index}">${icon("delete")}Hapus</button></div>` : ""}
+                ${headers.map((header) => record.record[header] ? `<div><span>${escapeHtml(header)}</span><strong>${escapeHtml(formatTusCell(record.record[header]))}</strong></div>` : "").join("")}
+              </article>
+            `).join("")}
+          </div>
+        ` : `<div class="empty-state">${icon("search_off")}Data tidak ditemukan.</div>`}
+      </section>
+    </main>
+  `;
+}
+
+function renderTusAdmin() {
+  if (!isAdmin()) {
+    return renderShell(
+      `<section class="panel"><div class="panel-head"><div><p class="label">Database TUS</p><h2>Akses Ditolak</h2></div></div><p class="helper-text">Hanya admin yang dapat mengelola Database TUS.</p></section>`,
+      "Database TUS",
+      "Kelola workbook, sheet, dan baris data TUS.",
+    );
+  }
+  return renderShell(
+    renderTusWorkspace(true),
+    "Database TUS",
+    "Tambah, edit, hapus, dan simpan data TUS yang tampil pada halaman publik.",
+  );
 }
 
 function renderLogin() {
@@ -1661,7 +2233,7 @@ function renderElectricityKwhPlannerV2() {
       </div>
       <div class="electricity-planner-actions">
         <button class="btn-primary" type="button" data-electricity-kwh-save>${icon("save")}Save KWH</button>
-        <button class="btn-secondary" type="button" data-electricity-kwh-image>${icon("download")}Generate Gambar</button>
+        <button class="btn-secondary" type="button" data-electricity-kwh-excel>${icon("download")}Generate Excel</button>
       </div>
     </section>
   `;
@@ -2046,6 +2618,7 @@ function renderShell(content, title, subtitle) {
     ["dashboard", "home_max_dots", "Smart Home"],
     ["room-database", "database", "Database Room"],
     ["electricity-admin", "bolt", "Electricity DB"],
+    ...(isAdmin() ? [["tus-admin", "edit_note", "Edit Database TUS"]] : []),
     ["provisioning", "add_home", "Provisioning"],
     ["settings", "settings", "Room Settings"],
     ["ota", "system_update_alt", "OTA Update"],
@@ -2563,7 +3136,9 @@ function render() {
   else if (state.view === "register") app.innerHTML = renderRegister();
   else if (state.view === "landing") app.innerHTML = renderLanding();
   else if (state.view === "electricity") app.innerHTML = renderElectricity();
+  else if (state.view === "tus-database") app.innerHTML = renderTusDatabase();
   else if (!state.loggedIn) app.innerHTML = renderLogin();
+  else if (state.view === "tus-admin") app.innerHTML = renderTusAdmin();
   else if (state.view === "room-database") app.innerHTML = renderRoomDatabase();
   else if (state.view === "electricity-admin") app.innerHTML = renderElectricityAdmin();
   else if (state.view === "provisioning") app.innerHTML = renderProvisioning();
@@ -2580,7 +3155,7 @@ function bindEvents() {
   document.querySelectorAll("[data-view]").forEach((button) => {
     button.addEventListener("click", () => {
       const nextView = button.dataset.view;
-      const publicViews = ["landing", "electricity"];
+      const publicViews = ["landing", "electricity", "tus-database"];
       const mustLoginFromLanding = state.view === "landing" && nextView !== "landing";
       if (!publicViews.includes(nextView) && (!authToken || mustLoginFromLanding)) {
         if (mustLoginFromLanding) {
@@ -2730,6 +3305,60 @@ function bindEvents() {
     render();
   });
   document.querySelector("[data-load-electricity]")?.addEventListener("click", loadElectricityRooms);
+  document.querySelector("[data-tus-search]")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(event.currentTarget));
+    state.tusQuery = data.query || "";
+    const location = findTusSearchLocation(state.tusQuery);
+    if (location) {
+      state.tusTab = location.workbookId;
+      state.tusSheet = location.sheetName;
+    }
+    saveState();
+    render();
+  });
+  document.querySelectorAll("[data-tus-tab]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.tusTab = button.dataset.tusTab || "tools";
+      state.tusSheet = "";
+      state.tusEditRow = "";
+      saveState();
+      render();
+    });
+  });
+  document.querySelectorAll("[data-tus-sheet]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.tusSheet = button.dataset.tusSheet || "";
+      state.tusEditRow = "";
+      saveState();
+      render();
+    });
+  });
+  document.querySelector("[data-tus-clear]")?.addEventListener("click", () => {
+    state.tusQuery = "";
+    state.tusEditRow = "";
+    saveState();
+    render();
+  });
+  document.querySelectorAll("[data-tus-edit-row]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.tusEditRow = button.dataset.tusEditRow;
+      saveState();
+      render();
+    });
+  });
+  document.querySelectorAll("[data-tus-delete-row]").forEach((button) => {
+    button.addEventListener("click", () => deleteTusRow(Number(button.dataset.tusDeleteRow)));
+  });
+  document.querySelector("[data-tus-cancel-edit]")?.addEventListener("click", () => {
+    state.tusEditRow = "";
+    saveState();
+    render();
+  });
+  document.querySelector("[data-tus-row-form]")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveTusRowFromForm(event.currentTarget);
+  });
   document.querySelectorAll("[data-electricity-page]").forEach((button) => {
     button.addEventListener("click", () => {
       const nextPage = Number(button.dataset.electricityPage || 1);
@@ -2745,13 +3374,21 @@ function bindEvents() {
   document.querySelector("[data-electricity-kwh-sort]")?.addEventListener("click", () => {
     const form = document.querySelector("[data-electricity-kwh-form]");
     const data = form ? Object.fromEntries(new FormData(form)) : {};
-    state.electricityKwhInput = data.rooms || "";
+    state.electricityKwhInput = parseElectricityRoomInput(data.rooms || "").join(" ");
     state.electricityKwhSorted = true;
     saveState();
     render();
   });
+  document.querySelector("[data-electricity-kwh-generate]")?.addEventListener("click", () => {
+    const form = document.querySelector("[data-electricity-kwh-form]");
+    const data = form ? Object.fromEntries(new FormData(form)) : {};
+    state.electricityKwhInput = parseElectricityRoomInput(data.rooms || "").join(" ");
+    state.electricityKwhSorted = false;
+    saveState();
+    render();
+  });
   document.querySelector("[data-electricity-kwh-save]")?.addEventListener("click", saveElectricityKwhPlanner);
-  document.querySelector("[data-electricity-kwh-image]")?.addEventListener("click", generateElectricityKwhImage);
+  document.querySelector("[data-electricity-kwh-excel]")?.addEventListener("click", generateElectricityKwhExcel);
   document.querySelectorAll("[data-electricity-form]").forEach((form) => {
     form.addEventListener("submit", (event) => {
       event.preventDefault();
@@ -3003,6 +3640,7 @@ function bindEvents() {
 render();
 loadLandingContent();
 loadElectricityRooms();
+loadTusDatabase();
 if (authToken) {
   loadCurrentUser().then(() => {
     if (isAdmin()) loadUsers();

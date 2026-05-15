@@ -103,10 +103,13 @@ static const button_alias_t s_lamp_aliases[] = {
     {"LivTrack", "btLivTrack", 0},
     {"LivCeil", "btLivCeil", 1},
     {"LivWall", "btLivWall", 2},
-    {"LivDine", "btLivDine", 3},
+    {"LivEntrance", "btLivEntrance", 24},
+    {"LivSymphony", "btLivSymphony", 25},
+    {"kitDine", "btKitDine", 3},
     {"KitPend", "btKitPend", 4},
     {"KitCeil", "btKitCeil", 5},
     {"KitWall", "btKitWall", 6},
+    {"kitTrack", "btkitTrack", 23},
     {"BalCeil", "btBalCeil", 7},
     {"BalStor", "btBalStor", 8},
     {"MBathCeil", "btMBathCeil", 9},
@@ -123,17 +126,8 @@ static const button_alias_t s_lamp_aliases[] = {
     {"GBedTrack", "btGBedTrack", 20},
     {"GBedWall", "btGBedWall", 21},
     {"GBedHead", "btGBedHead", 22},
-    {"LivTrackDining", "btLivTrackDining", 23},
-    {"Entrance", "btEntrance", 24},
-    {"SymphonyLiving", "btSymphonyLiving", 25},
-    {"SymphonyMasterBedroom", "btSymphonyMasterBedroom", 26},
-    {"SymphonyGuestBedroom", "btSymphonyGuestBedroom", 27},
-    {"ShymponiLiving", "btSymphonyLiving", 25},
-    {"ShymponiMasterBedroom", "btSymphonyMasterBedroom", 26},
-    {"ShymponiGuestBedroom", "btSymphonyGuestBedroom", 27},
-    {"SyhmponiLiving", "btSymphonyLiving", 25},
-    {"SyhmponiMasterBedroom", "btSymphonyMasterBedroom", 26},
-    {"SyhmponiGuestBedroom", "btSymphonyGuestBedroom", 27},
+    {"GBedSymphony", "btGBedSymphony", 27},
+    {"MBedSymphony", "btMBedSymphony", 26},
 };
 
 static const button_alias_t s_group_aliases[] = {
@@ -830,7 +824,8 @@ static void request_all_lamp_maps_from_gateway(void) {
     if (!s_gw_paired) return;
 
     for (int i = 0; i < MAX_LAMPS; i++) {
-        request_lamp_map_from_gateway(i, false);
+        int lamp_id = lamp_catalog_ordered_id(i);
+        if (lamp_id >= 0) request_lamp_map_from_gateway(lamp_id, false);
     }
 }
 

@@ -21,10 +21,13 @@ Katalog lampu gateway:
 - 0  = Living Track / LivTrack
 - 1  = Living Ceiling / LivCeil
 - 2  = Living Wall / LivWall
-- 3  = Living Dining / LivDine
+- 24 = Entrance / Entrance, masuk group Living
+- 25 = Symphony Living / SymphonyLiving, masuk group Living
+- 3  = Living Dining / LivDine, masuk group Kitchen
 - 4  = Kitchen Pendant / KitPend
 - 5  = Kitchen Ceiling / KitCeil
 - 6  = Kitchen Wall / KitWall
+- 23 = Living Track Dining / LivTrackDining, masuk group Kitchen
 - 7  = Balkon Ceiling / BalCeil
 - 8  = Balkon Storage / BalStor
 - 9  = Master Bath Ceiling / MBathCeil
@@ -34,6 +37,7 @@ Katalog lampu gateway:
 - 13 = Master Bedroom Track / MBedTrack
 - 14 = Master Bedroom Wall / MBedWall
 - 15 = Master Bedroom Head / MBedHead
+- 26 = Symphony Master Bedroom / SymphonyMasterBedroom, masuk group M.Bed
 - 16 = Guest Bath Ceiling / GBathCeil
 - 17 = Guest Bath Wall / GBathWall
 - 18 = Guest Bath Blur / GBathBlur
@@ -41,10 +45,6 @@ Katalog lampu gateway:
 - 20 = Guest Bedroom Track / GBedTrack
 - 21 = Guest Bedroom Wall / GBedWall
 - 22 = Guest Bedroom Head / GBedHead
-- 23 = Living Track Dining / LivTrackDining
-- 24 = Entrance / Entrance, masuk group Living
-- 25 = Symphony Living / SymphonyLiving, masuk group Living
-- 26 = Symphony Master Bedroom / SymphonyMasterBedroom, masuk group M.Bed
 - 27 = Symphony Guest Bedroom / SymphonyGuestBedroom, masuk group G.Bed
 - Dashboard mengambil daftar nama lampu dari gateway melalui MQTT:
   digitels/<room_slug>/cmd/gateway/lamp_catalog/get

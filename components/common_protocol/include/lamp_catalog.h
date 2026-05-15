@@ -14,6 +14,8 @@ typedef struct {
 const lamp_catalog_entry_t *lamp_catalog_all(void);
 int lamp_catalog_count(void);
 const lamp_catalog_entry_t *lamp_catalog_get(int lamp_id);
+int lamp_catalog_ordered_id(int order_index);
+int lamp_catalog_order_index(int lamp_id);
 int lamp_catalog_find_id(const char *value);
 const char *lamp_catalog_name(int lamp_id);
 const char *lamp_catalog_alias(int lamp_id);

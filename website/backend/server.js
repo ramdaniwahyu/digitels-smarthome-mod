@@ -1,11 +1,16 @@
 import http from "node:http";
+import fs from "node:fs/promises";
 import { authenticateUser, authStatus, createToken, createUser, deleteUser, listUsers, readBearerToken, setupInitialAdmin, updateUser, verifyToken } from "./auth.js";
 import { SmartHomeBackend } from "./smarthome.js";
 
 const PORT = Number(process.env.BACKEND_PORT || 3001);
 const app = new SmartHomeBackend();
+const TUS_DATABASE_FILE = new URL("./data/tus-database.json", import.meta.url);
+const KWH_REPORT_DIR = new URL("./data/kwh-reports/", import.meta.url);
 const DEFAULT_JSON_LIMIT = 2 * 1024 * 1024;
 const LANDING_JSON_LIMIT = 6 * 1024 * 1024;
+const TUS_JSON_LIMIT = 12 * 1024 * 1024;
+const KWH_REPORT_JSON_LIMIT = 18 * 1024 * 1024;
 const FIRMWARE_JSON_LIMIT = 180 * 1024 * 1024;
 
 function sendJson(res, status, payload) {
@@ -51,6 +56,42 @@ function requireAdmin(user, res) {
   return true;
 }
 
+async function readTusDatabase() {
+  try {
+    return JSON.parse(await fs.readFile(TUS_DATABASE_FILE, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+async function writeTusDatabase(input = {}) {
+  if (!Array.isArray(input.workbooks)) throw new Error("format database TUS tidak valid");
+  await fs.mkdir(new URL("./data/", import.meta.url), { recursive: true });
+  const payload = {
+    workbooks: input.workbooks,
+    updated_at: new Date().toISOString(),
+  };
+  await fs.writeFile(TUS_DATABASE_FILE, JSON.stringify(payload, null, 2));
+  return payload;
+}
+
+async function writeKwhReport(input = {}) {
+  const date = String(input.date || "").trim();
+  const rawBase64 = String(input.file_base64 || "").replace(/^data:.*?;base64,/, "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("tanggal report KWH tidak valid");
+  if (!rawBase64) throw new Error("file report KWH kosong");
+
+  const buffer = Buffer.from(rawBase64, "base64");
+  await fs.mkdir(KWH_REPORT_DIR, { recursive: true });
+  const fileName = `pendataan-kwh-${date}.xlsx`;
+  await fs.writeFile(new URL(fileName, KWH_REPORT_DIR), buffer);
+  return {
+    ok: true,
+    file: fileName,
+    saved_at: new Date().toISOString(),
+  };
+}
+
 await app.init();
 
 const server = http.createServer(async (req, res) => {
@@ -61,6 +102,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/api/health") return sendJson(res, 200, { ok: true, service: "engineeringTus-backend" });
     if (url.pathname === "/api/auth/status" && req.method === "GET") return sendJson(res, 200, await authStatus());
     if (url.pathname === "/api/landing" && req.method === "GET") return sendJson(res, 200, { landing: app.landing });
+    if (url.pathname === "/api/tus-database" && req.method === "GET") return sendJson(res, 200, await readTusDatabase() || { workbooks: null });
     if (url.pathname === "/api/electricity" && req.method === "GET") {
       await app.loadElectricityRooms();
       return sendJson(res, 200, { electricityRooms: app.electricityRooms });
@@ -112,6 +154,14 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/api/electricity" && req.method === "POST") {
       if (!requireAdmin(user, res)) return;
       return sendJson(res, 200, await app.saveElectricityRoom(await readJson(req)));
+    }
+    if (url.pathname === "/api/electricity/kwh-report" && req.method === "POST") {
+      if (!requireAdmin(user, res)) return;
+      return sendJson(res, 200, await writeKwhReport(await readJson(req, { maxBytes: KWH_REPORT_JSON_LIMIT })));
+    }
+    if (url.pathname === "/api/tus-database" && req.method === "PUT") {
+      if (!requireAdmin(user, res)) return;
+      return sendJson(res, 200, await writeTusDatabase(await readJson(req, { maxBytes: TUS_JSON_LIMIT })));
     }
     if (url.pathname.startsWith("/api/electricity/") && req.method === "DELETE") {
       if (!requireAdmin(user, res)) return;
