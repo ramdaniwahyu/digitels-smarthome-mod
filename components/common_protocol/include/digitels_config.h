@@ -34,6 +34,11 @@ typedef enum {
     DIGITELS_DEVICE_DIMMER,
 } digitels_device_role_t;
 
+typedef enum {
+    DIGITELS_LCD_ZONE_MASTER = 0,
+    DIGITELS_LCD_ZONE_GUEST = 1,
+} digitels_lcd_zone_t;
+
 typedef struct {
     uint8_t aes_key[16];
     char wifi_ssid[33];
@@ -42,6 +47,7 @@ typedef struct {
     char timezone[32];
     int node_id;
     uint8_t gw_channel;
+    digitels_lcd_zone_t lcd_zone;
 } digitels_runtime_config_t;
 
 static inline void digitels_default_aes_key(uint8_t key_out[16]) {

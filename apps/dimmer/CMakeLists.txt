@@ -1,7 +1,15 @@
 cmake_minimum_required(VERSION 3.16)
 
-include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+set(EXTRA_COMPONENT_DIRS
+    "../../components/common_protocol"
+    "../../components/crypto_port"
+    "../../components/radio_link"
+    "../../components/rf_receiver"
+    "../../components/ota_manager"
+    "../../components/idf-esp32-rf433"
+    "../../components/storage_port"
+)
 
-set(EXTRA_COMPONENT_DIRS "../../components")
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
 project(smarthome_dimmer)

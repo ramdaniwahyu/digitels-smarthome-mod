@@ -116,8 +116,10 @@ static void button_task(void *arg) {
         if (!is_pressed && click_count > 0 && (now - last_release_tick > 500)) {
             // Jeda 500ms setelah pelepasan terakhir -> Evaluasi jumlah klik
             int channel = click_count - 1; // 1 klik = channel 0, 2 klik = channel 1
-            ESP_LOGI(TAG, "Tombol ditekan cepat %d kali: Mulai RF Pairing untuk channel %d", click_count, channel);
-            node_protocol_start_rf_pairing(channel);
+            if (channel < DIMMER_CHANNELS) {
+                ESP_LOGI(TAG, "Tombol ditekan cepat %d kali: Mulai RF Pairing untuk channel %d", click_count, channel);
+                node_protocol_start_rf_pairing(channel);
+            }
             
             click_count = 0; // Reset counter
             press_start_tick = 0;

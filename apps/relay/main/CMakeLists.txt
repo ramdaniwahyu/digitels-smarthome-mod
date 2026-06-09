@@ -19,4 +19,5 @@ idf_component_register(
         cjson
         ota_manager
         app_update
+        esp_driver_gpio
 )

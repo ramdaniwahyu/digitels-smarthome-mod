@@ -13,6 +13,7 @@ typedef void (*radio_rx_handler_t)(const uint8_t *mac, const char *json_str);
 bool radio_link_init(uint8_t channel, radio_rx_handler_t handler);
 bool radio_link_restart(uint8_t channel);
 bool radio_link_set_channel(uint8_t channel);
+uint8_t radio_link_current_channel(void);
 bool radio_link_add_peer(const uint8_t *mac);
 bool radio_link_remove_peer(const uint8_t *mac);
 

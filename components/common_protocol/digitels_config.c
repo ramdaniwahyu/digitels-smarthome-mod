@@ -36,6 +36,7 @@ static void load_defaults(digitels_runtime_config_t *cfg, digitels_device_role_t
     strncpy(cfg->timezone, DIGITELS_TIMEZONE, sizeof(cfg->timezone) - 1);
     cfg->node_id = default_node_id_for_role(role);
     cfg->gw_channel = DIGITELS_GW_WIFI_CHANNEL;
+    cfg->lcd_zone = DIGITELS_LCD_ZONE_MASTER;
 }
 
 static void nvs_get_str_or_keep(nvs_handle_t h, const char *key, char *out, size_t out_sz) {
@@ -62,6 +63,11 @@ void digitels_config_load(digitels_runtime_config_t *cfg, digitels_device_role_t
 
         uint8_t gw_ch = tmp.gw_channel;
         if (nvs_get_u8(h, "gw_ch", &gw_ch) == ESP_OK) tmp.gw_channel = gw_ch;
+
+        uint8_t lcd_zone = (uint8_t)tmp.lcd_zone;
+        if (nvs_get_u8(h, "lcd_zone", &lcd_zone) == ESP_OK && lcd_zone <= DIGITELS_LCD_ZONE_GUEST) {
+            tmp.lcd_zone = (digitels_lcd_zone_t)lcd_zone;
+        }
 
         size_t aes_len = sizeof(tmp.aes_key);
         nvs_get_blob(h, "aes", tmp.aes_key, &aes_len);
@@ -202,6 +208,9 @@ static void print_config(void) {
     printf("  timezone  : %s\n", cfg->timezone);
     printf("  node_id   : %d\n", cfg->node_id);
     printf("  gw_channel: %d\n", cfg->gw_channel);
+    if (s_role == DIGITELS_DEVICE_LCD) {
+        printf("  lcd_zone  : %s\n", cfg->lcd_zone == DIGITELS_LCD_ZONE_GUEST ? "guest" : "master");
+    }
     printf("  aes       : ");
     print_hex_key(cfg->aes_key);
     printf("\n\n");
@@ -216,6 +225,7 @@ static void print_help(void) {
     printf("  set password <text>\n");
     printf("  set aes <32 hex chars>\n");
     printf("  set node_id <number>\n");
+    printf("  set lcd_zone <master|guest>  khusus firmware LCD\n");
     printf("  set timezone <TZ string>    contoh: WITA-8\n");
     printf("  set gw_channel <1-13>\n");
     printf("  reset_config\n");
@@ -290,6 +300,31 @@ static void handle_set_command(char *args) {
         nvs_close(h);
         s_cfg.gw_channel = (uint8_t)ch;
         printf("OK: saved. Reboot required for channel change\n");
+    } else if (strcmp(key, "lcd_zone") == 0 || strcmp(key, "zone") == 0 || strcmp(key, "room_zone") == 0) {
+        digitels_lcd_zone_t zone;
+        if (strcmp(value, "master") == 0 || strcmp(value, "MASTER") == 0 ||
+            strcmp(value, "m") == 0 || strcmp(value, "M") == 0 ||
+            strcmp(value, "0") == 0) {
+            zone = DIGITELS_LCD_ZONE_MASTER;
+        } else if (strcmp(value, "guest") == 0 || strcmp(value, "GUEST") == 0 ||
+                   strcmp(value, "g") == 0 || strcmp(value, "G") == 0 ||
+                   strcmp(value, "1") == 0) {
+            zone = DIGITELS_LCD_ZONE_GUEST;
+        } else {
+            printf("ERR: lcd_zone must be master or guest\n");
+            return;
+        }
+
+        nvs_handle_t h;
+        if (!open_rw(&h)) {
+            printf("ERR: NVS open failed\n");
+            return;
+        }
+        nvs_set_u8(h, "lcd_zone", (uint8_t)zone);
+        nvs_commit(h);
+        nvs_close(h);
+        s_cfg.lcd_zone = zone;
+        printf("OK: saved. Reboot required for lcd_zone change\n");
     } else if (strcmp(key, "aes") == 0 || strcmp(key, "aes_key") == 0) {
         uint8_t key16[16];
         if (!digitels_config_parse_aes_hex(value, key16)) {

@@ -1,5 +1,15 @@
 import "./styles.css";
 import { TUS_WORKBOOKS } from "./tusWorkbookData.js";
+import {
+  electricityPositionScore,
+  normalizeElectricityRoom,
+  normalizeElectricityRooms,
+  parseElectricityRoomInput,
+  resolveElectricityKwhDraftItems,
+  uniqueElectricityRoomsByRoomNumber,
+} from "./features/electricity.js";
+import { renderElectricityPage } from "./features/electricityPage.js";
+import { renderTusDatabasePage } from "./features/tusDatabasePage.js";
 const STORAGE_KEY = "engineeringTus.state.v1";
 const AUTH_STORAGE_KEY = "engineeringTus.authToken.v1";
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
@@ -268,37 +278,6 @@ function normalizeLandingContent(content = {}) {
   };
 }
 
-function normalizeElectricityRoom(item = {}) {
-  return {
-    id: item.id || `${item.room_name || item.room || "room"}-${item.denah_room_name || item.sourceRoom || ""}-${item.meter_number || item.meter || ""}`,
-    room_name: String(item.room_name ?? item.room ?? "").trim().toUpperCase(),
-    denah_room_name: String(item.denah_room_name ?? item.sourceRoom ?? "").trim().toUpperCase(),
-    meter_number: String(item.meter_number ?? item.meter ?? "").trim(),
-    kwh_location: item.kwh_location ?? item.kwhLocation ?? "-",
-    ats_location: item.ats_location ?? item.atsLocation ?? "-",
-    remaining_kwh: item.remaining_kwh ?? item.remainingKwh ?? "-",
-    condition: item.condition ?? "Rincian kondisi room akan dilengkapi pada tahap berikutnya.",
-  };
-}
-
-function normalizeElectricityRooms(items) {
-  return Array.isArray(items) ? items.map(normalizeElectricityRoom) : [];
-}
-
-function electricityUniqueRoomKey(room = {}) {
-  return electricityRoomToken(room.room_name || room.denah_room_name || room.id);
-}
-
-function uniqueElectricityRoomsByRoomNumber(items = []) {
-  const seen = new Set();
-  return normalizeElectricityRooms(items).filter((room) => {
-    const key = electricityUniqueRoomKey(room);
-    if (!key || seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-
 function normalizeTusRoomRows(rows = []) {
   let activeRoom = "";
   let activeArea = "";
@@ -373,64 +352,12 @@ function findTusSearchLocation(query = "") {
   return null;
 }
 
-function parseElectricityRoomInput(value = "") {
-  const seen = new Set();
-  return String(value)
-    .split(/[,\s]+/g)
-    .map((item) => item.trim().toUpperCase())
-    .filter((item) => {
-      if (!item || seen.has(item)) return false;
-      seen.add(item);
-      return true;
-    });
-}
-
-function electricityRoomToken(value = "") {
-  return String(value).trim().toUpperCase().replace(/\s*:\s*$/, "");
-}
-
-function electricityPositionScore(room = {}, fallbackIndex = 0) {
-  const location = String(room.kwh_location || "").toUpperCase();
-  const numbers = location.match(/\d+/g)?.map(Number) || [];
-  const area = location.includes("DEPAN") ? 0 : location.includes("TENGAH") ? 1 : location.includes("BELAKANG") ? 2 : 3;
-  const vertical = location.includes("ATAS") ? 0 : location.includes("TENGAH") ? 1 : location.includes("BAWAH") ? 2 : 3;
-  const first = numbers[0] ?? 999;
-  const second = numbers[1] ?? 999;
-  return area * 1_000_000 + first * 10_000 + vertical * 1_000 + second * 10 + fallbackIndex / 1000;
-}
-
 function resolveElectricityKwhDraft() {
-  const tokens = parseElectricityRoomInput(state.electricityKwhInput);
-  const rooms = uniqueElectricityRoomsByRoomNumber(state.electricityRooms);
-  const byName = new Map();
-  rooms.forEach((room) => {
-    const roomToken = electricityRoomToken(room.room_name);
-    const denahToken = electricityRoomToken(room.denah_room_name);
-    if (roomToken && !byName.has(roomToken)) byName.set(roomToken, room);
-    if (denahToken && !byName.has(denahToken)) byName.set(denahToken, room);
+  return resolveElectricityKwhDraftItems({
+    rooms: state.electricityRooms,
+    input: state.electricityKwhInput,
+    sorted: state.electricityKwhSorted,
   });
-  const seenRooms = new Set();
-  const items = tokens
-    .map((token, index) => ({
-      token,
-      index,
-      room: byName.get(token) || null,
-    }))
-    .filter((item) => {
-      if (!item.room) return true;
-      const key = electricityUniqueRoomKey(item.room);
-      if (seenRooms.has(key)) return false;
-      seenRooms.add(key);
-      return true;
-    });
-  return state.electricityKwhSorted
-    ? [...items].sort((a, b) => {
-        if (a.room && b.room) return electricityPositionScore(a.room, a.index) - electricityPositionScore(b.room, b.index);
-        if (a.room) return -1;
-        if (b.room) return 1;
-        return a.index - b.index;
-      })
-    : items;
 }
 
 function plannerInputValueByRoomId() {
@@ -592,6 +519,25 @@ function addLog(type, message, payload = "") {
   });
   state.logs = state.logs.slice(0, 80);
   saveState();
+}
+
+async function copyTextToClipboard(text = "") {
+  const value = String(text || "");
+  if (!value) return false;
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(value);
+    return true;
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = value;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  const copied = document.execCommand("copy");
+  textarea.remove();
+  return copied;
 }
 
 function isSameLampKey(left, right) {
@@ -1379,19 +1325,23 @@ async function generateElectricityKwhExcel() {
     ["Tanggal dibuat", createdAt, "", "Total room", rows.length],
   ];
   try {
-    const items = currentElectricityPlannerItems().filter((item) => item.room);
-    await persistElectricityKwhRows(items, values, generatedAt);
     const blob = makeXlsxBlob(sheetRows);
-    const report = await saveKwhReportFile(blob, dateStamp);
+    let report = null;
+    if (isAdmin()) {
+      const items = currentElectricityPlannerItems().filter((item) => item.room);
+      await persistElectricityKwhRows(items, values, generatedAt);
+      report = await saveKwhReportFile(blob, dateStamp);
+    }
     const link = document.createElement("a");
-    link.download = report.file || `pendataan-kwh-${dateStamp}.xlsx`;
+    link.download = report?.file || `pendataan-kwh-${dateStamp}.xlsx`;
     link.href = URL.createObjectURL(blob);
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
     state.electricityKwhSorted = true;
     saveState();
-    addLog("electricity", "File Excel pendataan KWH disimpan", `${report.file || rows.length + " room"}`);
-    await loadElectricityRooms();
+    addLog("electricity", isAdmin() ? "File Excel pendataan KWH disimpan" : "File Excel pendataan KWH dibuat", `${report?.file || rows.length + " room"}`);
+    if (isAdmin()) await loadElectricityRooms();
+    else render();
   } catch (error) {
     addLog("electricity-error", "Generate Excel KWH gagal", error.message);
     window.alert(`Generate Excel gagal: ${error.message}`);
@@ -1708,65 +1658,11 @@ function renderLanding() {
 }
 
 function renderElectricity() {
-  const query = String(state.electricityQuery || "").trim().toLowerCase();
-  const source = uniqueElectricityRoomsByRoomNumber(state.electricityRooms);
-  const results = source.filter((item) => {
-    if (!query) return true;
-    return [item.room_name, item.denah_room_name, item.meter_number, item.kwh_location, item.ats_location].some((value) => String(value).toLowerCase().includes(query));
+  return renderElectricityPage({
+    state,
+    ui: { brandLogo, chip, escapeHtml, icon },
+    plannerHtml: renderElectricityKwhPlannerV2({ allowSave: false }),
   });
-  return `
-    <main class="landing-page electricity-page min-h-screen bg-surface text-on-surface font-body">
-      <nav class="landing-nav">
-        <div class="mx-auto flex h-16 max-w-container-max items-center justify-between px-6 lg:px-10">
-          <button class="brand-wordmark" data-view="landing">${brandLogo()}<span>engineeringTus</span></button>
-          <div class="landing-nav-links compact-links">
-            <button class="nav-link" data-view="landing">Home</button>
-            <button class="nav-link active" data-view="electricity">Electricity</button>
-            <button class="nav-link" data-view="tus-database">Database TUS</button>
-          </div>
-          <button class="btn-primary" data-login>${icon("login")}Admin Login</button>
-        </div>
-      </nav>
-      <section class="electricity-hero">
-        <div>
-          <p class="label">Electricity Room Lookup</p>
-          <h1>Informasi listrik per room</h1>
-          <p>Gunakan pencarian untuk melihat nomor meter, lokasi KWH, lokasi panel ATS, dan sisa KWH room.</p>
-        </div>
-        <form class="electricity-search" data-electricity-search>
-          <label class="field-label">Cari Room
-            <input class="input" name="query" value="${escapeHtml(state.electricityQuery || "")}" placeholder="Contoh: D107, A207, 1509, 86261269285">
-          </label>
-          <button class="btn-primary" type="submit">${icon("search")}Cari</button>
-        </form>
-      </section>
-      <section class="electricity-results">
-        ${results.length ? results.map((item) => `
-          <article class="electricity-card">
-            <div class="electricity-card-head">
-              <div>
-                <p class="label">Nama Room</p>
-                <h2>${escapeHtml(item.room_name || "-")}</h2>
-                <p class="panel-subtle">Nama room denah: ${escapeHtml(item.denah_room_name || "-")}</p>
-              </div>
-              ${chip(item.remaining_kwh, "ok")}
-            </div>
-            <dl class="electricity-meta">
-              <dt>Nama Room Denah</dt><dd>${escapeHtml(item.denah_room_name || "-")}</dd>
-              <dt>Nomor Meter Room</dt><dd>${escapeHtml(item.meter_number)}</dd>
-              <dt>Lokasi KWH</dt><dd>${escapeHtml(item.kwh_location)}</dd>
-              <dt>Lokasi Panel ATS</dt><dd>${escapeHtml(item.ats_location)}</dd>
-              <dt>Sisa KWH</dt><dd>${escapeHtml(item.remaining_kwh)}</dd>
-            </dl>
-            <div class="electricity-condition">
-              <p class="label">Kondisi Room</p>
-              <p>${escapeHtml(item.condition)}</p>
-            </div>
-          </article>
-        `).join("") : `<div class="empty-state">${icon("search_off")}Room tidak ditemukan.</div>`}
-      </section>
-    </main>
-  `;
 }
 
 function renderTusWorkspace(adminMode = false) {
@@ -1857,6 +1753,13 @@ function renderTusWorkspace(adminMode = false) {
 
 function renderTusDatabase(options = {}) {
   const adminMode = options.admin === true;
+  return renderTusDatabasePage({
+    tusWorkbooks,
+    workbook: activeTusWorkbook(),
+    renderWorkspace: renderTusWorkspace,
+    ui: { brandLogo, escapeHtml, icon },
+    adminMode,
+  });
   const workbook = activeTusWorkbook();
   const sheet = activeTusSheet(workbook);
   const rows = filterTusRows(sheet);
@@ -2181,7 +2084,8 @@ function renderElectricityKwhPlanner() {
   `;
 }
 
-function renderElectricityKwhPlannerV2() {
+function renderElectricityKwhPlannerV2(options = {}) {
+  const allowSave = options.allowSave === true;
   const items = resolveElectricityKwhDraft();
   const matched = items.filter((item) => item.room).length;
   return `
@@ -2232,7 +2136,7 @@ function renderElectricityKwhPlannerV2() {
         `).join("") : `<div class="empty-state">${icon("electric_meter")}Masukkan nama room untuk membuat urutan KWH.</div>`}
       </div>
       <div class="electricity-planner-actions">
-        <button class="btn-primary" type="button" data-electricity-kwh-save>${icon("save")}Save KWH</button>
+        ${allowSave ? `<button class="btn-primary" type="button" data-electricity-kwh-save>${icon("save")}Save KWH</button>` : ""}
         <button class="btn-secondary" type="button" data-electricity-kwh-excel>${icon("download")}Generate Excel</button>
       </div>
     </section>
@@ -2248,7 +2152,7 @@ function renderElectricityAdmin() {
     );
   }
   const rooms = normalizeElectricityRooms(state.electricityRooms)
-    .sort((a, b) => `${a.room_name} ${a.denah_room_name}`.localeCompare(`${b.room_name} ${b.denah_room_name}`));
+    .sort((a, b) => electricityPositionScore(a) - electricityPositionScore(b));
   const pageSize = 5;
   const totalPages = Math.max(1, Math.ceil(rooms.length / pageSize));
   const currentPage = Math.min(Math.max(Number(state.electricityAdminPage || 1), 1), totalPages);
@@ -2295,7 +2199,6 @@ function renderElectricityAdmin() {
           </div>
         </section>
       </section>
-      ${renderElectricityKwhPlannerV2()}
     `,
     "Electricity DB",
     "Tambah, edit, dan hapus database electricity yang tampil di halaman publik.",
@@ -3300,9 +3203,27 @@ function bindEvents() {
   document.querySelector("[data-electricity-search]")?.addEventListener("submit", (event) => {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.currentTarget));
-    state.electricityQuery = data.query || "";
+    state.electricityQuery = String(data.query || "").trim();
     saveState();
     render();
+    requestAnimationFrame(() => document.querySelector("#electricity-results")?.scrollIntoView({ block: "start" }));
+  });
+  document.querySelector("[data-electricity-clear]")?.addEventListener("click", () => {
+    state.electricityQuery = "";
+    saveState();
+    render();
+  });
+  document.querySelectorAll("[data-electricity-copy-meter]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const meter = button.dataset.electricityCopyMeter || "";
+      try {
+        await copyTextToClipboard(meter);
+        addLog("electricity", "Nomor KWH dicopy", meter);
+      } catch (error) {
+        addLog("electricity-error", "Copy nomor KWH gagal", error.message);
+      }
+      render();
+    });
   });
   document.querySelector("[data-load-electricity]")?.addEventListener("click", loadElectricityRooms);
   document.querySelector("[data-tus-search]")?.addEventListener("submit", (event) => {

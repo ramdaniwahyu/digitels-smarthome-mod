@@ -8,8 +8,8 @@
 #define MAX_GROUPS              7
 #define MAX_RF_ROUTES           32
 #define MAX_SCENE_STEPS         64
-#define MAX_PENDING             32
-#define RECENT_MSG_HISTORY      32
+#define MAX_PENDING             16
+#define RECENT_MSG_HISTORY      16
 
 #define RF_LAMP                 1
 #define RF_GROUP                2

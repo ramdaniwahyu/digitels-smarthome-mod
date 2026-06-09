@@ -26,6 +26,6 @@ dependencies:
 direct_dependencies:
 - espressif/cjson
 - espressif/mqtt
-manifest_hash: 4a016cddf525fa90b5fa44e45625dcb78a30bb7496829904728b2588a26057a1
+manifest_hash: 3e40a72c462b85cd09b09a2260ed4a56a38b743533ae52919a4e3739bcb3b3ef
 target: esp32
 version: 3.0.0

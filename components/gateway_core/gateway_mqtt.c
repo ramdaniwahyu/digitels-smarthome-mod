@@ -363,38 +363,6 @@ void gw_mqtt_publish_rf_map_state(int index) {
     cJSON_Delete(root);
 }
 
-static void broadcast_lamp_map_to_lcd(int lamp_id) {
-    if (lamp_id < 0 || lamp_id >= MAX_LAMPS) return;
-
-    lamp_route_t *routes = gw_lamp_routes();
-    cJSON *root = cJSON_CreateObject();
-    cJSON_AddStringToObject(root, "type", "cfg_resp");
-    cJSON_AddStringToObject(root, "resp", "lamp_map");
-    cJSON_AddNumberToObject(root, "lamp", lamp_id);
-    cJSON_AddStringToObject(root, "name", lamp_catalog_name(lamp_id));
-    cJSON_AddStringToObject(root, "alias", lamp_catalog_alias(lamp_id));
-    cJSON_AddBoolToObject(root, "assigned", routes[lamp_id].assigned ? 1 : 0);
-    cJSON_AddStringToObject(root, "role", routes[lamp_id].role);
-    cJSON_AddNumberToObject(root, "node", routes[lamp_id].node_id);
-    cJSON_AddNumberToObject(root, "pin", routes[lamp_id].pin);
-    cJSON_AddNumberToObject(root, "group", routes[lamp_id].assigned ? routes[lamp_id].group_id : lamp_catalog_group(lamp_id));
-    cJSON_AddNumberToObject(root, "state", routes[lamp_id].last_state);
-
-    char *msg = cJSON_PrintUnformatted(root);
-    cJSON_Delete(root);
-    if (!msg) return;
-
-    for (int i = 0; i < gw_node_count(); i++) {
-        node_entry_t *n = gw_node_at(i);
-        if (!n || !n->active) continue;
-        if (strcmp(n->role, "lcd") == 0) {
-            radio_link_send_direct(n->mac, msg);
-        }
-    }
-
-    free(msg);
-}
-
 static int parse_value_from_payload(const char *payload) {
     if (!payload) return 0;
 
@@ -431,6 +399,27 @@ static int parse_lamp_token_from_suffix(const char *value) {
     }
     token[i] = '\0';
     return lamp_catalog_find_id(token);
+}
+
+static void request_node_status_from_mqtt_map(const char *role, int node_id) {
+    int idx = gw_find_node_by_role_id(role, node_id);
+    if (idx < 0) return;
+
+    node_entry_t *node = gw_node_at(idx);
+    if (!node || !node->active) return;
+
+    cJSON *cmd = cJSON_CreateObject();
+    if (!cmd) return;
+
+    cJSON_AddStringToObject(cmd, "type", "cmd");
+    cJSON_AddStringToObject(cmd, "from", "gw");
+    cJSON_AddStringToObject(cmd, "to", role);
+    cJSON_AddNumberToObject(cmd, "id", node_id);
+    cJSON_AddStringToObject(cmd, "cmd", "status");
+
+    radio_link_add_peer(node->mac);
+    gw_protocol_send_json_with_ack(node->mac, cmd);
+    cJSON_Delete(cmd);
 }
 
 typedef struct {
@@ -824,15 +813,14 @@ static void handle_mqtt_map_lamp(int lamp_id, const char *action, const char *pa
 
         ESP_LOGI(TAG, "Lampu Virtual %d di-mapping ke %s Node %d Pin %d", lamp_id, routes[lamp_id].role, routes[lamp_id].node_id, routes[lamp_id].pin);
         gw_routes_save_to_store();
+        request_node_status_from_mqtt_map(routes[lamp_id].role, routes[lamp_id].node_id);
         cJSON_Delete(d);
         gw_mqtt_publish_lamp_map_state(lamp_id);
-        broadcast_lamp_map_to_lcd(lamp_id);
     } else if (strcmp(action, "clear") == 0) {
         memset(&routes[lamp_id], 0, sizeof(lamp_route_t));
         ESP_LOGI(TAG, "Mapping Lampu Virtual %d dihapus", lamp_id);
         gw_routes_save_to_store();
         gw_mqtt_publish_lamp_map_state(lamp_id);
-        broadcast_lamp_map_to_lcd(lamp_id);
     } else if (strcmp(action, "get") == 0) {
         gw_mqtt_publish_lamp_map_state(lamp_id);
     }

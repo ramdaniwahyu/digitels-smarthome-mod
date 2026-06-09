@@ -604,6 +604,10 @@ button {
   padding: 76px 0 32px;
 }
 
+.electricity-hero-copy {
+  min-width: 0;
+}
+
 .electricity-hero h1 {
   margin: 10px 0;
   font-family: "Space Grotesk", sans-serif;
@@ -630,12 +634,46 @@ button {
   padding: 16px;
 }
 
-.electricity-results {
+.electricity-workspace {
   display: grid;
-  gap: 16px;
+  align-items: start;
+  gap: 18px;
   width: min(1040px, calc(100% - 48px));
   margin: 0 auto;
   padding: 18px 0 80px;
+}
+
+.electricity-tools {
+  min-width: 0;
+}
+
+.electricity-results {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+
+.electricity-search-summary {
+  position: sticky;
+  top: 64px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  border: 1px solid #d0c5af;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.96);
+  padding: 12px 14px;
+  backdrop-filter: blur(14px);
+}
+
+.electricity-search-summary strong {
+  display: block;
+  margin-top: 4px;
+  color: #191c1e;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 20px;
 }
 
 .electricity-card {
@@ -677,6 +715,18 @@ button {
 .electricity-meta dd {
   margin: 0;
   color: #191c1e;
+}
+
+.electricity-meter-value {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.electricity-meter-value code {
+  overflow-wrap: anywhere;
 }
 
 .electricity-condition {
@@ -1637,7 +1687,7 @@ button:disabled {
 }
 
 .electricity-planner {
-  margin-top: 24px;
+  margin-top: 0;
 }
 
 .electricity-planner-form {
@@ -1913,6 +1963,20 @@ button:disabled {
   .mobile-nav-template {
     display: none;
   }
+
+  .electricity-hero {
+    grid-template-columns: minmax(0, 0.9fr) minmax(360px, 0.75fr);
+    align-items: end;
+  }
+
+  .electricity-workspace {
+    grid-template-columns: minmax(0, 1fr) minmax(360px, 0.78fr);
+  }
+
+  .electricity-tools {
+    position: sticky;
+    top: 82px;
+  }
 }
 
 @media (max-width: 720px) {
@@ -2009,6 +2073,48 @@ button:disabled {
     grid-template-columns: 1fr;
   }
 
+  .electricity-hero,
+  .electricity-workspace {
+    width: calc(100% - 32px);
+  }
+
+  .electricity-hero {
+    gap: 14px;
+    padding: 72px 0 14px;
+  }
+
+  .electricity-search {
+    order: -1;
+  }
+
+  .electricity-hero-copy {
+    order: 1;
+  }
+
+  .electricity-hero h1 {
+    margin: 6px 0;
+    font-size: 34px;
+    line-height: 1.08;
+  }
+
+  .electricity-hero p:not(.label) {
+    font-size: 14px;
+    line-height: 1.5;
+  }
+
+  .electricity-search {
+    padding: 12px;
+  }
+
+  .electricity-results {
+    gap: 12px;
+  }
+
+  .electricity-workspace {
+    gap: 12px;
+    padding: 0 0 56px;
+  }
+
   .tus-hero,
   .tus-workspace {
     width: calc(100% - 32px);
@@ -2043,8 +2149,10 @@ button:disabled {
   }
 
   .tus-section-head,
-  .electricity-card-head {
+  .electricity-card-head,
+  .electricity-search-summary {
     flex-direction: column;
+    align-items: stretch;
   }
 
   .tus-table-wrap {
@@ -2169,10 +2277,33 @@ button:disabled {
 
   .electricity-planner-row {
     grid-template-columns: 42px minmax(0, 1fr);
+    gap: 8px 10px;
+    padding: 10px;
   }
 
   .electricity-kwh-inline {
     grid-column: 1 / -1;
+  }
+
+  .electricity-planner {
+    margin-top: 10px;
+    padding: 14px;
+  }
+
+  .electricity-planner .panel-head {
+    gap: 10px;
+  }
+
+  .electricity-planner-actions,
+  .electricity-planner .panel-head > .flex {
+    justify-content: stretch;
+  }
+
+  .electricity-planner-actions button,
+  .electricity-planner .panel-head > .flex button,
+  .electricity-search button {
+    width: 100%;
+    justify-content: center;
   }
 }
 

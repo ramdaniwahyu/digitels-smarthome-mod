@@ -1,0 +1,26 @@
+idf_component_register(
+    SRCS
+        "gateway_mqtt.c"
+        "gateway_protocol.c"
+        "gateway_registry.c"
+        "gateway_routes.c"
+        "gateway_store.c"
+        "gateway_sync.c"
+    INCLUDE_DIRS
+        "."
+    REQUIRES
+        common_protocol
+        radio_link
+        crypto_port
+        ota_manager
+        app_update
+        mqtt
+        mbedtls
+        nvs_flash
+        esp_wifi
+        esp_netif
+        esp_event
+        esp_timer
+        esp_system
+        cjson
+)

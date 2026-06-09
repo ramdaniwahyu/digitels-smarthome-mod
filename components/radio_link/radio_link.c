@@ -131,6 +131,10 @@ bool radio_link_set_channel(uint8_t channel) {
     return set_channel(channel);
 }
 
+uint8_t radio_link_current_channel(void) {
+    return s_current_channel;
+}
+
 static void espnow_deinit_safe(void) {
     if (s_espnow_ready) {
         esp_now_deinit();

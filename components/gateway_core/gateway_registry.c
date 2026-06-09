@@ -16,7 +16,6 @@ static bool mac_equal(const uint8_t *a, const uint8_t *b) {
 
 static bool role_id_equal(const node_entry_t *n, const char *role, int node_id) {
     if (!n || !role) return false;
-    if (strcmp(role, "lcd") == 0) return false;
     return n->node_id == node_id && strcmp(n->role, role) == 0;
 }
 
@@ -112,7 +111,7 @@ void gw_register_or_update_node(const uint8_t *mac, const char *role, int node_i
         return;
     }
 
-    idx = strcmp(safe_role, "lcd") == 0 ? -1 : find_node_by_role_id_any(safe_role, node_id);
+    idx = find_node_by_role_id_any(safe_role, node_id);
     if (idx >= 0) {
         ESP_LOGW(TAG, "Node role=%s id=%d berganti MAC dari %02X:%02X:%02X:%02X:%02X:%02X ke %02X:%02X:%02X:%02X:%02X:%02X",
                  safe_role, node_id,

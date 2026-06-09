@@ -25,7 +25,7 @@ export const DENAH = [
   ["2503", "D203", "14486589402", "BELAKANG 2 (3)"], ["2501", "D201", "14490950350", "BELAKANG 2 (5)"], ["2312", "C210", "14486293286", "DEPAN 3 (4)"], ["2310", "C208B", "14489674979", "DEPAN 3 (3)"], ["1310", "C108A", "14486285795", "DEPAN 3 (5)"],
   ["3306", "C306", "86261332406", "DEPAN 4 (1)"], ["3308", "C308", "86261307705", "DEPAN 4 (1)"], ["3602", "E302", "86261344120", "DEPAN 4 (2)"], ["2306", "C206", "86261312770", "DEPAN 4 (5)"], ["2508", "D208", "86261341472", "DEPAN 4 (2)"],
   ["2605", "E205", "86261342298", "DEPAN 4 (3)"], ["1509", "D107", "86261269285", "DEPAN 4 (3)"], ["1605", "E105", "86261313067", "DEPAN 4 (4)"], ["G505", "DG05", "86261311640", "-"],
-  ["3305", "C305", "86261515075", "DEPAN 4 (1)"], ["3307", "C307", "86261292576", "DEPAN 4 (2)"], ["3509", "D307", "86261269194", "DEPAN 4 (1)"], ["3605", "E305", "86261311566", "DEPAN 4 (2)"],
+  ["3305", "C305", "86261313075", "DEPAN 4 (1)"], ["3307", "C307", "86261292576", "DEPAN 4 (2)"], ["3509", "D307", "86261269194", "DEPAN 4 (1)"], ["3605", "E305", "86261311566", "DEPAN 4 (2)"],
   ["2309", "C207", "86261312929", "DEPAN 4 (2)"], ["2510", "D210", "86261341746", "DEPAN 4 (3)"], ["1305", "C105", "86261269228", "DEPAN 4 (3)"], ["1512", "D110", "86261269319", "DEPAN 4 (3)"],
   ["3106", "A306", "86261337959", "DEPAN 2 (1)"], ["3108", "A308", "86261312622", "DEPAN 2 (1)"], ["2105", "A207", "86261311533", "DEPAN 2 (2)"], ["1105", "A105", "86261310683", "DEPAN 2 (2)"],
   ["1108", "A108", "86261307978", "DEPAN 2 (2)"], ["3206", "B306", "86261307762", "DEPAN 2 (3)"], ["3208", "B308", "86261311376", "DEPAN 2 (3)"], ["2208", "B206", "86261312200", "DEPAN 2 (4)"],
@@ -53,6 +53,37 @@ export function normalizeToken(value) {
   return String(value ?? "").trim().toUpperCase();
 }
 
+export const orderMapRoom = new Map();
+export const codeByRoom = new Map();
+export const roomByCode = new Map();
+export const meterByRoom = new Map();
+export const meterByCode = new Map();
+export const meterToRoom = new Map();
+export const lokasiAtsByRoom = new Map();
+export const lokasiAtsByCode = new Map();
+
+DENAH.forEach((row, index) => {
+  if (!Array.isArray(row)) return;
+
+  const [sourceRoom, room, meter, lokasiAts] = row;
+  const sourceToken = normalizeToken(sourceRoom);
+  const roomToken = normalizeToken(room);
+  const meterToken = String(meter || "").trim();
+  const atsToken = String(lokasiAts || "").trim() || "-";
+
+  if (sourceToken && !orderMapRoom.has(sourceToken)) orderMapRoom.set(sourceToken, index);
+  if (roomToken && !orderMapRoom.has(roomToken)) orderMapRoom.set(roomToken, index);
+  if (sourceToken && !codeByRoom.has(sourceToken)) codeByRoom.set(sourceToken, roomToken);
+  if (roomToken && !roomByCode.has(roomToken)) roomByCode.set(roomToken, sourceToken);
+
+  if (sourceToken && !meterByRoom.has(sourceToken)) meterByRoom.set(sourceToken, meterToken || "-");
+  if (roomToken && !meterByCode.has(roomToken)) meterByCode.set(roomToken, meterToken || "-");
+  if (meterToken && meterToken !== "-" && !meterToRoom.has(meterToken)) meterToRoom.set(meterToken, sourceToken);
+
+  if (sourceToken && !lokasiAtsByRoom.has(sourceToken)) lokasiAtsByRoom.set(sourceToken, atsToken);
+  if (roomToken && !lokasiAtsByCode.has(roomToken)) lokasiAtsByCode.set(roomToken, atsToken);
+});
+
 const SECTION_SIZES = [
   ["DEPAN 1", 16], ["DEPAN 2", 16], ["DEPAN 3", 20], ["DEPAN 4", 18], ["DEPAN 5", 14],
   ["DEPAN 6", 20], ["TENGAH 1", 17], ["TENGAH 2", 24], ["BELAKANG 1", 17], ["BELAKANG 2", 44],
@@ -72,6 +103,23 @@ export function getPosisiDetailByIndex(index) {
   if (!section) return "-";
   const topEnd = section.start + Math.ceil((section.end - section.start + 1) / 2) - 1;
   return `${section.name} ${index <= topEnd ? "ATAS" : "BAWAH"}`;
+}
+
+export function denahOrderIndex(value) {
+  const token = normalizeToken(value);
+  if (!token) return Number.POSITIVE_INFINITY;
+  if (orderMapRoom.has(token)) return orderMapRoom.get(token);
+  if (roomByCode.has(token)) return orderMapRoom.get(roomByCode.get(token)) ?? Number.POSITIVE_INFINITY;
+  if (meterToRoom.has(token)) return orderMapRoom.get(meterToRoom.get(token)) ?? Number.POSITIVE_INFINITY;
+  return Number.POSITIVE_INFINITY;
+}
+
+export function sortByDenah(items = []) {
+  return [...items].sort((a, b) => {
+    const aIndex = denahOrderIndex(a.room || a.room_name || a.denah_room_name || a.meter || a.meter_number);
+    const bIndex = denahOrderIndex(b.room || b.room_name || b.denah_room_name || b.meter || b.meter_number);
+    return aIndex - bIndex;
+  });
 }
 
 export const ELECTRICITY_ROOMS = DENAH.map(([sourceRoom, room, meter, ats], index) => ({

@@ -3,6 +3,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import mqtt from "mqtt";
 import PocketBase from "pocketbase";
+import {
+  defaultElectricityRooms,
+  electricityRoomToRecord,
+  normalizeElectricityRoom,
+  recordToElectricityRoom,
+} from "./features/electricity.js";
 
 const HAS_ENV_BROKER_URL = Boolean(process.env.MQTT_BROKER_URL);
 const DEFAULT_BROKER_URL = process.env.MQTT_BROKER_URL || "mqtt://192.168.54.110:1883";
@@ -78,7 +84,7 @@ const FIRMWARE_COLLECTION_FIELDS = [
     type: "file",
     maxSelect: 1,
     maxSize: 128 * 1024 * 1024,
-    mimeTypes: ["application/octet-stream", "application/macbinary", "application/octet-stream+tft"],
+    mimeTypes: [],
     protected: false,
   },
 ];
@@ -458,6 +464,17 @@ function pocketBaseField(field) {
   };
 }
 
+function pocketBaseFieldNeedsUpdate(currentField = {}, desiredField = {}) {
+  return Object.entries(desiredField).some(([key, desiredValue]) => {
+    if (["id", "name", "system", "type"].includes(key)) return false;
+    const currentValue = currentField[key];
+    if (Array.isArray(desiredValue)) {
+      return JSON.stringify(currentValue || []) !== JSON.stringify(desiredValue);
+    }
+    return currentValue !== desiredValue;
+  });
+}
+
 function pocketBaseCollectionBody(name, fields, rules = {}) {
   return {
     name,
@@ -487,58 +504,6 @@ function recordToGateway(record) {
     last_seen_at: record.last_seen_at,
     assigned_at: record.assigned_at,
   };
-}
-
-function defaultElectricityRooms() {
-  return [];
-}
-
-function electricityRoomId(room) {
-  return roomSlug(`${room.room_name || "room"}-${room.denah_room_name || ""}-${room.meter_number || ""}`);
-}
-
-function normalizeElectricityRoom(input = {}) {
-  const roomName = String(input.room_name ?? input.room ?? "").trim().toUpperCase();
-  const denahRoomName = String(input.denah_room_name ?? input.sourceRoom ?? "").trim().toUpperCase();
-  const meterNumber = String(input.meter_number ?? input.meter ?? "").trim();
-  const room = {
-    id: input.id || input.local_id || "",
-    room_name: roomName,
-    denah_room_name: denahRoomName,
-    meter_number: meterNumber,
-    kwh_location: String(input.kwh_location ?? input.kwhLocation ?? "").trim() || "-",
-    ats_location: String(input.ats_location ?? input.atsLocation ?? "").trim() || "-",
-    remaining_kwh: String(input.remaining_kwh ?? input.remainingKwh ?? "").trim() || "-",
-    condition: String(input.condition ?? "").trim() || "Rincian kondisi room akan dilengkapi pada tahap berikutnya.",
-  };
-  room.id = room.id || electricityRoomId(room);
-  return room;
-}
-
-function electricityRoomToRecord(room) {
-  return {
-    local_id: room.id,
-    room_name: room.room_name,
-    denah_room_name: room.denah_room_name,
-    meter_number: room.meter_number,
-    kwh_location: room.kwh_location,
-    ats_location: room.ats_location,
-    remaining_kwh: room.remaining_kwh,
-    condition: room.condition,
-  };
-}
-
-function recordToElectricityRoom(record) {
-  return normalizeElectricityRoom({
-    id: record.local_id || record.id,
-    room_name: record.room_name,
-    denah_room_name: record.denah_room_name,
-    meter_number: record.meter_number,
-    kwh_location: record.kwh_location,
-    ats_location: record.ats_location,
-    remaining_kwh: record.remaining_kwh,
-    condition: record.condition,
-  });
 }
 
 export class SmartHomeBackend {
@@ -804,9 +769,13 @@ export class SmartHomeBackend {
       const collection = await this.pb.collections.getOne(collectionName);
       const currentFields = collection.fields || collection.schema || [];
       const currentNames = new Set(currentFields.map((field) => field.name));
-      const missingFields = fields
-        .map((field) => pocketBaseField(field))
-        .filter((field) => !currentNames.has(field.name));
+      const desiredFields = fields.map((field) => pocketBaseField(field));
+      const missingFields = desiredFields.filter((field) => !currentNames.has(field.name));
+      const updatedFields = currentFields.map((currentField) => {
+        const desiredField = desiredFields.find((field) => field.name === currentField.name);
+        if (!desiredField || !pocketBaseFieldNeedsUpdate(currentField, desiredField)) return currentField;
+        return { ...currentField, ...desiredField };
+      });
       const rulePatch = Object.fromEntries(
         ["listRule", "viewRule", "createRule", "updateRule", "deleteRule"]
           .filter((key) => Object.prototype.hasOwnProperty.call(rules, key) && collection[key] !== rules[key])
@@ -814,7 +783,9 @@ export class SmartHomeBackend {
       );
       const patch = {
         ...rulePatch,
-        ...(missingFields.length ? { fields: [...currentFields, ...missingFields] } : {}),
+        ...(missingFields.length || JSON.stringify(updatedFields) !== JSON.stringify(currentFields)
+          ? { fields: [...updatedFields, ...missingFields] }
+          : {}),
       };
       if (Object.keys(patch).length) {
         const updated = await this.pb.collections.update(collection.id, patch);

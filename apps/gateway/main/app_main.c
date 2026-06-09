@@ -8,9 +8,10 @@
 #include "gateway_store.h"
 #include "gateway_protocol.h"
 #include "gateway_mqtt.h"
-#include "gateway_rf.h"
+#include "gateway_nextion.h"
 #include "gateway_sync.h"
 #include "digitels_config.h"
+#include "digitels_power.h"
 #include "radio_link.h"
 #include "crypto_port.h"
 #include "esp_wifi.h"
@@ -70,6 +71,7 @@ static void button_task(void *arg) {
                 uint32_t hold_duration = (xTaskGetTickCount() * portTICK_PERIOD_MS) - press_start_time;
                 if (hold_duration >= PAIRING_BUTTON_HOLD_MS && !action_triggered) {
                     printf("[GW] Tombol pairing ditekan lama, mengaktifkan mode pairing...\n");
+                    gateway_nextion_log("GPIO0: pairing dibuka");
                     action_triggered = true;
                     gw_protocol_request_pairing(true);
                 }
@@ -96,6 +98,7 @@ static void wifi_event_handler(void* arg, esp_event_base_t event_base, int32_t e
             
             if (primary != s_current_gw_channel) {
                 printf("[GW] Menyesuaikan channel ESP-NOW ke %d\n", primary);
+                gateway_nextion_log("WiFi ch berubah, radio restart");
                 s_current_gw_channel = primary;
                 if (radio_link_restart(primary)) {
                     // Pendaftaran ulang peer karena esp_now_deinit menghapus list peer
@@ -106,16 +109,23 @@ static void wifi_event_handler(void* arg, esp_event_base_t event_base, int32_t e
                     }
                 }
             }
+            char msg[48];
+            snprintf(msg, sizeof(msg), "WiFi connected ch %d", primary);
+            gateway_nextion_log(msg);
         }
     } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
         gw_sync_set_wifi_connected(false);
         gw_sync_send_time_to_lcds();
         printf("[GW] WiFi Terputus dari router. Mencoba Reconnecting...\n");
+        gateway_nextion_log("WiFi putus, reconnect");
         esp_wifi_connect();
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
         gw_sync_set_wifi_connected(true);
         ip_event_got_ip_t* event = (ip_event_got_ip_t*) event_data;
         printf("[GW] Mendapatkan IP Address: " IPSTR "\n", IP2STR(&event->ip_info.ip));
+        char msg[64];
+        snprintf(msg, sizeof(msg), "IP " IPSTR, IP2STR(&event->ip_info.ip));
+        gateway_nextion_log(msg);
         gw_sync_send_time_to_lcds();
         // Mulai MQTT setelah dapat IP untuk menghindari error DNS
         gw_mqtt_start();
@@ -123,6 +133,8 @@ static void wifi_event_handler(void* arg, esp_event_base_t event_base, int32_t e
 }
 
 void app_main(void) {
+    digitels_power_watchdog_start();
+
     esp_reset_reason_t reason = esp_reset_reason();
     printf("[GW] boot reset_reason=%s(%d)\n", reset_reason_name(reason), reason);
     esp_ota_mark_app_valid_cancel_rollback();
@@ -183,9 +195,8 @@ void app_main(void) {
         gw_protocol_set_pairing(true);
     }
     gw_mqtt_init();
-    gw_rf_init();
-    gw_rf_start();
     gw_sync_start();
+    gateway_nextion_start();
     digitels_config_console_start(DIGITELS_DEVICE_GATEWAY);
 
     xTaskCreate(button_task, "gw_button_task", PAIRING_BUTTON_STACK, NULL, 5, NULL);

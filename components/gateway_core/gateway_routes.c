@@ -21,12 +21,14 @@ static bool send_set_command_to_node(const char *role, int node_id, const int *p
     int idx = gw_find_node_by_role_id(role, node_id);
     if (idx < 0) {
         ESP_LOGW(TAG, "Node tujuan tidak ditemukan role=%s node=%d", role, node_id);
+        gw_protocol_hmi_logf("Node %s:%d tidak ada", role, node_id);
         return false;
     }
 
     node_entry_t *node = gw_node_at(idx);
     if (!node) {
         ESP_LOGW(TAG, "Entry node invalid index=%d role=%s node=%d", idx, role, node_id);
+        gw_protocol_hmi_logf("Node %s:%d invalid", role, node_id);
         return false;
     }
 
@@ -51,6 +53,8 @@ static bool send_set_command_to_node(const char *role, int node_id, const int *p
              role, node_id, pin_count, value,
              node->mac[0], node->mac[1], node->mac[2], node->mac[3], node->mac[4], node->mac[5],
              ok ? 1 : 0);
+    gw_protocol_hmi_logf("Kirim %s:%d pin=%d v=%d %s",
+                         role, node_id, pin_count, value, ok ? "OK" : "GAGAL");
     cJSON_Delete(root);
     return ok;
 }
@@ -101,6 +105,7 @@ bool gw_control_lamp_virtual(int lamp_id, int value) {
     if (lamp_id < 0 || lamp_id >= MAX_LAMPS) return false;
     if (!s_routes[lamp_id].assigned) {
         ESP_LOGW(TAG, "Lamp virtual %d belum dimapping", lamp_id);
+        gw_protocol_hmi_logf("Lamp %d belum map", lamp_id);
         return false;
     }
 
