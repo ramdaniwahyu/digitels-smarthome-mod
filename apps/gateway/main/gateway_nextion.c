@@ -70,6 +70,7 @@ static const button_alias_t s_group_aliases[] = {
 };
 
 static bool send_node_admin_command(const char *role, int node_id, const char *cmd_name, int pin);
+static bool send_node_set_command(const char *role, int node_id, int pin, int value);
 
 static int parse_id_or_catalog(const char *value) {
     if (!value || value[0] == '\0') return -1;
@@ -661,6 +662,48 @@ static bool send_node_admin_command(const char *role, int node_id, const char *c
     return ok;
 }
 
+static bool send_node_set_command(const char *role, int node_id, int pin, int value) {
+    if (!role || pin < 0) return false;
+
+    char role_buf[16] = "";
+    strncpy(role_buf, role, sizeof(role_buf) - 1);
+    normalize_role(role_buf);
+    if (strcmp(role_buf, "dimmer") != 0 && strcmp(role_buf, "relay") != 0) return false;
+
+    int idx = gw_find_node_by_role_id(role_buf, node_id);
+    if (idx < 0) return false;
+
+    node_entry_t *node = gw_node_at(idx);
+    if (!node || !node->active) return false;
+
+    cJSON *root = cJSON_CreateObject();
+    if (!root) return false;
+
+    cJSON_AddStringToObject(root, "type", "cmd");
+    cJSON_AddStringToObject(root, "from", "gw");
+    cJSON_AddStringToObject(root, "to", role_buf);
+    cJSON_AddNumberToObject(root, "id", node_id);
+    cJSON_AddStringToObject(root, "cmd", "set");
+    cJSON_AddNumberToObject(root, "p", pin);
+    cJSON_AddNumberToObject(root, "v", value);
+
+    radio_link_add_peer(node->mac);
+    bool ok = gw_protocol_send_json_with_ack(node->mac, root);
+    cJSON_Delete(root);
+
+    if (ok) {
+        int lamp = gw_find_lamp_by_role_node_pin(role_buf, node_id, pin);
+        if (lamp >= 0 && lamp < MAX_LAMPS) {
+            lamp_route_t *routes = gw_lamp_routes();
+            routes[lamp].last_state = value;
+            update_lamp_button_display(lamp, value > 0);
+            refresh_group_button_from_routes(routes[lamp].group_id);
+            gw_mqtt_publish_lamp_state(lamp, value);
+        }
+    }
+    return ok;
+}
+
 static bool send_lamp_admin_command(int lamp_id, const char *cmd_name) {
     lamp_route_t *routes = gw_lamp_routes();
     if (lamp_id < 0 || lamp_id >= MAX_LAMPS || !routes[lamp_id].assigned) return false;
@@ -829,6 +872,69 @@ static void handle_nextion_command(const char *str) {
             group_str = strtok(NULL, ":");
         }
         nextion_log(sent_count > 0 ? "Slider dikirim" : "Slider gagal");
+        return;
+    }
+
+    if (strcmp(token, "CH") == 0 ||
+        strcmp(token, "CHANNEL") == 0 ||
+        strcmp(token, "TESTCH") == 0 ||
+        strcmp(token, "CH_SET") == 0 ||
+        strcmp(token, "CHANNEL_SET") == 0 ||
+        strcmp(token, "NODE_SET") == 0 ||
+        strcmp(token, "CH_ON") == 0 ||
+        strcmp(token, "CH_OFF") == 0) {
+        char *role = strtok(NULL, ":");
+        char *node = strtok(NULL, ":");
+        char *pin = strtok(NULL, ":");
+        char *val = strtok(NULL, ":");
+
+        char role_buf[16] = "";
+        int node_id = 0;
+        int channel = -1;
+        int value = 254;
+
+        if (role && node && pin) {
+            strncpy(role_buf, role, sizeof(role_buf) - 1);
+            normalize_role(role_buf);
+            node_id = atoi(node);
+            channel = atoi(pin);
+        } else {
+            lamp_route_t *routes = gw_lamp_routes();
+            if (s_selected_map_lamp >= 0 && s_selected_map_lamp < MAX_LAMPS &&
+                routes[s_selected_map_lamp].assigned) {
+                strncpy(role_buf, routes[s_selected_map_lamp].role, sizeof(role_buf) - 1);
+                node_id = routes[s_selected_map_lamp].node_id;
+                channel = routes[s_selected_map_lamp].pin;
+            }
+        }
+
+        if (strcmp(token, "CH_ON") == 0) {
+            value = 255;
+        } else if (strcmp(token, "CH_OFF") == 0) {
+            value = 0;
+        } else if (val) {
+            value = atoi(val);
+            if (value > 0 && value <= 1) value = 255;
+        }
+
+        if (value == 254) {
+            int lamp = gw_find_lamp_by_role_node_pin(role_buf, node_id, channel);
+            if (lamp >= 0 && lamp < MAX_LAMPS) {
+                lamp_route_t *routes = gw_lamp_routes();
+                value = routes[lamp].last_state > 0 ? 0 : 255;
+            } else {
+                value = 255;
+            }
+        }
+
+        bool ok = send_node_set_command(role_buf, node_id, channel, value);
+        if (ok) {
+            char msg[64];
+            snprintf(msg, sizeof(msg), "CH %s:%d.%d v=%d", role_buf, node_id, channel, value);
+            nextion_log(msg);
+        } else {
+            nextion_log("CH set gagal");
+        }
         return;
     }
 
