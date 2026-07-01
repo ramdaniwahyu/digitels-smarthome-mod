@@ -87,6 +87,10 @@ void gw_rf_process_code(uint32_t code, uint16_t protocol) {
     int idx = gw_find_rf_route_by_code(code);
     if (idx >= 0) {
         rf_route_t *rf = gw_rf_routes();
-        gw_execute_rf_route(&rf[idx]);
+        rf_route_t route;
+        gw_routes_lock();
+        route = rf[idx];
+        gw_routes_unlock();
+        gw_execute_rf_route(&route);
     }
 }

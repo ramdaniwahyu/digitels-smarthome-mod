@@ -1,0 +1,42 @@
+menu "Curtain remote configuration"
+
+    config CURTAIN_RF_TX_GPIO
+        int "GPIO connected to RF transmitter DAT"
+        range 0 39
+        default 26
+
+    config CURTAIN_WIFI_SSID
+        string "Wi-Fi Access Point name"
+        default "Digitels-Curtain"
+
+    config CURTAIN_WIFI_PASSWORD
+        string "Wi-Fi Access Point password (empty for open network)"
+        default "digitels433"
+
+    config CURTAIN_WIFI_CHANNEL
+        int "Wi-Fi channel"
+        range 1 13
+        default 6
+
+    config CURTAIN_RF_OPEN_CODE
+        string "OPEN raw 40-bit code (hex, without 0x)"
+        default "2F7702018C"
+
+    config CURTAIN_RF_STOP_CODE
+        string "STOP/PAUSE raw 40-bit code (hex, without 0x)"
+        default "2F77020288"
+
+    config CURTAIN_RF_CLOSE_CODE
+        string "CLOSE raw 40-bit code (hex, without 0x)"
+        default "2F77020480"
+
+    config CURTAIN_RF_REPEAT_COUNT
+        int "Number of packets per button press"
+        range 2 12
+        default 5
+
+    config CURTAIN_RF_INVERT_OUTPUT
+        bool "Invert RF transmitter DAT output"
+        default n
+
+endmenu

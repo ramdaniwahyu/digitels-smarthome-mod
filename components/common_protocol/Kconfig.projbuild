@@ -1,0 +1,16 @@
+menu "Digitels room configuration"
+
+    choice DIGITELS_ROOM_PROFILE
+        prompt "Room profile"
+        default DIGITELS_ROOM_PROFILE_2BR
+        help
+            Selects the room layout compiled into the firmware.
+
+        config DIGITELS_ROOM_PROFILE_1BR
+            bool "1 bedroom"
+
+        config DIGITELS_ROOM_PROFILE_2BR
+            bool "2 bedroom"
+    endchoice
+
+endmenu

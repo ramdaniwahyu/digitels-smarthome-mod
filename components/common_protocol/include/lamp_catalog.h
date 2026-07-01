@@ -12,7 +12,9 @@ typedef struct {
 } lamp_catalog_entry_t;
 
 const lamp_catalog_entry_t *lamp_catalog_all(void);
+int lamp_catalog_capacity(void);
 int lamp_catalog_count(void);
+bool lamp_catalog_is_active(int lamp_id);
 const lamp_catalog_entry_t *lamp_catalog_get(int lamp_id);
 int lamp_catalog_ordered_id(int order_index);
 int lamp_catalog_order_index(int lamp_id);

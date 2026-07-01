@@ -103,10 +103,12 @@ static void wifi_event_handler(void* arg, esp_event_base_t event_base, int32_t e
                 if (radio_link_restart(primary)) {
                     // Pendaftaran ulang peer karena esp_now_deinit menghapus list peer
                     radio_link_add_peer(s_broadcast_mac);
+                    gw_registry_lock();
                     for (int i = 0; i < gw_node_count(); i++) {
                         node_entry_t *n = gw_node_at(i);
                         if (n && n->active) radio_link_add_peer(n->mac);
                     }
+                    gw_registry_unlock();
                 }
             }
             char msg[48];
@@ -158,10 +160,12 @@ void app_main(void) {
 
     radio_link_add_peer(s_broadcast_mac);
     
+    gw_registry_lock();
     for (int i = 0; i < gw_node_count(); i++) {
         node_entry_t *n = gw_node_at(i);
         if (n && n->active) radio_link_add_peer(n->mac);
     }
+    gw_registry_unlock();
 
     // Hubungkan ke router WiFi untuk akses MQTT dan SNTP
     wifi_config_t wifi_config = {

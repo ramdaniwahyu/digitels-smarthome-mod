@@ -10,6 +10,9 @@ void gw_routes_init(void);
 void gw_routes_load_from_store(void);
 void gw_routes_save_to_store(void);
 
+void gw_routes_lock(void);
+void gw_routes_unlock(void);
+
 lamp_route_t *gw_lamp_routes(void);
 rf_route_t   *gw_rf_routes(void);
 

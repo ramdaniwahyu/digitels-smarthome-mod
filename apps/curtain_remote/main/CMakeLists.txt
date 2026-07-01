@@ -1,0 +1,17 @@
+idf_component_register(
+    SRCS
+        "app_main.c"
+        "curtain_rf.c"
+        "web_control.c"
+    INCLUDE_DIRS
+        "."
+    REQUIRES
+        common_protocol
+        esp_driver_gpio
+        esp_driver_rmt
+        esp_event
+        esp_http_server
+        esp_netif
+        esp_wifi
+        nvs_flash
+)

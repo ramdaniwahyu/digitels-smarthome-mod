@@ -239,7 +239,10 @@ static void refresh_group_button_from_routes(int group_id) {
     bool has_lamps = false;
     bool all_on = true;
 
-    for (int lamp = 0; lamp < MAX_LAMPS; lamp++) {
+    gw_routes_lock();
+    for (int order = 0; order < lamp_catalog_count(); order++) {
+        int lamp = lamp_catalog_ordered_id(order);
+        if (lamp < 0) continue;
         if (!routes[lamp].assigned || routes[lamp].group_id != group_id) continue;
         has_lamps = true;
         if (routes[lamp].last_state <= 0) {
@@ -247,6 +250,7 @@ static void refresh_group_button_from_routes(int group_id) {
             break;
         }
     }
+    gw_routes_unlock();
 
     update_group_button_display(group_id, has_lamps && all_on);
 }
@@ -254,9 +258,13 @@ static void refresh_group_button_from_routes(int group_id) {
 static void sync_all_hmi_state(void) {
     lamp_route_t *routes = gw_lamp_routes();
 
-    for (int lamp = 0; lamp < MAX_LAMPS; lamp++) {
+    gw_routes_lock();
+    for (int order = 0; order < lamp_catalog_count(); order++) {
+        int lamp = lamp_catalog_ordered_id(order);
+        if (lamp < 0) continue;
         update_lamp_button_display(lamp, routes[lamp].assigned && routes[lamp].last_state > 0);
     }
+    gw_routes_unlock();
 
     for (int group = 0; group < MAX_GROUPS; group++) {
         refresh_group_button_from_routes(group);
@@ -373,12 +381,14 @@ static void send_lamp_map_to_lcd(const uint8_t *mac, int lamp_id) {
     if (lamp_id >= 0 && lamp_id < MAX_LAMPS) {
         cJSON_AddStringToObject(root, "name", lamp_catalog_name(lamp_id));
         cJSON_AddStringToObject(root, "alias", lamp_catalog_alias(lamp_id));
+        gw_routes_lock();
         cJSON_AddBoolToObject(root, "assigned", routes[lamp_id].assigned);
         cJSON_AddStringToObject(root, "role", routes[lamp_id].role);
         cJSON_AddNumberToObject(root, "node", routes[lamp_id].node_id);
         cJSON_AddNumberToObject(root, "pin", routes[lamp_id].pin);
         cJSON_AddNumberToObject(root, "group", routes[lamp_id].assigned ? routes[lamp_id].group_id : lamp_catalog_group(lamp_id));
         cJSON_AddNumberToObject(root, "state", routes[lamp_id].last_state);
+        gw_routes_unlock();
     } else {
         cJSON_AddBoolToObject(root, "assigned", false);
     }
@@ -517,7 +527,9 @@ static void sync_lamp_map_to_lcds(int lamp_id) {
 static void sync_all_maps_to_lcds(void) {
     sync_node_list_to_lcds();
     sync_lcd_allowlists_to_executors();
-    for (int lamp = 0; lamp < MAX_LAMPS; lamp++) {
+    for (int order = 0; order < lamp_catalog_count(); order++) {
+        int lamp = lamp_catalog_ordered_id(order);
+        if (lamp < 0) continue;
         sync_lamp_map_to_lcds(lamp);
     }
 }
@@ -525,7 +537,7 @@ static void sync_all_maps_to_lcds(void) {
 static void show_lamp_map(int lamp_id) {
     lamp_route_t *routes = gw_lamp_routes();
 
-    if (lamp_id >= 0 && lamp_id < MAX_LAMPS) {
+    if (lamp_id >= 0 && lamp_id < MAX_LAMPS && lamp_catalog_is_active(lamp_id)) {
         s_selected_map_lamp = lamp_id;
     }
 
@@ -538,6 +550,7 @@ static void show_lamp_map(int lamp_id) {
         return;
     }
 
+    gw_routes_lock();
     if (routes[lamp].assigned) {
         update_map_fields(routes[lamp].role, routes[lamp].node_id, routes[lamp].pin, routes[lamp].group_id);
         nextion_log("Map gateway dimuat");
@@ -545,6 +558,7 @@ static void show_lamp_map(int lamp_id) {
         clear_map_fields();
         nextion_log("Lampu KOSONG");
     }
+    gw_routes_unlock();
 }
 
 static void save_lamp_map(int lamp_id, const char *role, int node_id, int pin, int group_id) {
@@ -565,6 +579,12 @@ static void save_lamp_map(int lamp_id, const char *role, int node_id, int pin, i
         return;
     }
 
+    if (!lamp_catalog_is_active(lamp_id)) {
+        nextion_log("Lampu tidak aktif");
+        return;
+    }
+
+    gw_routes_lock();
     memset(&routes[lamp_id], 0, sizeof(routes[lamp_id]));
     routes[lamp_id].assigned = true;
     strncpy(routes[lamp_id].role, role_buf, sizeof(routes[lamp_id].role) - 1);
@@ -573,6 +593,7 @@ static void save_lamp_map(int lamp_id, const char *role, int node_id, int pin, i
     routes[lamp_id].group_id = group_id;
 
     gw_routes_save_to_store();
+    gw_routes_unlock();
     gw_mqtt_publish_lamp_map_state(lamp_id);
     sync_lcd_allowlists_to_executors();
     send_node_admin_command(role, node_id, "status", -1);
@@ -588,8 +609,15 @@ static void clear_lamp_map(int lamp_id) {
         return;
     }
 
+    if (!lamp_catalog_is_active(lamp_id)) {
+        nextion_log("Lampu tidak aktif");
+        return;
+    }
+
+    gw_routes_lock();
     memset(&routes[lamp_id], 0, sizeof(routes[lamp_id]));
     gw_routes_save_to_store();
+    gw_routes_unlock();
     gw_mqtt_publish_lamp_map_state(lamp_id);
     sync_lamp_map_to_lcds(lamp_id);
 
@@ -599,10 +627,14 @@ static void clear_lamp_map(int lamp_id) {
 
 static void clear_all_maps(void) {
     lamp_route_t *routes = gw_lamp_routes();
+    gw_routes_lock();
     memset(routes, 0, sizeof(lamp_route_t) * MAX_LAMPS);
     gw_routes_save_to_store();
+    gw_routes_unlock();
 
-    for (int lamp = 0; lamp < MAX_LAMPS; lamp++) {
+    for (int order = 0; order < lamp_catalog_count(); order++) {
+        int lamp = lamp_catalog_ordered_id(order);
+        if (lamp < 0) continue;
         gw_mqtt_publish_lamp_map_state(lamp);
     }
 
@@ -615,10 +647,12 @@ static bool control_lamp_and_sync(int lamp_id, int value) {
     bool ok = gw_control_lamp_virtual(lamp_id, value);
     if (ok) {
         lamp_route_t *routes = gw_lamp_routes();
+        gw_routes_lock();
         update_lamp_button_display(lamp_id, routes[lamp_id].last_state > 0);
         if (lamp_id >= 0 && lamp_id < MAX_LAMPS) {
             refresh_group_button_from_routes(routes[lamp_id].group_id);
         }
+        gw_routes_unlock();
     }
     return ok;
 }
@@ -627,11 +661,15 @@ static bool control_group_and_sync(int group_id, int value) {
     bool ok = gw_control_group(group_id, value);
     if (ok) {
         lamp_route_t *routes = gw_lamp_routes();
-        for (int lamp = 0; lamp < MAX_LAMPS; lamp++) {
+        gw_routes_lock();
+        for (int order = 0; order < lamp_catalog_count(); order++) {
+            int lamp = lamp_catalog_ordered_id(order);
+            if (lamp < 0) continue;
             if (routes[lamp].assigned && routes[lamp].group_id == group_id) {
                 update_lamp_button_display(lamp, routes[lamp].last_state > 0);
             }
         }
+        gw_routes_unlock();
         refresh_group_button_from_routes(group_id);
     }
     return ok;
@@ -695,9 +733,13 @@ static bool send_node_set_command(const char *role, int node_id, int pin, int va
         int lamp = gw_find_lamp_by_role_node_pin(role_buf, node_id, pin);
         if (lamp >= 0 && lamp < MAX_LAMPS) {
             lamp_route_t *routes = gw_lamp_routes();
+            int group_id;
+            gw_routes_lock();
             routes[lamp].last_state = value;
+            group_id = routes[lamp].group_id;
+            gw_routes_unlock();
             update_lamp_button_display(lamp, value > 0);
-            refresh_group_button_from_routes(routes[lamp].group_id);
+            refresh_group_button_from_routes(group_id);
             gw_mqtt_publish_lamp_state(lamp, value);
         }
     }
@@ -706,13 +748,25 @@ static bool send_node_set_command(const char *role, int node_id, int pin, int va
 
 static bool send_lamp_admin_command(int lamp_id, const char *cmd_name) {
     lamp_route_t *routes = gw_lamp_routes();
-    if (lamp_id < 0 || lamp_id >= MAX_LAMPS || !routes[lamp_id].assigned) return false;
+    if (lamp_id < 0 || lamp_id >= MAX_LAMPS || !lamp_catalog_is_active(lamp_id)) return false;
 
     int pin = -1;
+    int node_id = 0;
+    char role[sizeof(routes[lamp_id].role)] = "";
+
+    gw_routes_lock();
+    if (!routes[lamp_id].assigned) {
+        gw_routes_unlock();
+        return false;
+    }
     if (strcmp(cmd_name, "pair") == 0 || strcmp(cmd_name, "unpair") == 0) {
         pin = routes[lamp_id].pin;
     }
-    return send_node_admin_command(routes[lamp_id].role, routes[lamp_id].node_id, cmd_name, pin);
+    node_id = routes[lamp_id].node_id;
+    strncpy(role, routes[lamp_id].role, sizeof(role) - 1);
+    gw_routes_unlock();
+
+    return send_node_admin_command(role, node_id, cmd_name, pin);
 }
 
 static void handle_nextion_command(const char *str) {
@@ -782,9 +836,11 @@ static void handle_nextion_command(const char *str) {
     if (strcmp(token, "LAMP") == 0) {
         char *lamp_str = strtok(NULL, ":");
         int lamp = lamp_str ? parse_id_or_catalog(lamp_str) : -1;
-        if (lamp >= 0 && lamp < MAX_LAMPS) {
+        if (lamp >= 0 && lamp < MAX_LAMPS && lamp_catalog_is_active(lamp)) {
             lamp_route_t *routes = gw_lamp_routes();
+            gw_routes_lock();
             int value = routes[lamp].last_state > 0 ? 0 : 255;
+            gw_routes_unlock();
             nextion_log(control_lamp_and_sync(lamp, value) ? "Lampu dikirim" : "Lampu gagal");
         } else {
             nextion_log("Lampu tidak valid");
@@ -900,12 +956,14 @@ static void handle_nextion_command(const char *str) {
             channel = atoi(pin);
         } else {
             lamp_route_t *routes = gw_lamp_routes();
+            gw_routes_lock();
             if (s_selected_map_lamp >= 0 && s_selected_map_lamp < MAX_LAMPS &&
                 routes[s_selected_map_lamp].assigned) {
                 strncpy(role_buf, routes[s_selected_map_lamp].role, sizeof(role_buf) - 1);
                 node_id = routes[s_selected_map_lamp].node_id;
                 channel = routes[s_selected_map_lamp].pin;
             }
+            gw_routes_unlock();
         }
 
         if (strcmp(token, "CH_ON") == 0) {
@@ -921,7 +979,9 @@ static void handle_nextion_command(const char *str) {
             int lamp = gw_find_lamp_by_role_node_pin(role_buf, node_id, channel);
             if (lamp >= 0 && lamp < MAX_LAMPS) {
                 lamp_route_t *routes = gw_lamp_routes();
+                gw_routes_lock();
                 value = routes[lamp].last_state > 0 ? 0 : 255;
+                gw_routes_unlock();
             } else {
                 value = 255;
             }

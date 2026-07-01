@@ -298,12 +298,15 @@ void gw_mqtt_publish_lamp_map_state(int lamp_id) {
     cJSON_AddNumberToObject(root, "lamp", lamp_id);
     cJSON_AddStringToObject(root, "name", lamp_catalog_name(lamp_id));
     cJSON_AddStringToObject(root, "alias", lamp_catalog_alias(lamp_id));
+
+    gw_routes_lock();
     cJSON_AddBoolToObject(root, "assigned", routes[lamp_id].assigned ? 1 : 0);
     cJSON_AddStringToObject(root, "role", routes[lamp_id].role);
     cJSON_AddNumberToObject(root, "node", routes[lamp_id].node_id);
     cJSON_AddNumberToObject(root, "pin", routes[lamp_id].pin);
     cJSON_AddNumberToObject(root, "group", routes[lamp_id].assigned ? routes[lamp_id].group_id : lamp_catalog_group(lamp_id));
     cJSON_AddNumberToObject(root, "state", routes[lamp_id].last_state);
+    gw_routes_unlock();
 
     char topic[192];
     char suffix[48];
@@ -319,7 +322,8 @@ static void gw_mqtt_publish_lamp_catalog(void) {
     cJSON *items = cJSON_AddArrayToObject(root, "lamps");
 
     lamp_route_t *routes = gw_lamp_routes();
-    for (int order = 0; order < MAX_LAMPS; order++) {
+    gw_routes_lock();
+    for (int order = 0; order < lamp_catalog_count(); order++) {
         int i = lamp_catalog_ordered_id(order);
         if (i < 0) continue;
         cJSON *item = cJSON_CreateObject();
@@ -332,6 +336,7 @@ static void gw_mqtt_publish_lamp_catalog(void) {
         cJSON_AddNumberToObject(item, "state", routes[i].last_state);
         cJSON_AddItemToArray(items, item);
     }
+    gw_routes_unlock();
 
     char topic[192];
     mqtt_topic(topic, sizeof(topic), "state/lamp/catalog");
@@ -345,6 +350,7 @@ void gw_mqtt_publish_rf_map_state(int index) {
     rf_route_t *rf = gw_rf_routes();
     cJSON *root = cJSON_CreateObject();
     cJSON_AddNumberToObject(root, "index", index);
+    gw_routes_lock();
     cJSON_AddBoolToObject(root, "used", rf[index].used ? 1 : 0);
     cJSON_AddNumberToObject(root, "code", (double)rf[index].code);
     cJSON_AddNumberToObject(root, "targetType", rf[index].target_type);
@@ -354,6 +360,7 @@ void gw_mqtt_publish_rf_map_state(int index) {
     cJSON_AddStringToObject(root, "mirrorRole", rf[index].mirror_role);
     cJSON_AddNumberToObject(root, "mirrorNode", rf[index].mirror_node);
     cJSON_AddNumberToObject(root, "mirrorPin", rf[index].mirror_pin);
+    gw_routes_unlock();
 
     char topic[192];
     char suffix[48];
@@ -792,13 +799,15 @@ static bool handle_mqtt_provisioning_config(const char *topic, const char *paylo
 }
 
 static void handle_mqtt_map_lamp(int lamp_id, const char *action, const char *payload) {
-    if (lamp_id < 0 || lamp_id >= MAX_LAMPS) return;
+    if (lamp_id < 0 || lamp_id >= MAX_LAMPS || !lamp_catalog_is_active(lamp_id)) return;
     lamp_route_t *routes = gw_lamp_routes();
 
     if (strcmp(action, "set") == 0) {
         cJSON *d = cJSON_Parse(payload);
         if (!d) return;
 
+        gw_routes_lock();
+        memset(&routes[lamp_id], 0, sizeof(lamp_route_t));
         routes[lamp_id].assigned = true;
 
         cJSON *jrole = cJSON_GetObjectItem(d, "role");
@@ -811,15 +820,23 @@ static void handle_mqtt_map_lamp(int lamp_id, const char *action, const char *pa
         if (cJSON_IsNumber(jpin))  routes[lamp_id].pin = jpin->valueint;
         routes[lamp_id].group_id = cJSON_IsNumber(jgrp) ? jgrp->valueint : lamp_catalog_group(lamp_id);
 
-        ESP_LOGI(TAG, "Lampu Virtual %d di-mapping ke %s Node %d Pin %d", lamp_id, routes[lamp_id].role, routes[lamp_id].node_id, routes[lamp_id].pin);
+        char route_role[sizeof(routes[lamp_id].role)] = "";
+        int route_node_id = routes[lamp_id].node_id;
+        int route_pin = routes[lamp_id].pin;
+        strncpy(route_role, routes[lamp_id].role, sizeof(route_role) - 1);
         gw_routes_save_to_store();
-        request_node_status_from_mqtt_map(routes[lamp_id].role, routes[lamp_id].node_id);
+        gw_routes_unlock();
+
+        ESP_LOGI(TAG, "Lampu Virtual %d di-mapping ke %s Node %d Pin %d", lamp_id, route_role, route_node_id, route_pin);
+        request_node_status_from_mqtt_map(route_role, route_node_id);
         cJSON_Delete(d);
         gw_mqtt_publish_lamp_map_state(lamp_id);
     } else if (strcmp(action, "clear") == 0) {
+        gw_routes_lock();
         memset(&routes[lamp_id], 0, sizeof(lamp_route_t));
         ESP_LOGI(TAG, "Mapping Lampu Virtual %d dihapus", lamp_id);
         gw_routes_save_to_store();
+        gw_routes_unlock();
         gw_mqtt_publish_lamp_map_state(lamp_id);
     } else if (strcmp(action, "get") == 0) {
         gw_mqtt_publish_lamp_map_state(lamp_id);
@@ -834,6 +851,8 @@ static void handle_mqtt_map_rf(int index, const char *action, const char *payloa
         cJSON *d = cJSON_Parse(payload);
         if (!d) return;
 
+        gw_routes_lock();
+        memset(&rf[index], 0, sizeof(rf_route_t));
         rf[index].used = true;
 
         cJSON *jcode = cJSON_GetObjectItem(d, "code");
@@ -856,10 +875,13 @@ static void handle_mqtt_map_rf(int index, const char *action, const char *payloa
 
         cJSON_Delete(d);
         gw_routes_save_to_store();
+        gw_routes_unlock();
         gw_mqtt_publish_rf_map_state(index);
     } else if (strcmp(action, "clear") == 0) {
+        gw_routes_lock();
         memset(&rf[index], 0, sizeof(rf_route_t));
         gw_routes_save_to_store();
+        gw_routes_unlock();
         gw_mqtt_publish_rf_map_state(index);
     } else if (strcmp(action, "get") == 0) {
         gw_mqtt_publish_rf_map_state(index);
@@ -941,10 +963,12 @@ static void process_mqtt_command(const char *topic, const char *payload) {
         int lamp_id = parse_lamp_token_from_suffix(suffix + 5);
         if (strstr(suffix, "/set")) {
             int value = parse_value_from_payload(payload);
-            bool ok = gw_control_lamp_virtual(lamp_id, value);
+            bool ok = lamp_catalog_is_active(lamp_id) && gw_control_lamp_virtual(lamp_id, value);
             if (ok) {
                 lamp_route_t *routes = gw_lamp_routes();
+                gw_routes_lock();
                 int state_value = (lamp_id >= 0 && lamp_id < MAX_LAMPS) ? routes[lamp_id].last_state : value;
+                gw_routes_unlock();
                 gw_mqtt_publish_lamp_state(lamp_id, state_value);
             }
             mqtt_publish_command_ack(cmd_id, "executed", ok, ok ? "lamp command terkirim" : "lamp command gagal");
@@ -960,12 +984,16 @@ static void process_mqtt_command(const char *topic, const char *payload) {
             if (ok) {
                 lamp_route_t *routes = gw_lamp_routes();
                 int state_value = value;
-                for (int i = 0; i < MAX_LAMPS; i++) {
+                gw_routes_lock();
+                for (int order = 0; order < lamp_catalog_count(); order++) {
+                    int i = lamp_catalog_ordered_id(order);
+                    if (i < 0) continue;
                     if (routes[i].assigned && routes[i].group_id == group_id) {
                         state_value = routes[i].last_state;
                         break;
                     }
                 }
+                gw_routes_unlock();
                 gw_mqtt_publish_group_state(group_id, state_value);
             }
             mqtt_publish_command_ack(cmd_id, "executed", ok, ok ? "group command terkirim" : "group command gagal");
@@ -977,7 +1005,9 @@ static void process_mqtt_command(const char *topic, const char *payload) {
         int lamp_id = parse_lamp_token_from_suffix(suffix + 9);
         const char *act = strstr(suffix + 9, "/");
         if (act) handle_mqtt_map_lamp(lamp_id, act + 1, payload);
-        mqtt_publish_command_ack(cmd_id, "executed", lamp_id >= 0 && lamp_id < MAX_LAMPS, "mapping lamp diproses");
+        mqtt_publish_command_ack(cmd_id, "executed",
+                                 lamp_id >= 0 && lamp_id < MAX_LAMPS && lamp_catalog_is_active(lamp_id),
+                                 "mapping lamp diproses");
         return;
     }
 

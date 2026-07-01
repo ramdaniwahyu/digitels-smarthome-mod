@@ -4,11 +4,36 @@
 #include <string.h>
 #include <stdio.h>
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 static const char *TAG = "GW_REG";
 
 static node_entry_t s_nodes[MAX_NODE];
 static int s_node_count = 0;
+static SemaphoreHandle_t s_registry_mutex = NULL;
+
+static void ensure_registry_mutex(void) {
+    if (!s_registry_mutex) {
+        s_registry_mutex = xSemaphoreCreateRecursiveMutex();
+        if (!s_registry_mutex) {
+            ESP_LOGE(TAG, "registry mutex gagal dibuat");
+        }
+    }
+}
+
+void gw_registry_lock(void) {
+    ensure_registry_mutex();
+    if (s_registry_mutex) {
+        xSemaphoreTakeRecursive(s_registry_mutex, portMAX_DELAY);
+    }
+}
+
+void gw_registry_unlock(void) {
+    if (s_registry_mutex) {
+        xSemaphoreGiveRecursive(s_registry_mutex);
+    }
+}
 
 static bool mac_equal(const uint8_t *a, const uint8_t *b) {
     return memcmp(a, b, 6) == 0;
@@ -55,11 +80,15 @@ static int find_node_by_role_id_any(const char *role, int node_id) {
 }
 
 void gw_registry_init(void) {
+    ensure_registry_mutex();
+    gw_registry_lock();
     memset(s_nodes, 0, sizeof(s_nodes));
     s_node_count = 0;
+    gw_registry_unlock();
 }
 
 void gw_registry_load_from_store(void) {
+    gw_registry_lock();
     gw_store_load_nodes(s_nodes, &s_node_count, MAX_NODE);
     for (int i = 0; i < s_node_count; i++) {
         s_nodes[i].active = true;
@@ -70,31 +99,45 @@ void gw_registry_load_from_store(void) {
     }
 
     gw_registry_save_to_store();
+    gw_registry_unlock();
 }
 
 void gw_registry_save_to_store(void) {
+    gw_registry_lock();
     gw_store_save_nodes(s_nodes, s_node_count);
+    gw_registry_unlock();
 }
 
 int gw_find_node_by_mac(const uint8_t *mac) {
+    int found = -1;
+    gw_registry_lock();
     for (int i = 0; i < s_node_count; i++) {
-        if (mac_equal(s_nodes[i].mac, mac)) return i;
+        if (mac_equal(s_nodes[i].mac, mac)) {
+            found = i;
+            break;
+        }
     }
-    return -1;
+    gw_registry_unlock();
+    return found;
 }
 
 int gw_find_node_by_role_id(const char *role, int node_id) {
+    int found = -1;
+    gw_registry_lock();
     for (int i = 0; i < s_node_count; i++) {
         if (s_nodes[i].active &&
             s_nodes[i].node_id == node_id &&
             strcmp(s_nodes[i].role, role) == 0) {
-            return i;
+            found = i;
+            break;
         }
     }
-    return -1;
+    gw_registry_unlock();
+    return found;
 }
 
 void gw_register_or_update_node(const uint8_t *mac, const char *role, int node_id) {
+    gw_registry_lock();
     int idx = gw_find_node_by_mac(mac);
     const char *safe_role = role ? role : "";
 
@@ -108,6 +151,7 @@ void gw_register_or_update_node(const uint8_t *mac, const char *role, int node_i
         gw_registry_save_to_store();
         ESP_LOGI(TAG, "Node diperbarui mac=%02X:%02X:%02X:%02X:%02X:%02X role=%s node=%d",
                  mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], safe_role, node_id);
+        gw_registry_unlock();
         return;
     }
 
@@ -125,11 +169,13 @@ void gw_register_or_update_node(const uint8_t *mac, const char *role, int node_i
         s_nodes[idx].active = true;
         remove_duplicate_role_id_entries(idx);
         gw_registry_save_to_store();
+        gw_registry_unlock();
         return;
     }
 
     if (s_node_count >= MAX_NODE) {
         ESP_LOGW(TAG, "registry penuh");
+        gw_registry_unlock();
         return;
     }
 
@@ -143,19 +189,31 @@ void gw_register_or_update_node(const uint8_t *mac, const char *role, int node_i
     gw_registry_save_to_store();
     ESP_LOGI(TAG, "Node baru mac=%02X:%02X:%02X:%02X:%02X:%02X role=%s node=%d",
              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], safe_role, node_id);
+    gw_registry_unlock();
 }
 
 int gw_node_count(void) {
-    return s_node_count;
+    int count;
+    gw_registry_lock();
+    count = s_node_count;
+    gw_registry_unlock();
+    return count;
 }
 
 node_entry_t *gw_node_at(int index) {
-    if (index < 0 || index >= s_node_count) return NULL;
-    return &s_nodes[index];
+    gw_registry_lock();
+    if (index < 0 || index >= s_node_count) {
+        gw_registry_unlock();
+        return NULL;
+    }
+    node_entry_t *node = &s_nodes[index];
+    gw_registry_unlock();
+    return node;
 }
 
 void gw_print_registry(void) {
     printf("=== NODE REGISTRY ===\n");
+    gw_registry_lock();
     for (int i = 0; i < s_node_count; i++) {
         printf("[%d] role=%s node=%d active=%d mac=%02X:%02X:%02X:%02X:%02X:%02X\n",
                i,
@@ -165,4 +223,5 @@ void gw_print_registry(void) {
                s_nodes[i].mac[0], s_nodes[i].mac[1], s_nodes[i].mac[2],
                s_nodes[i].mac[3], s_nodes[i].mac[4], s_nodes[i].mac[5]);
     }
+    gw_registry_unlock();
 }

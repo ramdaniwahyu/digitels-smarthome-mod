@@ -1,0 +1,16 @@
+menu "Digitels room controller"
+
+    choice DIGITELS_CONTROLLER_ROLE
+        prompt "Controller role"
+        default DIGITELS_ROLE_LCD_GATEWAY
+        help
+            Selects which capability set is compiled for this board.
+
+        config DIGITELS_ROLE_LCD_GATEWAY
+            bool "LCD + Gateway"
+
+        config DIGITELS_ROLE_LCD_NODE
+            bool "LCD pure node"
+    endchoice
+
+endmenu

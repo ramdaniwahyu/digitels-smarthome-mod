@@ -223,12 +223,14 @@ static void send_lamp_map_resp(const uint8_t *mac, int lamp_id) {
     if (lamp_id >= 0 && lamp_id < MAX_LAMPS) {
         cJSON_AddStringToObject(resp, "name", lamp_catalog_name(lamp_id));
         cJSON_AddStringToObject(resp, "alias", lamp_catalog_alias(lamp_id));
+        gw_routes_lock();
         cJSON_AddBoolToObject(resp, "assigned", routes[lamp_id].assigned ? 1 : 0);
         cJSON_AddStringToObject(resp, "role", routes[lamp_id].role);
         cJSON_AddNumberToObject(resp, "node", routes[lamp_id].node_id);
         cJSON_AddNumberToObject(resp, "pin", routes[lamp_id].pin);
         cJSON_AddNumberToObject(resp, "group", routes[lamp_id].assigned ? routes[lamp_id].group_id : lamp_catalog_group(lamp_id));
         cJSON_AddNumberToObject(resp, "state", routes[lamp_id].last_state);
+        gw_routes_unlock();
     } else {
         cJSON_AddBoolToObject(resp, "assigned", 0);
     }
@@ -486,6 +488,7 @@ static void send_rf_route_resp(const uint8_t *mac, int index) {
     cJSON_AddStringToObject(resp, "resp", "rf_route");
     cJSON_AddNumberToObject(resp, "index", index);
 
+    gw_routes_lock();
     if (index >= 0 && index < MAX_RF_ROUTES && rf[index].used) {
         cJSON_AddBoolToObject(resp, "used", 1);
         cJSON_AddNumberToObject(resp, "code", (double)rf[index].code);
@@ -499,6 +502,7 @@ static void send_rf_route_resp(const uint8_t *mac, int index) {
     } else {
         cJSON_AddBoolToObject(resp, "used", 0);
     }
+    gw_routes_unlock();
 
     char *msg = proto_print_unformatted(resp);
     cJSON_Delete(resp);
@@ -584,7 +588,11 @@ static void handle_cfg_from_lcd(const uint8_t *mac, cJSON *root) {
         cJSON *jlamp = cJSON_GetObjectItem(root, "lamp");
         if (cJSON_IsNumber(jlamp)) {
             int lamp = jlamp->valueint;
-            if (lamp >= 0 && lamp < MAX_LAMPS) {
+            if (lamp >= 0 && lamp < MAX_LAMPS && lamp_catalog_is_active(lamp)) {
+                char route_role[sizeof(routes[lamp].role)] = "";
+                int route_node_id = 0;
+
+                gw_routes_lock();
                 memset(&routes[lamp], 0, sizeof(lamp_route_t));
                 routes[lamp].assigned = true;
 
@@ -597,10 +605,13 @@ static void handle_cfg_from_lcd(const uint8_t *mac, cJSON *root) {
                 if (cJSON_IsNumber(jnode)) routes[lamp].node_id = jnode->valueint;
                 if (cJSON_IsNumber(jpin))  routes[lamp].pin = jpin->valueint;
                 routes[lamp].group_id = cJSON_IsNumber(jgrp) ? jgrp->valueint : lamp_catalog_group(lamp);
+                strncpy(route_role, routes[lamp].role, sizeof(route_role) - 1);
+                route_node_id = routes[lamp].node_id;
 
                 gw_store_save_routes(routes, MAX_LAMPS);
+                gw_routes_unlock();
                 sync_lcd_allowlists_to_executors();
-                request_status_from_node(routes[lamp].role, routes[lamp].node_id);
+                request_status_from_node(route_role, route_node_id);
                 send_lamp_map_resp(mac, lamp);
                 gw_mqtt_publish_lamp_map_state(lamp);
             }
@@ -612,9 +623,11 @@ static void handle_cfg_from_lcd(const uint8_t *mac, cJSON *root) {
         cJSON *jlamp = cJSON_GetObjectItem(root, "lamp");
         if (cJSON_IsNumber(jlamp)) {
             int lamp = jlamp->valueint;
-            if (lamp >= 0 && lamp < MAX_LAMPS) {
+            if (lamp >= 0 && lamp < MAX_LAMPS && lamp_catalog_is_active(lamp)) {
+                gw_routes_lock();
                 memset(&routes[lamp], 0, sizeof(lamp_route_t));
                 gw_store_save_routes(routes, MAX_LAMPS);
+                gw_routes_unlock();
                 send_lamp_map_resp(mac, lamp);
                 gw_mqtt_publish_lamp_map_state(lamp);
             }
@@ -624,10 +637,14 @@ static void handle_cfg_from_lcd(const uint8_t *mac, cJSON *root) {
 
     if (strcmp(cmd, "clear_all_lamp_maps") == 0 ||
         strcmp(cmd, "clear_all_maps") == 0) {
+        gw_routes_lock();
         memset(routes, 0, sizeof(lamp_route_t) * MAX_LAMPS);
         gw_store_save_routes(routes, MAX_LAMPS);
+        gw_routes_unlock();
 
-        for (int lamp = 0; lamp < MAX_LAMPS; lamp++) {
+        for (int order = 0; order < lamp_catalog_count(); order++) {
+            int lamp = lamp_catalog_ordered_id(order);
+            if (lamp < 0) continue;
             gw_mqtt_publish_lamp_map_state(lamp);
         }
 
@@ -688,6 +705,8 @@ static void handle_cfg_from_lcd(const uint8_t *mac, cJSON *root) {
         if (cJSON_IsNumber(jindex)) {
             int index = jindex->valueint;
             if (index >= 0 && index < MAX_RF_ROUTES) {
+                gw_routes_lock();
+                memset(&rf[index], 0, sizeof(rf_route_t));
                 rf[index].used = true;
 
                 cJSON *jcode  = cJSON_GetObjectItem(root, "code");
@@ -709,6 +728,7 @@ static void handle_cfg_from_lcd(const uint8_t *mac, cJSON *root) {
                 if (cJSON_IsNumber(jmpin))  rf[index].mirror_pin = (uint8_t)jmpin->valueint;
 
                 gw_store_save_rf_routes(rf, MAX_RF_ROUTES);
+                gw_routes_unlock();
                 send_rf_route_resp(mac, index);
             }
         }
@@ -726,8 +746,10 @@ static void handle_cfg_from_lcd(const uint8_t *mac, cJSON *root) {
         if (cJSON_IsNumber(jindex)) {
             int index = jindex->valueint;
             if (index >= 0 && index < MAX_RF_ROUTES) {
+                gw_routes_lock();
                 memset(&rf[index], 0, sizeof(rf_route_t));
                 gw_store_save_rf_routes(rf, MAX_RF_ROUTES);
+                gw_routes_unlock();
                 send_rf_route_resp(mac, index);
             }
         }
@@ -928,10 +950,12 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
         cJSON *jlamp = cJSON_GetObjectItem(root, "lamp");
         cJSON *jassigned = cJSON_GetObjectItem(root, "assigned");
 
-        if (cJSON_IsNumber(jlamp) && jlamp->valueint >= 0 && jlamp->valueint < MAX_LAMPS) {
+        if (cJSON_IsNumber(jlamp) && jlamp->valueint >= 0 && jlamp->valueint < MAX_LAMPS &&
+            lamp_catalog_is_active(jlamp->valueint)) {
             lamp_route_t *routes = gw_lamp_routes();
             int lamp_id = jlamp->valueint;
 
+            gw_routes_lock();
             memset(&routes[lamp_id], 0, sizeof(lamp_route_t));
             if (cJSON_IsBool(jassigned) && cJSON_IsTrue(jassigned)) {
                 cJSON *jrole = cJSON_GetObjectItem(root, "role");
@@ -952,13 +976,18 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
             }
 
             gw_routes_save_to_store();
-            if (routes[lamp_id].assigned) {
+            bool assigned = routes[lamp_id].assigned;
+            char role[sizeof(routes[lamp_id].role)] = "";
+            int node_id = routes[lamp_id].node_id;
+            if (assigned) strncpy(role, routes[lamp_id].role, sizeof(role) - 1);
+            gw_routes_unlock();
+            if (assigned) {
                 sync_lcd_allowlists_to_executors();
-                request_status_from_node(routes[lamp_id].role, routes[lamp_id].node_id);
+                request_status_from_node(role, node_id);
             }
             send_lamp_map_resp(mac, lamp_id);
             gw_mqtt_publish_lamp_map_state(lamp_id);
-            ESP_LOGI(TAG, "Route cache dari LCD lamp=%d assigned=%d", lamp_id, routes[lamp_id].assigned ? 1 : 0);
+            ESP_LOGI(TAG, "Route cache dari LCD lamp=%d assigned=%d", lamp_id, assigned ? 1 : 0);
         }
 
         cJSON_Delete(root);
@@ -1025,6 +1054,7 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
                 rf_route_t *rf = gw_rf_routes();
 
                 int slot = -1;
+                gw_routes_lock();
                 for (int i = 0; i < MAX_RF_ROUTES; i++) {
                     if (rf[i].used && rf[i].code == (uint32_t)jcode->valuedouble) {
                         slot = i;
@@ -1054,6 +1084,7 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
 
                     gw_store_save_rf_routes(rf, MAX_RF_ROUTES);
                 }
+                gw_routes_unlock();
             }
         }
 
@@ -1071,6 +1102,7 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
                 int count = cJSON_GetArraySize(jch);
                 lamp_route_t *routes = gw_lamp_routes();
 
+                gw_routes_lock();
                 for (int i = 0; i < count; i++) {
                     cJSON *obj = cJSON_GetArrayItem(jch, i);
                     cJSON *jp = cJSON_GetObjectItem(obj, "p");
@@ -1089,6 +1121,7 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
                         gw_mqtt_publish_lamp_state(lamp_id, jv->valueint);
                     }
                 }
+                gw_routes_unlock();
             } else {
                 cJSON *jp = cJSON_GetObjectItem(root, "p");
                 cJSON *jv = cJSON_GetObjectItem(root, "v");
@@ -1102,7 +1135,9 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
 
                     if (lamp_id >= 0) {
                         lamp_route_t *routes = gw_lamp_routes();
+                        gw_routes_lock();
                         routes[lamp_id].last_state = jv->valueint;
+                        gw_routes_unlock();
                         gw_mqtt_publish_lamp_state(lamp_id, jv->valueint);
                     }
                 }

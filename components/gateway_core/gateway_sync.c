@@ -1,6 +1,7 @@
 #include "gateway_sync.h"
 #include "gateway_registry.h"
 #include "gateway_routes.h"
+#include "lamp_catalog.h"
 #include "radio_link.h"
 
 #include "freertos/FreeRTOS.h"
@@ -70,7 +71,10 @@ static void sync_task(void *arg) {
     while (1) {
         lamp_route_t *routes = gw_lamp_routes();
 
-        for (int i = 0; i < MAX_LAMPS; i++) {
+        gw_routes_lock();
+        for (int order = 0; order < lamp_catalog_count(); order++) {
+            int i = lamp_catalog_ordered_id(order);
+            if (i < 0) continue;
             if (!routes[i].assigned) continue;
 
             int v = (routes[i].last_state > 0) ? 1 : 0;
@@ -96,7 +100,9 @@ static void sync_task(void *arg) {
             bool has_lamps = false;
             bool all_on = true;
 
-            for (int i = 0; i < MAX_LAMPS; i++) {
+            for (int order = 0; order < lamp_catalog_count(); order++) {
+                int i = lamp_catalog_ordered_id(order);
+                if (i < 0) continue;
                 if (routes[i].assigned && routes[i].group_id == g) {
                     has_lamps = true;
                     if (routes[i].last_state == 0) {
@@ -127,7 +133,9 @@ static void sync_task(void *arg) {
 
         int master_slider = 0;
         bool has_master = false;
-        for (int i = 0; i < MAX_LAMPS; i++) {
+        for (int order = 0; order < lamp_catalog_count(); order++) {
+            int i = lamp_catalog_ordered_id(order);
+            if (i < 0) continue;
             if (routes[i].assigned && (routes[i].group_id == 3 || routes[i].group_id == 4)) {
                 has_master = true;
                 if (routes[i].last_state > master_slider) master_slider = routes[i].last_state;
@@ -153,7 +161,9 @@ static void sync_task(void *arg) {
 
         int guest_slider = 0;
         bool has_guest = false;
-        for (int i = 0; i < MAX_LAMPS; i++) {
+        for (int order = 0; order < lamp_catalog_count(); order++) {
+            int i = lamp_catalog_ordered_id(order);
+            if (i < 0) continue;
             if (routes[i].assigned && (routes[i].group_id == 5 || routes[i].group_id == 6)) {
                 has_guest = true;
                 if (routes[i].last_state > guest_slider) guest_slider = routes[i].last_state;
@@ -176,6 +186,7 @@ static void sync_task(void *arg) {
                 cJSON_free(msg);
             }
         }
+        gw_routes_unlock();
 
         vTaskDelay(pdMS_TO_TICKS(100));
     }

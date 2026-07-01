@@ -4,16 +4,42 @@
 #include "gateway_store.h"
 #include "radio_link.h"
 #include "proto.h"
+#include "lamp_catalog.h"
 
 #include <string.h>
 #include <stdlib.h>
 #include "esp_log.h"
 #include "cJSON.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 static const char *TAG = "GW_ROUTES";
 
 static lamp_route_t s_routes[MAX_LAMPS];
 static rf_route_t s_rf_routes[MAX_RF_ROUTES];
+static SemaphoreHandle_t s_routes_mutex = NULL;
+
+static void ensure_routes_mutex(void) {
+    if (!s_routes_mutex) {
+        s_routes_mutex = xSemaphoreCreateRecursiveMutex();
+        if (!s_routes_mutex) {
+            ESP_LOGE(TAG, "routes mutex gagal dibuat");
+        }
+    }
+}
+
+void gw_routes_lock(void) {
+    ensure_routes_mutex();
+    if (s_routes_mutex) {
+        xSemaphoreTakeRecursive(s_routes_mutex, portMAX_DELAY);
+    }
+}
+
+void gw_routes_unlock(void) {
+    if (s_routes_mutex) {
+        xSemaphoreGiveRecursive(s_routes_mutex);
+    }
+}
 
 static bool send_set_command_to_node(const char *role, int node_id, const int *pins, int pin_count, int value) {
     if (!role || !pins || pin_count <= 0) return false;
@@ -67,18 +93,25 @@ static bool send_set_command_to_route(const lamp_route_t *r, int value) {
 }
 
 void gw_routes_init(void) {
+    ensure_routes_mutex();
+    gw_routes_lock();
     memset(s_routes, 0, sizeof(s_routes));
     memset(s_rf_routes, 0, sizeof(s_rf_routes));
+    gw_routes_unlock();
 }
 
 void gw_routes_load_from_store(void) {
+    gw_routes_lock();
     gw_store_load_routes(s_routes, MAX_LAMPS);
     gw_store_load_rf_routes(s_rf_routes, MAX_RF_ROUTES);
+    gw_routes_unlock();
 }
 
 void gw_routes_save_to_store(void) {
+    gw_routes_lock();
     gw_store_save_routes(s_routes, MAX_LAMPS);
     gw_store_save_rf_routes(s_rf_routes, MAX_RF_ROUTES);
+    gw_routes_unlock();
 }
 
 lamp_route_t *gw_lamp_routes(void) {
@@ -90,22 +123,31 @@ rf_route_t *gw_rf_routes(void) {
 }
 
 int gw_find_lamp_by_role_node_pin(const char *role, int node_id, int pin) {
+    int found = -1;
+    gw_routes_lock();
     for (int i = 0; i < MAX_LAMPS; i++) {
+        if (!lamp_catalog_is_active(i)) continue;
         if (!s_routes[i].assigned) continue;
         if (strcmp(s_routes[i].role, role) == 0 &&
             s_routes[i].node_id == node_id &&
             s_routes[i].pin == pin) {
-            return i;
+            found = i;
+            break;
         }
     }
-    return -1;
+    gw_routes_unlock();
+    return found;
 }
 
 bool gw_control_lamp_virtual(int lamp_id, int value) {
     if (lamp_id < 0 || lamp_id >= MAX_LAMPS) return false;
+    if (!lamp_catalog_is_active(lamp_id)) return false;
+
+    gw_routes_lock();
     if (!s_routes[lamp_id].assigned) {
         ESP_LOGW(TAG, "Lamp virtual %d belum dimapping", lamp_id);
         gw_protocol_hmi_logf("Lamp %d belum map", lamp_id);
+        gw_routes_unlock();
         return false;
     }
 
@@ -115,17 +157,21 @@ bool gw_control_lamp_virtual(int lamp_id, int value) {
 
     if (send_set_command_to_route(&s_routes[lamp_id], value)) {
         s_routes[lamp_id].last_state = value;
+        gw_routes_unlock();
         return true;
     }
+    gw_routes_unlock();
     return false;
 }
 
 bool gw_control_group(int group_id, int value) {
     bool any_sent = false;
 
+    gw_routes_lock();
     if (value == 254) {
         bool any_on = false;
         for (int i = 0; i < MAX_LAMPS; i++) {
+            if (!lamp_catalog_is_active(i)) continue;
             if (s_routes[i].assigned &&
                 s_routes[i].group_id == group_id &&
                 s_routes[i].last_state > 0) {
@@ -140,6 +186,7 @@ bool gw_control_group(int group_id, int value) {
     memset(sent, 0, sizeof(sent));
 
     for (int i = 0; i < MAX_LAMPS; i++) {
+        if (!lamp_catalog_is_active(i)) continue;
         if (sent[i] || !s_routes[i].assigned || s_routes[i].group_id != group_id) continue;
 
         int pins[MAX_LAMPS];
@@ -147,6 +194,7 @@ bool gw_control_group(int group_id, int value) {
         int count = 0;
 
         for (int j = i; j < MAX_LAMPS; j++) {
+            if (!lamp_catalog_is_active(j)) continue;
             if (sent[j] || !s_routes[j].assigned || s_routes[j].group_id != group_id) continue;
             if (strcmp(s_routes[j].role, s_routes[i].role) != 0) continue;
             if (s_routes[j].node_id != s_routes[i].node_id) continue;
@@ -165,14 +213,21 @@ bool gw_control_group(int group_id, int value) {
         }
     }
 
+    gw_routes_unlock();
     return any_sent;
 }
 
 int gw_find_rf_route_by_code(uint32_t code) {
+    int found = -1;
+    gw_routes_lock();
     for (int i = 0; i < MAX_RF_ROUTES; i++) {
-        if (s_rf_routes[i].used && s_rf_routes[i].code == code) return i;
+        if (s_rf_routes[i].used && s_rf_routes[i].code == code) {
+            found = i;
+            break;
+        }
     }
-    return -1;
+    gw_routes_unlock();
+    return found;
 }
 
 void gw_execute_rf_route(const rf_route_t *route) {
@@ -188,6 +243,7 @@ void gw_execute_rf_route(const rf_route_t *route) {
 int gw_clear_rf_routes_by_mirror(const char *role, int node_id, int pin, bool match_pin_only) {
     int removed = 0;
 
+    gw_routes_lock();
     for (int i = 0; i < MAX_RF_ROUTES; i++) {
         if (!s_rf_routes[i].used) continue;
         if (strcmp(s_rf_routes[i].mirror_role, role) != 0) continue;
@@ -202,5 +258,6 @@ int gw_clear_rf_routes_by_mirror(const char *role, int node_id, int pin, bool ma
         gw_store_save_rf_routes(s_rf_routes, MAX_RF_ROUTES);
     }
 
+    gw_routes_unlock();
     return removed;
 }

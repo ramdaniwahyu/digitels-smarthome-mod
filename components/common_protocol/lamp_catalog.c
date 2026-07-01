@@ -36,15 +36,25 @@ static const lamp_catalog_entry_t s_lamp_catalog[MAX_LAMPS] = {
     {27, "Symphony Guest Bedroom",   "SymphonyGuestBedroom",    6},
 };
 
-static const int s_lamp_display_order[MAX_LAMPS] = {
-    0, 1, 2, 24, 25,
-    3, 4, 5, 6, 23,
-    7, 8,
-    9, 10, 11,
-    12, 13, 14, 15, 26,
-    16, 17, 18,
-    19, 20, 21, 22, 27,
+#if CONFIG_DIGITELS_ROOM_PROFILE_1BR
+static const int s_active_lamp_order[] = {
+    0, 1, 2,                 // Living
+    3, 4, 5, 6,              // Dining/Kitchen
+    7, 8,                    // Balkon
+    9, 10, 11,               // Master Bath
+    12, 13, 14, 15,          // Master Bed
 };
+#else
+static const int s_active_lamp_order[] = {
+    24, 0, 1, 2, 25,         // Living/Entrance
+    3, 23, 4, 5, 6,          // Dining/Kitchen
+    7, 8,                    // Balkon
+    9, 10, 11,               // Master Bath
+    12, 13, 14, 15, 26,      // Master Bed
+    16, 17, 18,              // Guest Bath
+    19, 20, 21, 22, 27,      // Guest Bed
+};
+#endif
 
 static void normalize_token(const char *src, char *dst, size_t dst_len) {
     if (!dst || dst_len == 0) return;
@@ -65,8 +75,19 @@ const lamp_catalog_entry_t *lamp_catalog_all(void) {
     return s_lamp_catalog;
 }
 
-int lamp_catalog_count(void) {
+int lamp_catalog_capacity(void) {
     return MAX_LAMPS;
+}
+
+int lamp_catalog_count(void) {
+    return (int)(sizeof(s_active_lamp_order) / sizeof(s_active_lamp_order[0]));
+}
+
+bool lamp_catalog_is_active(int lamp_id) {
+    for (int i = 0; i < lamp_catalog_count(); i++) {
+        if (s_active_lamp_order[i] == lamp_id) return true;
+    }
+    return false;
 }
 
 const lamp_catalog_entry_t *lamp_catalog_get(int lamp_id) {
@@ -75,13 +96,13 @@ const lamp_catalog_entry_t *lamp_catalog_get(int lamp_id) {
 }
 
 int lamp_catalog_ordered_id(int order_index) {
-    if (order_index < 0 || order_index >= MAX_LAMPS) return -1;
-    return s_lamp_display_order[order_index];
+    if (order_index < 0 || order_index >= lamp_catalog_count()) return -1;
+    return s_active_lamp_order[order_index];
 }
 
 int lamp_catalog_order_index(int lamp_id) {
-    for (int i = 0; i < MAX_LAMPS; i++) {
-        if (s_lamp_display_order[i] == lamp_id) return i;
+    for (int i = 0; i < lamp_catalog_count(); i++) {
+        if (s_active_lamp_order[i] == lamp_id) return i;
     }
     return -1;
 }
@@ -97,7 +118,8 @@ int lamp_catalog_find_id(const char *value) {
     normalize_token(value, needle, sizeof(needle));
     if (needle[0] == '\0') return -1;
 
-    for (int i = 0; i < MAX_LAMPS; i++) {
+    for (int order = 0; order < lamp_catalog_count(); order++) {
+        int i = s_active_lamp_order[order];
         char name[80];
         char alias[80];
         normalize_token(s_lamp_catalog[i].name, name, sizeof(name));

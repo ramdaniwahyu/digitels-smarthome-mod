@@ -980,7 +980,7 @@ static void request_all_lamp_maps_from_gateway(void) {
 
     if (!s_gw_paired) return;
 
-    for (int i = 0; i < MAX_LAMPS; i++) {
+    for (int i = 0; i < lamp_catalog_count(); i++) {
         int lamp_id = lamp_catalog_ordered_id(i);
         if (lamp_id >= 0) request_lamp_map_from_gateway(lamp_id, false);
     }
@@ -1234,13 +1234,15 @@ static bool send_group_value(int group_id, int value) {
     memset(sent, 0, sizeof(sent));
 
     for (int i = 0; i < MAX_LAMPS; i++) {
-        if (sent[i] || !s_routes[i].assigned || s_routes[i].group_id != group_id) continue;
+        if (sent[i] || !lamp_catalog_is_active(i) ||
+            !s_routes[i].assigned || s_routes[i].group_id != group_id) continue;
 
         int pins[MAX_LAMPS];
         int count = 0;
 
         for (int j = i; j < MAX_LAMPS; j++) {
-            if (sent[j] || !s_routes[j].assigned || s_routes[j].group_id != group_id) continue;
+            if (sent[j] || !lamp_catalog_is_active(j) ||
+                !s_routes[j].assigned || s_routes[j].group_id != group_id) continue;
             if (strcmp(s_routes[j].role, s_routes[i].role) != 0) continue;
             if (s_routes[j].node_id != s_routes[i].node_id) continue;
 
@@ -1323,7 +1325,8 @@ static bool send_lamp_value(int lamp_id, int value) {
         return false;
     }
 
-    if (lamp_id < 0 || lamp_id >= MAX_LAMPS || !s_routes[lamp_id].assigned) return false;
+    if (lamp_id < 0 || lamp_id >= MAX_LAMPS ||
+        !lamp_catalog_is_active(lamp_id) || !s_routes[lamp_id].assigned) return false;
 
     bool ok = send_route_value(&s_routes[lamp_id], value);
     if (ok) {
@@ -1341,7 +1344,8 @@ static bool send_lamp_value(int lamp_id, int value) {
 
 static int group_toggle_value(int group_id) {
     for (int i = 0; i < MAX_LAMPS; i++) {
-        if (s_routes[i].assigned && s_routes[i].group_id == group_id && s_routes[i].last_state > 0) {
+        if (lamp_catalog_is_active(i) && s_routes[i].assigned &&
+            s_routes[i].group_id == group_id && s_routes[i].last_state > 0) {
             return 0;
         }
     }
@@ -1350,6 +1354,7 @@ static int group_toggle_value(int group_id) {
 
 static void update_lamp_button_display(int lamp_id, int on) {
     if (lamp_id < 0 || lamp_id >= MAX_LAMPS) return;
+    if (!lamp_catalog_is_active(lamp_id)) return;
 
     int val = on ? 1 : 0;
     const button_alias_t *alias = find_alias_entry(
@@ -1421,7 +1426,8 @@ static void refresh_group_button_from_routes(int group_id) {
     bool all_on = true;
 
     for (int lamp = 0; lamp < MAX_LAMPS; lamp++) {
-        if (!s_routes[lamp].assigned || s_routes[lamp].group_id != group_id) continue;
+        if (!lamp_catalog_is_active(lamp) ||
+            !s_routes[lamp].assigned || s_routes[lamp].group_id != group_id) continue;
         has_lamps = true;
         if (s_routes[lamp].last_state <= 0) {
             all_on = false;
@@ -1436,7 +1442,7 @@ static void sync_all_hmi_state(void) {
     update_room_context_display();
 
     for (int lamp = 0; lamp < MAX_LAMPS; lamp++) {
-        if (!s_routes[lamp].assigned) continue;
+        if (!lamp_catalog_is_active(lamp) || !s_routes[lamp].assigned) continue;
         update_lamp_button_display(lamp, s_routes[lamp].last_state > 0);
     }
 
@@ -1586,7 +1592,7 @@ static void apply_lamp_map_response(cJSON *root) {
     if (!cJSON_IsNumber(jlamp)) return;
 
     int lamp = jlamp->valueint;
-    if (lamp < 0 || lamp >= MAX_LAMPS) return;
+    if (lamp < 0 || lamp >= MAX_LAMPS || !lamp_catalog_is_active(lamp)) return;
 
     bool assigned = cJSON_IsBool(jassigned) && cJSON_IsTrue(jassigned);
     bool show = (s_pending_load_map_lamp == lamp);
@@ -1747,7 +1753,7 @@ static bool handle_hmi_command_id(int id) {
     }
 
     int room_lamp_id = room_lamp_id_from_hmi(id);
-    if (room_lamp_id >= 0 && room_lamp_id < MAX_LAMPS) {
+    if (room_lamp_id >= 0 && room_lamp_id < MAX_LAMPS && lamp_catalog_is_active(room_lamp_id)) {
         int value = (s_routes[room_lamp_id].last_state > 0) ? 0 : 255;
         set_lamp_state_local_if_valid(room_lamp_id, value);
         if (!send_lamp_value(room_lamp_id, value)) {
@@ -1768,6 +1774,7 @@ static bool handle_hmi_command_id(int id) {
 
     if (id >= HMI_CMD_LAMP_BASE && id < (HMI_CMD_LAMP_BASE + MAX_LAMPS)) {
         int lamp_id = id - HMI_CMD_LAMP_BASE;
+        if (!lamp_catalog_is_active(lamp_id)) return true;
         int value = (lamp_id >= 0 && lamp_id < MAX_LAMPS && s_routes[lamp_id].last_state > 0) ? 0 : 255;
         set_lamp_state_local_if_valid(lamp_id, value);
         if (!send_lamp_value(lamp_id, value)) {
