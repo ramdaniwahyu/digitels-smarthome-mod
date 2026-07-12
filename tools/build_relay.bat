@@ -1,2 +1,2 @@
 @echo off
-idf.py -C ..\apps\relay build
+idf.py -C ..\apps\2br\relay build

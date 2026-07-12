@@ -39,6 +39,9 @@ static bool s_heartbeat_started = false;
 #define MQTT_CMD_TOPIC      "cmd"
 
 static esp_mqtt_client_handle_t s_mqtt = NULL;
+static volatile bool s_mqtt_connected = false;
+static bool s_mqtt_started = false;
+static gw_mqtt_room_update_cb_t s_room_update_cb = NULL;
 
 static void mqtt_subscribe_room_topics(void);
 
@@ -121,6 +124,10 @@ static cJSON *make_room_name_resp(const char *name) {
 static void broadcast_room_name(const char *name) {
     if (!name) return;
 
+    if (s_room_update_cb) {
+        s_room_update_cb(name);
+    }
+
     cJSON *resp = make_room_name_resp(name);
 
     char *msg = cJSON_PrintUnformatted(resp);
@@ -145,11 +152,12 @@ static void broadcast_room_name(const char *name) {
 
 static void mqtt_publish_json(const char *topic, cJSON *root) {
     if (!s_mqtt || !root || !topic) return;
+    if (!s_mqtt_connected) return;
 
     char *payload = cJSON_PrintUnformatted(root);
     if (!payload) return;
 
-    esp_mqtt_client_publish(s_mqtt, topic, payload, 0, 1, 0);
+    (void)esp_mqtt_client_enqueue(s_mqtt, topic, payload, 0, 0, 0, false);
     cJSON_free(payload);
 }
 
@@ -1138,6 +1146,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
 
     switch ((esp_mqtt_event_id_t)event_id) {
         case MQTT_EVENT_CONNECTED: {
+            s_mqtt_connected = true;
             ESP_LOGI(TAG, "MQTT connected");
             mqtt_subscribe_room_topics();
             if (gateway_has_base_topic()) {
@@ -1155,6 +1164,11 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
             }
             break;
         }
+
+        case MQTT_EVENT_DISCONNECTED:
+        case MQTT_EVENT_ERROR:
+            s_mqtt_connected = false;
+            break;
 
         case MQTT_EVENT_DATA: {
             char topic[192];
@@ -1198,7 +1212,18 @@ void gw_mqtt_init(void) {
 }
 
 void gw_mqtt_start(void) {
-    if (s_mqtt) esp_mqtt_client_start(s_mqtt);
+    if (s_mqtt && !s_mqtt_started) {
+        esp_mqtt_client_start(s_mqtt);
+        s_mqtt_started = true;
+    }
+}
+
+void gw_mqtt_network_down(void) {
+    s_mqtt_connected = false;
+}
+
+void gw_mqtt_set_room_update_callback(gw_mqtt_room_update_cb_t cb) {
+    s_room_update_cb = cb;
 }
 
 void gw_mqtt_publish_lamp_state(int lamp_id, int value) {

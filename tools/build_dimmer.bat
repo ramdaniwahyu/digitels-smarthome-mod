@@ -1,2 +1,2 @@
 @echo off
-idf.py -C ..\apps\dimmer build
+idf.py -C ..\apps\2br\dimmer build

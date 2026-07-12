@@ -35,6 +35,7 @@ typedef struct {
     uint32_t last_send_ms;
     uint32_t next_retry_ms;
     uint8_t retry;
+    bool urgent;
     bool used;
 } pending_cmd_t_local;
 
@@ -43,6 +44,11 @@ typedef struct {
     uint16_t id;
     uint32_t ts_ms;
 } recent_msg_t_local;
+
+typedef struct {
+    int lamp_id;
+    int value;
+} status_update_t;
 
 static pending_cmd_t_local s_pending[MAX_PENDING];
 static recent_msg_t_local s_recent[RECENT_MSG_HISTORY];
@@ -54,6 +60,7 @@ static uint32_t s_pairing_end_ms = 0;
 static volatile bool s_pairing_start_requested = false;
 static volatile bool s_pairing_stop_requested = false;
 static gw_protocol_hmi_log_cb_t s_hmi_log_cb = NULL;
+static gw_protocol_lamp_state_cb_t s_lamp_state_cb = NULL;
 
 static void start_pairing_mode(void);
 static void stop_pairing_mode(void);
@@ -65,6 +72,10 @@ static bool mac_equal(const uint8_t *a, const uint8_t *b) {
 
 void gw_protocol_set_hmi_log_callback(gw_protocol_hmi_log_cb_t cb) {
     s_hmi_log_cb = cb;
+}
+
+void gw_protocol_set_lamp_state_callback(gw_protocol_lamp_state_cb_t cb) {
+    s_lamp_state_cb = cb;
 }
 
 void gw_protocol_hmi_logf(const char *fmt, ...) {
@@ -110,7 +121,14 @@ static void send_ack_fast(const uint8_t *mac, uint16_t ack_id) {
     }
 }
 
-static void save_pending(uint16_t id, const uint8_t *mac, const char *msg) {
+static bool is_set_command_json(cJSON *root) {
+    cJSON *jtype = cJSON_GetObjectItem(root, "type");
+    cJSON *jcmd = cJSON_GetObjectItem(root, "cmd");
+    return cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0 &&
+           cJSON_IsString(jcmd) && strcmp(jcmd->valuestring, "set") == 0;
+}
+
+static void save_pending(uint16_t id, const uint8_t *mac, const char *msg, bool urgent) {
     for (int i = 0; i < MAX_PENDING; i++) {
         if (!s_pending[i].used) {
             s_pending[i].used = true;
@@ -121,8 +139,24 @@ static void save_pending(uint16_t id, const uint8_t *mac, const char *msg) {
             s_pending[i].last_send_ms = radio_link_now_ms();
             s_pending[i].next_retry_ms = s_pending[i].last_send_ms + ACK_TIMEOUT_MS + (esp_random() % 101);
             s_pending[i].retry = 0;
+            s_pending[i].urgent = urgent;
             return;
         }
+    }
+}
+
+static void send_heartbeat_ack(const uint8_t *mac) {
+    cJSON *ack = cJSON_CreateObject();
+    cJSON_AddStringToObject(ack, "type", "hb_ack");
+    cJSON_AddStringToObject(ack, "from", "gw");
+    cJSON_AddNumberToObject(ack, "ch", radio_link_current_channel());
+
+    char *msg = proto_print_unformatted(ack);
+    cJSON_Delete(ack);
+
+    if (msg) {
+        radio_link_send_direct(mac, msg);
+        free(msg);
     }
 }
 
@@ -141,15 +175,16 @@ static void remove_pending_by_ack(uint16_t id, const uint8_t *mac) {
 bool gw_protocol_send_json_with_ack(const uint8_t *mac, cJSON *root) {
     uint16_t id = s_msg_counter++;
     if (s_msg_counter == 0) s_msg_counter = 1;
+    bool urgent = is_set_command_json(root);
 
     cJSON_AddNumberToObject(root, "id_ack", id);
 
     char *msg = proto_print_unformatted(root);
     if (!msg) return false;
 
-    bool ok = radio_link_send_queued(mac, msg, true);
+    bool ok = urgent ? radio_link_send_urgent(mac, msg) : radio_link_send_queued(mac, msg, true);
     if (ok) {
-        save_pending(id, mac, msg);
+        save_pending(id, mac, msg, urgent);
     }
 
     free(msg);
@@ -170,12 +205,16 @@ static void retry_pending_tick(void) {
                 continue;
             }
 
-            radio_link_send_queued(s_pending[i].mac, s_pending[i].msg, true);
-            s_pending[i].last_send_ms = now;
-            s_pending[i].next_retry_ms = now + ACK_TIMEOUT_MS + 20 + (esp_random() % 121);
-            s_pending[i].retry++;
-            ESP_LOGW(TAG, "Retry command id=%u percobaan=%u", s_pending[i].id, s_pending[i].retry);
-            gw_protocol_hmi_logf("Retry id=%u #%u", s_pending[i].id, s_pending[i].retry);
+            bool sent = s_pending[i].urgent ?
+                radio_link_send_urgent(s_pending[i].mac, s_pending[i].msg) :
+                radio_link_send_queued(s_pending[i].mac, s_pending[i].msg, true);
+            if (sent) {
+                s_pending[i].last_send_ms = now;
+                s_pending[i].next_retry_ms = now + ACK_TIMEOUT_MS + 20 + (esp_random() % 121);
+                s_pending[i].retry++;
+                ESP_LOGW(TAG, "Retry command id=%u percobaan=%u", s_pending[i].id, s_pending[i].retry);
+                gw_protocol_hmi_logf("Retry id=%u #%u", s_pending[i].id, s_pending[i].retry);
+            }
             break;
         }
     }
@@ -325,6 +364,7 @@ static void log_pairing_summary(const char *reason) {
 static void add_pairing_status_fields(cJSON *resp) {
     int dimmer_paired = 0;
     int relay_paired = 0;
+    int lcd_paired = 0;
     char missing[96] = "";
 
     cJSON *missing_arr = cJSON_AddArrayToObject(resp, "missing");
@@ -353,6 +393,13 @@ static void add_pairing_status_fields(cJSON *resp) {
         }
     }
 
+    for (int i = 0; i < gw_node_count(); i++) {
+        node_entry_t *n = gw_node_at(i);
+        if (n && n->active && strcmp(n->role, "lcd") == 0) {
+            lcd_paired++;
+        }
+    }
+
     bool complete = dimmer_paired == DIGITELS_EXPECTED_DIMMER_NODES &&
                     relay_paired == DIGITELS_EXPECTED_RELAY_NODES;
 
@@ -361,6 +408,8 @@ static void add_pairing_status_fields(cJSON *resp) {
     cJSON_AddNumberToObject(resp, "dimmer_expected", DIGITELS_EXPECTED_DIMMER_NODES);
     cJSON_AddNumberToObject(resp, "relay_paired", relay_paired);
     cJSON_AddNumberToObject(resp, "relay_expected", DIGITELS_EXPECTED_RELAY_NODES);
+    cJSON_AddNumberToObject(resp, "lcd_paired", lcd_paired);
+    cJSON_AddNumberToObject(resp, "lcd_expected", DIGITELS_MAX_LCD_CONTROLLERS);
     cJSON_AddStringToObject(resp, "missing_text", missing);
 }
 
@@ -902,6 +951,8 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
             int old_mac_idx = gw_find_node_by_mac(mac);
             int old_slot_idx = gw_find_node_by_role_id(jrole->valuestring, jnode->valueint);
             bool known_mac = old_mac_idx >= 0;
+            bool is_lcd_role = strcmp(jrole->valuestring, "lcd") == 0;
+            bool known_slot = old_slot_idx >= 0;
             char mac_text[18];
             char old_slot_mac[18] = "-";
             mac_to_text(mac, mac_text, sizeof(mac_text));
@@ -910,24 +961,27 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
                 if (old_slot) mac_to_text(old_slot->mac, old_slot_mac, sizeof(old_slot_mac));
             }
 
-            if (s_pairing_mode || known_mac) {
+            if (s_pairing_mode || known_mac || is_lcd_role) {
                 gw_register_or_update_node(mac, jrole->valuestring, jnode->valueint);
                 radio_link_add_peer(mac);
                 send_req_to_node(mac, jrole->valuestring, jnode->valueint);
-                ESP_LOGI(TAG, "PAIRING hello diterima role=%s id=%d mac=%s known_mac=%d old_slot_mac=%s pairing_open=%d",
+                ESP_LOGI(TAG, "PAIRING hello diterima role=%s id=%d mac=%s known_mac=%d known_slot=%d old_slot_mac=%s pairing_open=%d",
                          jrole->valuestring,
                          jnode->valueint,
                          mac_text,
                          known_mac ? 1 : 0,
+                         known_slot ? 1 : 0,
                          old_slot_mac,
                          s_pairing_mode ? 1 : 0);
                 gw_protocol_hmi_logf("%s:%d paired %s",
                                      jrole->valuestring,
                                      jnode->valueint,
-                                     known_mac ? "known" : "new");
+                                     known_mac || known_slot ? "known" : "new");
                 log_pairing_summary("node-updated");
 
-                if (strcmp(jrole->valuestring, "lcd") == 0) {
+                if (is_lcd_role) {
+                    send_node_list_resp(mac);
+                    send_pairing_status_resp(mac);
                     gw_sync_send_time_to_lcds();
                     sync_lcd_allowlists_to_executors();
                 } else if (is_executor_role(jrole->valuestring)) {
@@ -1097,12 +1151,14 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
         cJSON *jid   = cJSON_GetObjectItem(root, "id");
 
         if (cJSON_IsString(jfrom) && cJSON_IsNumber(jid)) {
+            send_heartbeat_ack(mac);
+            status_update_t updates[MAX_LAMPS];
+            int update_count = 0;
             cJSON *jch = cJSON_GetObjectItem(root, "ch");
             if (cJSON_IsArray(jch)) {
                 int count = cJSON_GetArraySize(jch);
                 lamp_route_t *routes = gw_lamp_routes();
 
-                gw_routes_lock();
                 for (int i = 0; i < count; i++) {
                     cJSON *obj = cJSON_GetArrayItem(jch, i);
                     cJSON *jp = cJSON_GetObjectItem(obj, "p");
@@ -1117,11 +1173,19 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
                     );
 
                     if (lamp_id >= 0) {
+                        bool changed = false;
+                        gw_routes_lock();
+                        changed = routes[lamp_id].last_state != jv->valueint;
                         routes[lamp_id].last_state = jv->valueint;
-                        gw_mqtt_publish_lamp_state(lamp_id, jv->valueint);
+                        gw_routes_unlock();
+                        if (changed && update_count < MAX_LAMPS) {
+                            updates[update_count++] = (status_update_t){
+                                .lamp_id = lamp_id,
+                                .value = jv->valueint,
+                            };
+                        }
                     }
                 }
-                gw_routes_unlock();
             } else {
                 cJSON *jp = cJSON_GetObjectItem(root, "p");
                 cJSON *jv = cJSON_GetObjectItem(root, "v");
@@ -1135,12 +1199,26 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
 
                     if (lamp_id >= 0) {
                         lamp_route_t *routes = gw_lamp_routes();
+                        bool changed = false;
                         gw_routes_lock();
+                        changed = routes[lamp_id].last_state != jv->valueint;
                         routes[lamp_id].last_state = jv->valueint;
                         gw_routes_unlock();
-                        gw_mqtt_publish_lamp_state(lamp_id, jv->valueint);
+                        if (changed) {
+                            updates[update_count++] = (status_update_t){
+                                .lamp_id = lamp_id,
+                                .value = jv->valueint,
+                            };
+                        }
                     }
                 }
+            }
+
+            for (int i = 0; i < update_count; i++) {
+                if (s_lamp_state_cb) {
+                    s_lamp_state_cb(updates[i].lamp_id, updates[i].value);
+                }
+                gw_mqtt_publish_lamp_state(updates[i].lamp_id, updates[i].value);
             }
         }
 

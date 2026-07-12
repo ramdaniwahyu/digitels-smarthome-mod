@@ -1,0 +1,26 @@
+idf_component_register(
+    SRCS
+        "app_main.c"
+        "lcd_logic.c"
+        "lcd_store.c"
+        "nextion_uart.c"
+    INCLUDE_DIRS
+        "."
+    REQUIRES
+        common_protocol
+        gateway_core
+        radio_link
+        storage_port
+        crypto_port
+        ota_manager
+        app_update
+        esp_wifi
+        esp_event
+        esp_netif
+        nvs_flash
+        cjson
+        esp_driver_uart
+        esp_driver_gpio
+        esp_http_client
+        esp-tls
+)

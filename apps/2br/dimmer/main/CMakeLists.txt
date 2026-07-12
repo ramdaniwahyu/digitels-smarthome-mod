@@ -1,0 +1,25 @@
+idf_component_register(
+    SRCS
+        "app_main.c"
+        "dimmer_logic.c"
+        "node_storage.c"
+        "dimmer_pwm.c"
+        "node_protocol.c"
+    INCLUDE_DIRS
+        "."
+    REQUIRES
+        common_protocol
+        radio_link
+        crypto_port
+        rf_receiver
+        esp_wifi
+        esp_event
+        esp_netif
+        nvs_flash
+        cjson
+        mbedtls
+        ota_manager
+        app_update
+        esp_driver_gpio
+        esp_driver_ledc
+)

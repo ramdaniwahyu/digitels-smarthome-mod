@@ -20,6 +20,7 @@
 #define RADIO_TX_QUEUE_LEN      64
 #define RADIO_RX_QUEUE_LEN      32
 #define RADIO_QUEUE_WAIT_MS     80
+#define RADIO_LOW_QUEUE_WAIT_MS 0
 #define RADIO_SEND_STUCK_MS     500
 
 typedef struct {
@@ -37,6 +38,7 @@ typedef struct {
 static QueueHandle_t s_tx_queue = NULL;
 static QueueHandle_t s_tx_prio_queue = NULL;
 static QueueHandle_t s_rx_queue = NULL;
+static TaskHandle_t s_tx_task_handle = NULL;
 
 static volatile bool s_ready_to_send = true;
 static radio_rx_handler_t s_rx_handler = NULL;
@@ -147,7 +149,8 @@ static void tx_task(void *arg) {
     radio_tx_item_t item;
     while (1) {
         if (xQueueReceive(s_tx_prio_queue, &item, 0) != pdPASS &&
-            xQueueReceive(s_tx_queue, &item, pdMS_TO_TICKS(10)) != pdPASS) {
+            xQueueReceive(s_tx_queue, &item, 0) != pdPASS) {
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20));
             continue;
         }
 
@@ -203,7 +206,11 @@ static void IRAM_ATTR on_recv_cb(const esp_now_recv_info_t *info, const uint8_t 
     item.len = len;
 
     BaseType_t hp = pdFALSE;
-    xQueueSendFromISR(s_rx_queue, &item, &hp);
+    if (xQueueSendFromISR(s_rx_queue, &item, &hp) != pdPASS) {
+        radio_rx_item_t dropped;
+        (void)xQueueReceiveFromISR(s_rx_queue, &dropped, &hp);
+        (void)xQueueSendFromISR(s_rx_queue, &item, &hp);
+    }
     if (hp == pdTRUE) {
         portYIELD_FROM_ISR();
     }
@@ -260,7 +267,7 @@ bool radio_link_init(uint8_t channel, radio_rx_handler_t handler) {
 
     static bool tasks_started = false;
     if (!tasks_started) {
-        xTaskCreate(tx_task, "radio_tx", 4096, NULL, 5, NULL);
+        xTaskCreate(tx_task, "radio_tx", 4096, NULL, 6, &s_tx_task_handle);
         xTaskCreate(rx_task, "radio_rx", 4096, NULL, 5, NULL);
         tasks_started = true;
     }
@@ -337,8 +344,26 @@ bool radio_link_send_queued(const uint8_t *mac, const char *payload, bool high_p
     strncpy(item.payload, payload, sizeof(item.payload) - 1);
     item.high_priority = high_priority;
 
+    bool ok;
     if (high_priority) {
-        return xQueueSend(s_tx_prio_queue, &item, pdMS_TO_TICKS(RADIO_QUEUE_WAIT_MS)) == pdPASS;
+        ok = xQueueSend(s_tx_prio_queue, &item, pdMS_TO_TICKS(RADIO_QUEUE_WAIT_MS)) == pdPASS;
+    } else {
+        ok = xQueueSend(s_tx_queue, &item, pdMS_TO_TICKS(RADIO_LOW_QUEUE_WAIT_MS)) == pdPASS;
     }
-    return xQueueSend(s_tx_queue, &item, pdMS_TO_TICKS(RADIO_QUEUE_WAIT_MS)) == pdPASS;
+    if (ok && s_tx_task_handle) xTaskNotifyGive(s_tx_task_handle);
+    return ok;
+}
+
+bool radio_link_send_urgent(const uint8_t *mac, const char *payload) {
+    if (!mac || !payload || !s_tx_prio_queue) return false;
+
+    radio_tx_item_t item;
+    memset(&item, 0, sizeof(item));
+    memcpy(item.mac, mac, 6);
+    strncpy(item.payload, payload, sizeof(item.payload) - 1);
+    item.high_priority = true;
+
+    bool ok = xQueueSendToFront(s_tx_prio_queue, &item, pdMS_TO_TICKS(RADIO_QUEUE_WAIT_MS)) == pdPASS;
+    if (ok && s_tx_task_handle) xTaskNotifyGive(s_tx_task_handle);
+    return ok;
 }

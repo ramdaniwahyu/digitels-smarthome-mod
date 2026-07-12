@@ -19,6 +19,13 @@ static lamp_route_t s_routes[MAX_LAMPS];
 static rf_route_t s_rf_routes[MAX_RF_ROUTES];
 static SemaphoreHandle_t s_routes_mutex = NULL;
 
+typedef struct {
+    char role[sizeof(((lamp_route_t *)0)->role)];
+    int node_id;
+    int start;
+    int pin_count;
+} route_send_batch_t;
+
 static void ensure_routes_mutex(void) {
     if (!s_routes_mutex) {
         s_routes_mutex = xSemaphoreCreateRecursiveMutex();
@@ -85,13 +92,6 @@ static bool send_set_command_to_node(const char *role, int node_id, const int *p
     return ok;
 }
 
-static bool send_set_command_to_route(const lamp_route_t *r, int value) {
-    if (!r) return false;
-
-    int pin = r->pin;
-    return send_set_command_to_node(r->role, r->node_id, &pin, 1, value);
-}
-
 void gw_routes_init(void) {
     ensure_routes_mutex();
     gw_routes_lock();
@@ -143,6 +143,10 @@ bool gw_control_lamp_virtual(int lamp_id, int value) {
     if (lamp_id < 0 || lamp_id >= MAX_LAMPS) return false;
     if (!lamp_catalog_is_active(lamp_id)) return false;
 
+    char role[sizeof(s_routes[lamp_id].role)] = "";
+    int node_id = 0;
+    int pin = -1;
+
     gw_routes_lock();
     if (!s_routes[lamp_id].assigned) {
         ESP_LOGW(TAG, "Lamp virtual %d belum dimapping", lamp_id);
@@ -155,17 +159,28 @@ bool gw_control_lamp_virtual(int lamp_id, int value) {
         value = (s_routes[lamp_id].last_state > 0) ? 0 : 255;
     }
 
-    if (send_set_command_to_route(&s_routes[lamp_id], value)) {
+    strncpy(role, s_routes[lamp_id].role, sizeof(role) - 1);
+    node_id = s_routes[lamp_id].node_id;
+    pin = s_routes[lamp_id].pin;
+    gw_routes_unlock();
+
+    if (send_set_command_to_node(role, node_id, &pin, 1, value)) {
+        gw_routes_lock();
         s_routes[lamp_id].last_state = value;
         gw_routes_unlock();
         return true;
     }
-    gw_routes_unlock();
     return false;
 }
 
 bool gw_control_group(int group_id, int value) {
     bool any_sent = false;
+    route_send_batch_t batches[MAX_LAMPS];
+    int batch_pins[MAX_LAMPS];
+    int batch_lamp_ids[MAX_LAMPS];
+    int batch_count = 0;
+    int batch_pin_total = 0;
+    int resolved_value = value;
 
     gw_routes_lock();
     if (value == 254) {
@@ -179,19 +194,21 @@ bool gw_control_group(int group_id, int value) {
                 break;
             }
         }
-        value = any_on ? 0 : 255;
+        resolved_value = any_on ? 0 : 255;
     }
 
     bool sent[MAX_LAMPS];
     memset(sent, 0, sizeof(sent));
+    memset(batches, 0, sizeof(batches));
 
     for (int i = 0; i < MAX_LAMPS; i++) {
         if (!lamp_catalog_is_active(i)) continue;
         if (sent[i] || !s_routes[i].assigned || s_routes[i].group_id != group_id) continue;
 
-        int pins[MAX_LAMPS];
-        int lamp_ids[MAX_LAMPS];
-        int count = 0;
+        route_send_batch_t *batch = &batches[batch_count];
+        strncpy(batch->role, s_routes[i].role, sizeof(batch->role) - 1);
+        batch->node_id = s_routes[i].node_id;
+        batch->start = batch_pin_total;
 
         for (int j = i; j < MAX_LAMPS; j++) {
             if (!lamp_catalog_is_active(j)) continue;
@@ -199,21 +216,32 @@ bool gw_control_group(int group_id, int value) {
             if (strcmp(s_routes[j].role, s_routes[i].role) != 0) continue;
             if (s_routes[j].node_id != s_routes[i].node_id) continue;
 
-            pins[count] = s_routes[j].pin;
-            lamp_ids[count] = j;
-            count++;
+            batch_pins[batch_pin_total] = s_routes[j].pin;
+            batch_lamp_ids[batch_pin_total] = j;
+            batch_pin_total++;
+            batch->pin_count++;
             sent[j] = true;
         }
 
-        if (send_set_command_to_node(s_routes[i].role, s_routes[i].node_id, pins, count, value)) {
+        if (batch->pin_count > 0) batch_count++;
+    }
+    gw_routes_unlock();
+
+    for (int b = 0; b < batch_count; b++) {
+        route_send_batch_t *batch = &batches[b];
+        if (send_set_command_to_node(batch->role, batch->node_id, &batch_pins[batch->start], batch->pin_count, resolved_value)) {
             any_sent = true;
-            for (int k = 0; k < count; k++) {
-                s_routes[lamp_ids[k]].last_state = value;
+            gw_routes_lock();
+            for (int k = 0; k < batch->pin_count; k++) {
+                int lamp_id = batch_lamp_ids[batch->start + k];
+                if (lamp_id >= 0 && lamp_id < MAX_LAMPS) {
+                    s_routes[lamp_id].last_state = resolved_value;
+                }
             }
+            gw_routes_unlock();
         }
     }
 
-    gw_routes_unlock();
     return any_sent;
 }
 

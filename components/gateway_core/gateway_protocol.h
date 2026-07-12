@@ -9,6 +9,7 @@ extern "C" {
 #endif
 
 typedef void (*gw_protocol_hmi_log_cb_t)(const char *msg);
+typedef void (*gw_protocol_lamp_state_cb_t)(int lamp_id, int value);
 
 void gw_protocol_init(void);
 void gw_protocol_start(void);
@@ -17,6 +18,7 @@ void gw_protocol_set_pairing(bool enable);
 void gw_protocol_request_pairing(bool enable);
 bool gw_protocol_send_json_with_ack(const uint8_t *mac, cJSON *root);
 void gw_protocol_set_hmi_log_callback(gw_protocol_hmi_log_cb_t cb);
+void gw_protocol_set_lamp_state_callback(gw_protocol_lamp_state_cb_t cb);
 void gw_protocol_hmi_logf(const char *fmt, ...);
 
 #ifdef __cplusplus

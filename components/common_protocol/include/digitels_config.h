@@ -39,6 +39,10 @@ typedef enum {
     DIGITELS_LCD_ZONE_GUEST = 1,
 } digitels_lcd_zone_t;
 
+#ifndef DIGITELS_DEFAULT_LCD_ZONE
+#define DIGITELS_DEFAULT_LCD_ZONE DIGITELS_LCD_ZONE_MASTER
+#endif
+
 typedef struct {
     uint8_t aes_key[16];
     char wifi_ssid[33];

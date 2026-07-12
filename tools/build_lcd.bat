@@ -1,2 +1,2 @@
 @echo off
-idf.py -C ..\apps\lcd build
+idf.py -C ..\apps\2br\lcd build

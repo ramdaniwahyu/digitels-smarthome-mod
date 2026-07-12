@@ -1,6 +1,7 @@
 #include "gateway_sync.h"
 #include "gateway_registry.h"
 #include "gateway_routes.h"
+#include "app_config.h"
 #include "lamp_catalog.h"
 #include "radio_link.h"
 
@@ -18,13 +19,28 @@ static int s_cached_slider_master = -1;
 static int s_cached_slider_guest = -1;
 static bool s_wifi_connected = false;
 
+typedef struct {
+    int id;
+    int value;
+} sync_value_t;
+
 static void send_to_all_lcd(const char *msg, bool high_priority) {
-    for (int i = 0; i < gw_node_count(); i++) {
+    uint8_t lcd_macs[DIGITELS_MAX_LCD_CONTROLLERS][6];
+    int lcd_count = 0;
+
+    gw_registry_lock();
+    for (int i = 0; i < gw_node_count() && lcd_count < DIGITELS_MAX_LCD_CONTROLLERS; i++) {
         node_entry_t *n = gw_node_at(i);
         if (!n || !n->active) continue;
         if (strcmp(n->role, "lcd") == 0) {
-            radio_link_send_queued(n->mac, msg, high_priority);
+            memcpy(lcd_macs[lcd_count], n->mac, 6);
+            lcd_count++;
         }
+    }
+    gw_registry_unlock();
+
+    for (int i = 0; i < lcd_count; i++) {
+        radio_link_send_queued(lcd_macs[i], msg, high_priority);
     }
 }
 
@@ -70,6 +86,12 @@ void gw_sync_send_time_to_lcds(void) {
 static void sync_task(void *arg) {
     while (1) {
         lamp_route_t *routes = gw_lamp_routes();
+        sync_value_t lamp_updates[MAX_LAMPS];
+        sync_value_t group_updates[MAX_GROUPS];
+        int lamp_update_count = 0;
+        int group_update_count = 0;
+        int slider_master_update = -1;
+        int slider_guest_update = -1;
 
         gw_routes_lock();
         for (int order = 0; order < lamp_catalog_count(); order++) {
@@ -80,19 +102,7 @@ static void sync_task(void *arg) {
             int v = (routes[i].last_state > 0) ? 1 : 0;
             if (s_cached_lamp[i] != v) {
                 s_cached_lamp[i] = v;
-
-                cJSON *root = cJSON_CreateObject();
-                cJSON_AddStringToObject(root, "type", "sync_lamp");
-                cJSON_AddNumberToObject(root, "id", i);
-                cJSON_AddNumberToObject(root, "v", v);
-
-                char *msg = cJSON_PrintUnformatted(root);
-                cJSON_Delete(root);
-
-                if (msg) {
-                    send_to_all_lcd(msg, false);
-                    cJSON_free(msg);
-                }
+                lamp_updates[lamp_update_count++] = (sync_value_t){ .id = i, .value = v };
             }
         }
 
@@ -115,19 +125,7 @@ static void sync_task(void *arg) {
             int val = (has_lamps && all_on) ? 1 : 0;
             if (s_cached_group[g] != val) {
                 s_cached_group[g] = val;
-
-                cJSON *root = cJSON_CreateObject();
-                cJSON_AddStringToObject(root, "type", "sync_grup");
-                cJSON_AddNumberToObject(root, "id", g);
-                cJSON_AddNumberToObject(root, "v", val);
-
-                char *msg = cJSON_PrintUnformatted(root);
-                cJSON_Delete(root);
-
-                if (msg) {
-                    send_to_all_lcd(msg, false);
-                    cJSON_free(msg);
-                }
+                group_updates[group_update_count++] = (sync_value_t){ .id = g, .value = val };
             }
         }
 
@@ -144,19 +142,7 @@ static void sync_task(void *arg) {
         if (!has_master) master_slider = 0;
         if (s_cached_slider_master != master_slider) {
             s_cached_slider_master = master_slider;
-
-            cJSON *root = cJSON_CreateObject();
-            cJSON_AddStringToObject(root, "type", "sync_slider");
-            cJSON_AddNumberToObject(root, "zone", 1);
-            cJSON_AddNumberToObject(root, "v", master_slider);
-
-            char *msg = cJSON_PrintUnformatted(root);
-            cJSON_Delete(root);
-
-            if (msg) {
-                send_to_all_lcd(msg, false);
-                cJSON_free(msg);
-            }
+            slider_master_update = master_slider;
         }
 
         int guest_slider = 0;
@@ -172,11 +158,15 @@ static void sync_task(void *arg) {
         if (!has_guest) guest_slider = 0;
         if (s_cached_slider_guest != guest_slider) {
             s_cached_slider_guest = guest_slider;
+            slider_guest_update = guest_slider;
+        }
+        gw_routes_unlock();
 
+        for (int i = 0; i < lamp_update_count; i++) {
             cJSON *root = cJSON_CreateObject();
-            cJSON_AddStringToObject(root, "type", "sync_slider");
-            cJSON_AddNumberToObject(root, "zone", 2);
-            cJSON_AddNumberToObject(root, "v", guest_slider);
+            cJSON_AddStringToObject(root, "type", "sync_lamp");
+            cJSON_AddNumberToObject(root, "id", lamp_updates[i].id);
+            cJSON_AddNumberToObject(root, "v", lamp_updates[i].value);
 
             char *msg = cJSON_PrintUnformatted(root);
             cJSON_Delete(root);
@@ -186,7 +176,51 @@ static void sync_task(void *arg) {
                 cJSON_free(msg);
             }
         }
-        gw_routes_unlock();
+
+        for (int i = 0; i < group_update_count; i++) {
+            cJSON *root = cJSON_CreateObject();
+            cJSON_AddStringToObject(root, "type", "sync_grup");
+            cJSON_AddNumberToObject(root, "id", group_updates[i].id);
+            cJSON_AddNumberToObject(root, "v", group_updates[i].value);
+
+            char *msg = cJSON_PrintUnformatted(root);
+            cJSON_Delete(root);
+
+            if (msg) {
+                send_to_all_lcd(msg, false);
+                cJSON_free(msg);
+            }
+        }
+
+        if (slider_master_update >= 0) {
+            cJSON *root = cJSON_CreateObject();
+            cJSON_AddStringToObject(root, "type", "sync_slider");
+            cJSON_AddNumberToObject(root, "zone", 1);
+            cJSON_AddNumberToObject(root, "v", slider_master_update);
+
+            char *msg = cJSON_PrintUnformatted(root);
+            cJSON_Delete(root);
+
+            if (msg) {
+                send_to_all_lcd(msg, false);
+                cJSON_free(msg);
+            }
+        }
+
+        if (slider_guest_update >= 0) {
+            cJSON *root = cJSON_CreateObject();
+            cJSON_AddStringToObject(root, "type", "sync_slider");
+            cJSON_AddNumberToObject(root, "zone", 2);
+            cJSON_AddNumberToObject(root, "v", slider_guest_update);
+
+            char *msg = cJSON_PrintUnformatted(root);
+            cJSON_Delete(root);
+
+            if (msg) {
+                send_to_all_lcd(msg, false);
+                cJSON_free(msg);
+            }
+        }
 
         vTaskDelay(pdMS_TO_TICKS(100));
     }

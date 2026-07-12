@@ -4,8 +4,12 @@
 extern "C" {
 #endif
 
+typedef void (*gw_mqtt_room_update_cb_t)(const char *room_name);
+
 void gw_mqtt_init(void);
 void gw_mqtt_start(void);
+void gw_mqtt_network_down(void);
+void gw_mqtt_set_room_update_callback(gw_mqtt_room_update_cb_t cb);
 void gw_mqtt_publish_lamp_state(int lamp_id, int value);
 void gw_mqtt_publish_group_state(int group_id, int value);
 void gw_mqtt_publish_pairing_state(int active);
