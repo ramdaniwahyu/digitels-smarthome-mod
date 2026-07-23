@@ -8,12 +8,17 @@
 #include "esp_err.h"
 #include "esp_log.h"
 #include "driver/gpio.h"
+#include "sdkconfig.h"
 
 // Menggunakan API bawaan idf-esp32-rf433
 #include "driver/rf_receiver.h"
 
 #define TAG "RF_WRAP"
-#define RF_GPIO GPIO_NUM_25
+#ifndef CONFIG_DIGITELS_RF_RX_GPIO
+#define CONFIG_DIGITELS_RF_RX_GPIO 25
+#endif
+
+#define RF_GPIO ((gpio_num_t)CONFIG_DIGITELS_RF_RX_GPIO)
 #define RF_PROTOCOL_EV1527 0x1527
 #define RF_BITS_EV1527 24
 
@@ -62,26 +67,21 @@ bool rf_receiver_available(void) {
     }
     if (s_has_event) return true;
 
-    if (xQueueReceive(s_events, &s_last_event, portMAX_DELAY) == pdPASS) {
-        if (s_last_event.action != RF_ACTION_START) {
-            memset(&s_last_event, 0, sizeof(s_last_event));
-            s_has_event = false;
-            return false;
-        }
-
+    while (xQueueReceive(s_events, &s_last_event, portMAX_DELAY) == pdPASS) {
         if (s_last_event.protocol == RF_PROTOCOL_EV1527 &&
             s_last_event.bits == RF_BITS_EV1527 &&
             s_last_event.raw_code != 0) {
-            ESP_LOGI(TAG, "RF EV1527 diterima, code=%llu", s_last_event.raw_code);
+            ESP_LOGI(TAG, "RF EV1527 diterima, action=%u code=%llu",
+                     s_last_event.action, s_last_event.raw_code);
             s_has_event = true;
             return true;
         }
 
-        ESP_LOGW(TAG, "RF diabaikan, protocol=0x%X bits=%u code=%llu",
-                 s_last_event.protocol, s_last_event.bits, s_last_event.raw_code);
+        ESP_LOGW(TAG, "RF diabaikan, action=%u protocol=0x%X bits=%u code=%llu",
+                 s_last_event.action, s_last_event.protocol,
+                 s_last_event.bits, s_last_event.raw_code);
         memset(&s_last_event, 0, sizeof(s_last_event));
         s_has_event = false;
-        return false;
     }
 
     return false;

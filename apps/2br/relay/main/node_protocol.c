@@ -637,17 +637,23 @@ void node_protocol_process_rf(uint32_t code) {
     s_last_rf_code = code;
     s_last_rf_ms = now;
 
+    bool matched = false;
     for (int i = 0; i < MAX_LOCAL_RF_ROUTES; i++) {
         if (s_rf_routes[i].used && s_rf_routes[i].code == code) {
             if (s_rf_routes[i].channel >= RELAY_CHANNELS) {
                 ESP_LOGW(TAG, "RF route invalid code=%lu channel=%u", code, s_rf_routes[i].channel);
                 continue;
             }
+            matched = true;
             int target = relay_gpio_get(s_rf_routes[i].channel) > 0 ? 0 : 255;
             relay_gpio_set(s_rf_routes[i].channel, target);
             node_protocol_send_status_priority(true);
             break;
         }
+    }
+
+    if (!matched) {
+        ESP_LOGW(TAG, "RF code=%lu diterima tapi belum dipairing ke channel relay", code);
     }
 }
 

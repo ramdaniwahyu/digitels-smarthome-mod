@@ -14,6 +14,7 @@ static const char *TAG = "relay_logic";
 
 #define PAIRING_BUTTON_GPIO     GPIO_NUM_0
 #define PAIRING_BUTTON_HOLD_MS  5000
+#define BUTTON_TASK_STACK_SIZE  4096
 
 static void relay_on_rf(uint32_t code) {
     node_protocol_process_rf(code);
@@ -118,7 +119,7 @@ void relay_logic_init(void) {
     }
 
     node_protocol_start();
-    xTaskCreate(button_task, "button_task", 2048, NULL, 5, NULL);
+    xTaskCreate(button_task, "button_task", BUTTON_TASK_STACK_SIZE, NULL, 5, NULL);
 
     ESP_LOGI(TAG, "relay logic initialized");
 }

@@ -390,9 +390,18 @@ static void restore_known_local_peers(void) {
     }
 }
 
-static bool ensure_node_peer(int idx) {
-    if (idx < 0 || idx >= s_node_count || !s_nodes[idx].active) return false;
-    return radio_link_add_peer(s_nodes[idx].mac);
+static node_entry_t *resolve_control_node(const char *role, int node_id) {
+    if (!role) return NULL;
+
+    if (s_integrated_gateway) {
+        int gw_idx = gw_find_node_by_role_id(role, node_id);
+        if (gw_idx >= 0) return gw_node_at(gw_idx);
+    }
+
+    int local_idx = find_node_by_role_id(role, node_id);
+    if (local_idx >= 0) return &s_nodes[local_idx];
+
+    return NULL;
 }
 
 static bool is_urgent_control_json(cJSON *root) {
@@ -1161,8 +1170,8 @@ static bool send_node_admin_command(const char *role, int node_id, const char *c
     if (!role || !cmd_name) return false;
 
     if (s_integrated_gateway) {
-        int idx = find_node_by_role_id(role, node_id);
-        if (idx < 0 || !ensure_node_peer(idx)) return false;
+        node_entry_t *node = resolve_control_node(role, node_id);
+        if (!node || !radio_link_add_peer(node->mac)) return false;
 
         cJSON *cmd = cJSON_CreateObject();
         cJSON_AddStringToObject(cmd, "type", "cmd");
@@ -1172,7 +1181,7 @@ static bool send_node_admin_command(const char *role, int node_id, const char *c
         cJSON_AddStringToObject(cmd, "cmd", cmd_name);
         if (pin >= 0) cJSON_AddNumberToObject(cmd, "p", pin);
 
-        bool ok = send_json_with_ack(s_nodes[idx].mac, cmd);
+        bool ok = s_integrated_gateway ? gw_protocol_send_json_with_ack(node->mac, cmd) : send_json_with_ack(node->mac, cmd);
         cJSON_Delete(cmd);
         return ok;
     }
@@ -1204,7 +1213,6 @@ static bool send_node_admin_command(const char *role, int node_id, const char *c
     cJSON_Delete(cmd);
     return ok;
 }
-
 static char *trim_cmd_field(char *value) {
     if (!value) return NULL;
     while (*value == ' ' || *value == '\t' || *value == '\r' || *value == '\n' || *value == '"') value++;
@@ -1224,7 +1232,6 @@ static void uppercase_ascii(char *value) {
         if (*value >= 'a' && *value <= 'z') *value = (char)(*value - 'a' + 'A');
     }
 }
-
 static const char *normalize_node_role(char *role) {
     role = trim_cmd_field(role);
     if (!role) return NULL;
@@ -1260,12 +1267,12 @@ static bool send_node_set_command(const char *role, int node_id, int pin, int va
     if (strcmp(role, "relay") != 0 && strcmp(role, "dimmer") != 0) return false;
     if (node_id < 0 || pin < -1 || value < 0 || value > 255) return false;
 
-    int idx = find_node_by_role_id(role, node_id);
-    if (idx < 0) {
-        ESP_LOGW(TAG, "Node lokal tidak ditemukan role=%s node=%d", role, node_id);
+    node_entry_t *node = resolve_control_node(role, node_id);
+    if (!node) {
+        ESP_LOGW(TAG, "Node tidak ditemukan role=%s node=%d", role, node_id);
         return false;
     }
-    if (!ensure_node_peer(idx)) {
+    if (!radio_link_add_peer(node->mac)) {
         ESP_LOGW(TAG, "Peer node gagal dipulihkan role=%s node=%d", role, node_id);
         return false;
     }
@@ -1279,11 +1286,10 @@ static bool send_node_set_command(const char *role, int node_id, int pin, int va
     cJSON_AddNumberToObject(cmd, "p", pin);
     cJSON_AddNumberToObject(cmd, "v", value);
 
-    bool ok = send_json_with_ack(s_nodes[idx].mac, cmd);
+    bool ok = s_integrated_gateway ? gw_protocol_send_json_with_ack(node->mac, cmd) : send_json_with_ack(node->mac, cmd);
     cJSON_Delete(cmd);
     return ok;
 }
-
 static int slider_mode_to_value(int mode) {
     if (mode <= 0) return 0;
     if (mode == 1) return SLIDER_MIDDLE_VALUE;
@@ -1352,12 +1358,12 @@ static bool send_group_value(int group_id, int value) {
             sent[j] = true;
         }
 
-        int idx = find_node_by_role_id(s_routes[i].role, s_routes[i].node_id);
-        if (idx < 0) {
-            ESP_LOGW(TAG, "Node lokal tidak ditemukan role=%s node=%d", s_routes[i].role, s_routes[i].node_id);
+        node_entry_t *node = resolve_control_node(s_routes[i].role, s_routes[i].node_id);
+        if (!node) {
+            ESP_LOGW(TAG, "Node tidak ditemukan role=%s node=%d", s_routes[i].role, s_routes[i].node_id);
             continue;
         }
-        if (!ensure_node_peer(idx)) {
+        if (!radio_link_add_peer(node->mac)) {
             ESP_LOGW(TAG, "Peer node gagal dipulihkan role=%s node=%d", s_routes[i].role, s_routes[i].node_id);
             continue;
         }
@@ -1376,33 +1382,36 @@ static bool send_group_value(int group_id, int value) {
         }
         cJSON_AddNumberToObject(cmd, "v", value);
 
-        bool ok = send_json_with_ack(s_nodes[idx].mac, cmd);
+        bool ok = s_integrated_gateway ? gw_protocol_send_json_with_ack(node->mac, cmd) : send_json_with_ack(node->mac, cmd);
         cJSON_Delete(cmd);
         any = any || ok;
-
     }
 
     if (any) set_group_state_local(group_id, value);
 
     if (any) return true;
 
+    if (s_integrated_gateway && gw_control_group(group_id, value)) {
+        set_group_state_local(group_id, value);
+        return true;
+    }
+
     if (!s_integrated_gateway && send_control_to_gateway("group", group_id, value)) {
         set_group_state_local(group_id, value);
         return true;
     }
 
-    return any;
+    return false;
 }
-
 static bool send_route_value(const lamp_route_t *route, int value) {
     if (!route || !route->assigned) return false;
 
-    int idx = find_node_by_role_id(route->role, route->node_id);
-    if (idx < 0) {
-        ESP_LOGW(TAG, "Node lokal tidak ditemukan role=%s node=%d", route->role, route->node_id);
+    node_entry_t *node = resolve_control_node(route->role, route->node_id);
+    if (!node) {
+        ESP_LOGW(TAG, "Node tidak ditemukan role=%s node=%d", route->role, route->node_id);
         return false;
     }
-    if (!ensure_node_peer(idx)) {
+    if (!radio_link_add_peer(node->mac)) {
         ESP_LOGW(TAG, "Peer node gagal dipulihkan role=%s node=%d", route->role, route->node_id);
         return false;
     }
@@ -1416,11 +1425,10 @@ static bool send_route_value(const lamp_route_t *route, int value) {
     cJSON_AddNumberToObject(cmd, "p", route->pin);
     cJSON_AddNumberToObject(cmd, "v", value);
 
-    bool ok = send_json_with_ack(s_nodes[idx].mac, cmd);
+    bool ok = s_integrated_gateway ? gw_protocol_send_json_with_ack(node->mac, cmd) : send_json_with_ack(node->mac, cmd);
     cJSON_Delete(cmd);
     return ok;
 }
-
 static bool send_lamp_value(int lamp_id, int value) {
     if (!lcd_lamp_allowed(lamp_id)) {
         nextion_log("Di luar zona LCD");
@@ -1432,6 +1440,11 @@ static bool send_lamp_value(int lamp_id, int value) {
 
     bool ok = send_route_value(&s_routes[lamp_id], value);
     if (ok) {
+        set_route_state_local(lamp_id, value);
+        return true;
+    }
+
+    if (s_integrated_gateway && gw_control_lamp_virtual(lamp_id, value)) {
         set_route_state_local(lamp_id, value);
         return true;
     }
