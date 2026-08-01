@@ -158,21 +158,10 @@ void app_main(void)
              reset_reason_name(esp_reset_reason()), esp_reset_reason());
     esp_ota_mark_app_valid_cancel_rollback();
 
-#if CONFIG_DIGITELS_ROLE_LCD_GATEWAY
     digitels_config_load(&cfg, DIGITELS_DEVICE_GATEWAY);
     ESP_LOGI(TAG, "role=LCD_GATEWAY lamps=%d/%d",
              lamp_catalog_count(), lamp_catalog_capacity());
     gateway_capability_start(&cfg);
     lcd_logic_init(true);
     digitels_config_console_start(DIGITELS_DEVICE_GATEWAY);
-#elif CONFIG_DIGITELS_ROLE_LCD_NODE
-    digitels_config_load(&cfg, DIGITELS_DEVICE_LCD);
-    ESP_LOGI(TAG, "role=LCD_NODE lamps=%d/%d",
-             lamp_catalog_count(), lamp_catalog_capacity());
-    crypto_port_init(cfg.aes_key);
-    lcd_logic_init(false);
-    digitels_config_console_start(DIGITELS_DEVICE_LCD);
-#else
-#error "Select a Digitels controller role"
-#endif
 }

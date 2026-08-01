@@ -14,6 +14,7 @@ static const char *TAG = "dimmer_logic";
 
 #define PAIRING_BUTTON_GPIO     GPIO_NUM_0
 #define PAIRING_BUTTON_HOLD_MS  5000
+#define BUTTON_TASK_STACK_SIZE  4096
 
 static void dimmer_on_rf(uint32_t code) {
     // Teruskan kode RF ke protokol agar diolah (Toggle Saklar / Pairing Saklar)
@@ -122,11 +123,13 @@ void dimmer_logic_init(void) {
     radio_link_init(start_channel, dimmer_on_recv);
     if (rf_receiver_init()) {
         xTaskCreate(dimmer_rf_task, "dimmer_rf", 4096, NULL, 5, NULL);
+    } else {
+        ESP_LOGE(TAG, "RF receiver init gagal, task RF dimmer tidak dibuat");
     }
 
     node_protocol_start(); // Mulai Task Heartbeat, Sync, dan Listener Queue
     // Buat task untuk memonitor tombol pairing
-    xTaskCreate(button_task, "button_task", 2048, NULL, 5, NULL);
+    xTaskCreate(button_task, "button_task", BUTTON_TASK_STACK_SIZE, NULL, 5, NULL);
 
     ESP_LOGI(TAG, "dimmer logic initialized");
 }

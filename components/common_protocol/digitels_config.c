@@ -5,16 +5,31 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "esp_err.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs.h"
+#include "nvs_flash.h"
 
 static const char *CFG_NS = "digitels";
 
 static digitels_runtime_config_t s_cfg;
 static digitels_device_role_t s_role = DIGITELS_DEVICE_GATEWAY;
 static bool s_loaded = false;
+static bool s_nvs_ready = false;
+
+static bool ensure_nvs_ready(void) {
+    if (s_nvs_ready) return true;
+
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        err = nvs_flash_init();
+    }
+    s_nvs_ready = (err == ESP_OK);
+    return s_nvs_ready;
+}
 
 static int default_node_id_for_role(digitels_device_role_t role) {
     switch (role) {
@@ -52,7 +67,7 @@ void digitels_config_load(digitels_runtime_config_t *cfg, digitels_device_role_t
     load_defaults(&tmp, role);
 
     nvs_handle_t h;
-    if (nvs_open(CFG_NS, NVS_READONLY, &h) == ESP_OK) {
+    if (ensure_nvs_ready() && nvs_open(CFG_NS, NVS_READONLY, &h) == ESP_OK) {
         nvs_get_str_or_keep(h, "ssid", tmp.wifi_ssid, sizeof(tmp.wifi_ssid));
         nvs_get_str_or_keep(h, "pass", tmp.wifi_password, sizeof(tmp.wifi_password));
         nvs_get_str_or_keep(h, "room", tmp.room_name, sizeof(tmp.room_name));
@@ -98,7 +113,7 @@ void digitels_config_load_room_name(char *name_out, int max_len) {
     name_out[0] = '\0';
 
     nvs_handle_t h;
-    if (nvs_open(CFG_NS, NVS_READONLY, &h) != ESP_OK) return;
+    if (!ensure_nvs_ready() || nvs_open(CFG_NS, NVS_READONLY, &h) != ESP_OK) return;
 
     size_t req = (size_t)max_len;
     if (nvs_get_str(h, "room", name_out, &req) != ESP_OK) {
@@ -108,6 +123,7 @@ void digitels_config_load_room_name(char *name_out, int max_len) {
 }
 
 static bool open_rw(nvs_handle_t *h) {
+    if (!ensure_nvs_ready()) return false;
     return nvs_open(CFG_NS, NVS_READWRITE, h) == ESP_OK;
 }
 
@@ -245,15 +261,70 @@ static char *skip_spaces(char *s) {
     return s;
 }
 
+static void strip_wrapping_quotes(char *s) {
+    if (!s) return;
+    size_t len = strlen(s);
+    if (len >= 2 && ((s[0] == '"' && s[len - 1] == '"') ||
+                     (s[0] == '\'' && s[len - 1] == '\''))) {
+        memmove(s, s + 1, len - 2);
+        s[len - 2] = '\0';
+    }
+}
+
+static bool looks_like_aes_hex(const char *value) {
+    uint8_t tmp[16];
+    return digitels_config_parse_aes_hex(value, tmp);
+}
+
+static void reboot_after_config_task(void *arg) {
+    int delay_ms = (int)(uintptr_t)arg;
+    vTaskDelay(pdMS_TO_TICKS(delay_ms));
+    esp_restart();
+}
+
+static void schedule_reboot_after_config(int delay_ms) {
+    if (delay_ms < 100) delay_ms = 100;
+    xTaskCreate(reboot_after_config_task, "cfg_reboot", 2048, (void *)(uintptr_t)delay_ms, 3, NULL);
+}
+
+static void save_aes_from_console(const char *value) {
+    uint8_t key16[16];
+    if (!digitels_config_parse_aes_hex(value, key16)) {
+        printf("ERR: AES must be 32 hex chars, example 102233445566778890ABBCCDDEEF1234\n");
+        return;
+    }
+
+    if (!digitels_config_save_aes_hex(value)) {
+        printf("ERR: NVS open failed\n");
+        return;
+    }
+
+    printf("OK: AES saved. Rebooting in 1 second so the new key is active.\n");
+    printf("INFO: update/reboot paired devices with the same AES key.\n");
+    fflush(stdout);
+    schedule_reboot_after_config(1000);
+}
+
 static void handle_set_command(char *args) {
     char *key = strtok(args, " ");
     char *value = strtok(NULL, "");
+
+    if (key && !value) {
+        char *eq = strchr(key, '=');
+        if (eq) {
+            *eq = '\0';
+            value = eq + 1;
+        }
+    }
+
     if (!key || !value) {
         printf("ERR: use set <key> <value>\n");
         return;
     }
 
     value = skip_spaces(value);
+    if (*value == '=') value = skip_spaces(value + 1);
+    strip_wrapping_quotes(value);
 
     if (strcmp(key, "room_name") == 0 || strcmp(key, "room") == 0) {
         save_compat_room_name(value);
@@ -326,17 +397,7 @@ static void handle_set_command(char *args) {
         s_cfg.lcd_zone = zone;
         printf("OK: saved. Reboot required for lcd_zone change\n");
     } else if (strcmp(key, "aes") == 0 || strcmp(key, "aes_key") == 0) {
-        uint8_t key16[16];
-        if (!digitels_config_parse_aes_hex(value, key16)) {
-            printf("ERR: AES must be 32 hex chars, example 102233445566778890ABBCCDDEEF1234\n");
-            return;
-        }
-
-        if (!digitels_config_save_aes_hex(value)) {
-            printf("ERR: NVS open failed\n");
-            return;
-        }
-        printf("OK: saved. Reboot all paired devices with the same AES key\n");
+        save_aes_from_console(value);
     } else {
         printf("ERR: unknown key: %s\n", key);
     }
@@ -382,6 +443,13 @@ static void console_task(void *arg) {
             print_config();
         } else if (strncmp(cmd, "set ", 4) == 0) {
             handle_set_command(cmd + 4);
+        } else if (strncmp(cmd, "aes ", 4) == 0 || strncmp(cmd, "aes_key ", 8) == 0) {
+            char *value = strchr(cmd, ' ');
+            value = value ? skip_spaces(value) : NULL;
+            strip_wrapping_quotes(value);
+            save_aes_from_console(value);
+        } else if (looks_like_aes_hex(cmd)) {
+            save_aes_from_console(cmd);
         } else if (strcmp(cmd, "reset_config") == 0) {
             reset_config();
         } else if (strcmp(cmd, "reboot") == 0) {

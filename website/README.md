@@ -39,7 +39,7 @@ Frontend berjalan di `http://localhost:5173` dan proxy `/api` ke backend `http:/
 
 Saat pertama kali dijalankan tanpa user, website akan menampilkan halaman `Buat Admin Pertama`. Tidak ada akun admin bawaan di kode.
 
-Untuk produksi, atur environment `JWT_SECRET`. Broker default dapat diatur lewat `MQTT_BROKER_URL`, misalnya `mqtt://192.168.54.110:1883` untuk Mosquitto lokal.
+Untuk produksi, atur environment `JWT_SECRET`. Broker default dapat diatur lewat `MQTT_BROKER_URL`, misalnya `mqtt://3.238.99.3:1883` untuk broker Mosquitto server.
 
 ## PocketBase
 

@@ -14,7 +14,7 @@ const STORAGE_KEY = "engineeringTus.state.v1";
 const AUTH_STORAGE_KEY = "engineeringTus.authToken.v1";
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
 const MAX_LANDING_IMAGE_BYTES = 1024 * 1024;
-const DEFAULT_BROKER_URL = "mqtt://192.168.54.110:1883";
+const DEFAULT_BROKER_URL = "mqtt://3.238.99.3:1883";
 const LANDING_SLIDES = [
   {
     image: "https://images.unsplash.com/photo-1486406146926-c627a92ad1ab?auto=format&fit=crop&w=1800&q=82",

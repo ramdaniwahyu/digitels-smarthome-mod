@@ -18,11 +18,31 @@ static nextion_str_cb_t s_str_cb = NULL;
 static SemaphoreHandle_t s_uart_mutex = NULL;
 static volatile bool s_exclusive = false;
 
+static bool is_printable_ascii_string(const uint8_t *data, int len) {
+    if (!data || len <= 0) return false;
+    for (int i = 0; i < len; i++) {
+        if (data[i] == '\0') break;
+        if (data[i] == '\r' || data[i] == '\n' || data[i] == '\t') continue;
+        if (data[i] < 0x20 || data[i] > 0x7e) return false;
+    }
+    return true;
+}
+
+static bool should_dispatch_ascii(const char *msg) {
+    if (!msg) return false;
+    while (*msg == ' ' || *msg == '\t' || *msg == '\r' || *msg == '\n' || *msg == '"') msg++;
+    return strncmp(msg, "CMD:", 4) == 0 ||
+           strncmp(msg, "cmd:", 4) == 0 ||
+           strncmp(msg, "Cmd:", 4) == 0 ||
+           strncmp(msg, "prh ", 4) == 0 ||
+           strncmp(msg, "PRH ", 4) == 0;
+}
+
 static void dispatch_ascii(uint8_t *data, int *buffer_index) {
     if (*buffer_index <= 0) return;
     data[*buffer_index] = '\0';
-    ESP_LOGI(TAG, "String received: %s", (char *)data);
-    if (s_str_cb) {
+    if (s_str_cb && is_printable_ascii_string(data, *buffer_index) && should_dispatch_ascii((char *)data)) {
+        ESP_LOGI(TAG, "String received: %s", (char *)data);
         s_str_cb((char *)data);
     }
     *buffer_index = 0;
@@ -73,8 +93,8 @@ static void nextion_rx_task(void *arg) {
                 } else if (data[0] >= 0x20 && data[0] <= 0x7E) {
                     // Cek apakah ini string ASCII biasa (dikirim dari printh atau prints)
                     data[buffer_index - 3] = '\0'; // Null terminator menggantikan 0xFF pertama
-                    ESP_LOGI(TAG, "String received: %s", (char *)data);
-                    if (s_str_cb) {
+                    if (s_str_cb && is_printable_ascii_string(data, buffer_index - 3) && should_dispatch_ascii((char *)data)) {
+                        ESP_LOGI(TAG, "String received: %s", (char *)data);
                         s_str_cb((char *)data);
                     }
                 }

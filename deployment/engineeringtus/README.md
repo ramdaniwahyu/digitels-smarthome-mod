@@ -40,7 +40,7 @@ POCKETBASE_PUBLIC_URL=http://pocketbase.wrart.my.id
 POCKETBASE_EMAIL=your-pocketbase-superuser-email
 POCKETBASE_PASSWORD=your-pocketbase-superuser-password
 JWT_SECRET=replace-with-long-random-secret
-MQTT_BROKER_URL=mqtt://engineeringtus-mosquitto:1883
+MQTT_BROKER_URL=mqtt://3.238.99.3:1883
 ```
 
 Dengan konfigurasi ini, backend dan browser sama-sama memakai domain publik PocketBase sehingga tidak ada beda URL internal dan URL publik. PocketBase tetap dipublish ke host sebagai `127.0.0.1:8090:8090`, jadi Cloudflare Tunnel di server bisa meneruskan `pocketbase.wrart.my.id` ke `http://127.0.0.1:8090`, tetapi port `8090` tidak terbuka langsung dari internet.

@@ -29,7 +29,7 @@ static bool s_heartbeat_started = false;
 
 // Pastikan wajib ada awalan "mqtt://" agar library tahu protokol apa yang digunakan
 #ifndef DIGITELS_MQTT_URI
-#define DIGITELS_MQTT_URI   "mqtt://192.168.54.148:1883"
+#define DIGITELS_MQTT_URI   "mqtt://3.238.99.3:1883"
 #endif
 #define MQTT_URI            DIGITELS_MQTT_URI
 #define MQTT_TOPIC_ROOT     "digitels"
@@ -838,6 +838,7 @@ static void handle_mqtt_map_lamp(int lamp_id, const char *action, const char *pa
         ESP_LOGI(TAG, "Lampu Virtual %d di-mapping ke %s Node %d Pin %d", lamp_id, route_role, route_node_id, route_pin);
         request_node_status_from_mqtt_map(route_role, route_node_id);
         cJSON_Delete(d);
+        gw_protocol_broadcast_lamp_map(lamp_id);
         gw_mqtt_publish_lamp_map_state(lamp_id);
     } else if (strcmp(action, "clear") == 0) {
         gw_routes_lock();
@@ -845,6 +846,7 @@ static void handle_mqtt_map_lamp(int lamp_id, const char *action, const char *pa
         ESP_LOGI(TAG, "Mapping Lampu Virtual %d dihapus", lamp_id);
         gw_routes_save_to_store();
         gw_routes_unlock();
+        gw_protocol_broadcast_lamp_map(lamp_id);
         gw_mqtt_publish_lamp_map_state(lamp_id);
     } else if (strcmp(action, "get") == 0) {
         gw_mqtt_publish_lamp_map_state(lamp_id);

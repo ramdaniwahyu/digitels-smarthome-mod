@@ -283,6 +283,34 @@ static void send_lamp_map_resp(const uint8_t *mac, int lamp_id) {
     }
 }
 
+static void broadcast_lamp_map_resp_to_lcds(int lamp_id, const uint8_t *except_mac) {
+    for (int i = 0; i < gw_node_count(); i++) {
+        node_entry_t *n = gw_node_at(i);
+        if (!n || !n->active || strcmp(n->role, "lcd") != 0) continue;
+        if (except_mac && mac_equal(n->mac, except_mac)) continue;
+        send_lamp_map_resp(n->mac, lamp_id);
+    }
+}
+
+void gw_protocol_broadcast_lamp_map(int lamp_id) {
+    if (lamp_id < 0 || lamp_id >= MAX_LAMPS || !lamp_catalog_is_active(lamp_id)) return;
+    broadcast_lamp_map_resp_to_lcds(lamp_id, NULL);
+}
+
+void gw_protocol_broadcast_all_lamp_maps(void) {
+    for (int order = 0; order < lamp_catalog_count(); order++) {
+        int lamp = lamp_catalog_ordered_id(order);
+        if (lamp >= 0) gw_protocol_broadcast_lamp_map(lamp);
+    }
+}
+
+static void broadcast_all_lamp_map_resp_to_lcds(const uint8_t *except_mac) {
+    for (int order = 0; order < lamp_catalog_count(); order++) {
+        int lamp = lamp_catalog_ordered_id(order);
+        if (lamp >= 0) broadcast_lamp_map_resp_to_lcds(lamp, except_mac);
+    }
+}
+
 static void send_lamp_catalog_resp(const uint8_t *mac) {
     cJSON *resp = cJSON_CreateObject();
     cJSON_AddStringToObject(resp, "type", "cfg_resp");
@@ -662,6 +690,7 @@ static void handle_cfg_from_lcd(const uint8_t *mac, cJSON *root) {
                 sync_lcd_allowlists_to_executors();
                 request_status_from_node(route_role, route_node_id);
                 send_lamp_map_resp(mac, lamp);
+                broadcast_lamp_map_resp_to_lcds(lamp, mac);
                 gw_mqtt_publish_lamp_map_state(lamp);
             }
         }
@@ -678,6 +707,7 @@ static void handle_cfg_from_lcd(const uint8_t *mac, cJSON *root) {
                 gw_store_save_routes(routes, MAX_LAMPS);
                 gw_routes_unlock();
                 send_lamp_map_resp(mac, lamp);
+                broadcast_lamp_map_resp_to_lcds(lamp, mac);
                 gw_mqtt_publish_lamp_map_state(lamp);
             }
         }
@@ -696,6 +726,7 @@ static void handle_cfg_from_lcd(const uint8_t *mac, cJSON *root) {
             if (lamp < 0) continue;
             gw_mqtt_publish_lamp_map_state(lamp);
         }
+        broadcast_all_lamp_map_resp_to_lcds(mac);
 
         cJSON *resp = proto_make_cfg_resp("clear_all_lamp_maps", true);
         char *msg = proto_print_unformatted(resp);
@@ -1040,6 +1071,7 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
                 request_status_from_node(role, node_id);
             }
             send_lamp_map_resp(mac, lamp_id);
+            broadcast_lamp_map_resp_to_lcds(lamp_id, mac);
             gw_mqtt_publish_lamp_map_state(lamp_id);
             ESP_LOGI(TAG, "Route cache dari LCD lamp=%d assigned=%d", lamp_id, assigned ? 1 : 0);
         }

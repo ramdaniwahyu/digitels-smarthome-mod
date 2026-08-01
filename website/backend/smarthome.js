@@ -11,7 +11,7 @@ import {
 } from "./features/electricity.js";
 
 const HAS_ENV_BROKER_URL = Boolean(process.env.MQTT_BROKER_URL);
-const DEFAULT_BROKER_URL = process.env.MQTT_BROKER_URL || "mqtt://192.168.54.110:1883";
+const DEFAULT_BROKER_URL = process.env.MQTT_BROKER_URL || "mqtt://3.238.99.3:1883";
 const DEFAULT_TOPIC_ROOT = "engineeringtus";
 const PROVISIONING_ROOT = `${DEFAULT_TOPIC_ROOT}/provisioning`;
 const GATEWAY_ONLINE_TTL_MS = 30000;

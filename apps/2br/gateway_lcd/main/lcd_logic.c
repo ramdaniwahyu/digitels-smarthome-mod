@@ -483,6 +483,7 @@ static void clear_all_maps_local_and_gateway(void) {
         if (gw_routes) {
             memset(gw_routes, 0, sizeof(lamp_route_t) * MAX_LAMPS);
             gw_routes_save_to_store();
+            gw_protocol_broadcast_all_lamp_maps();
             sent = true;
         }
         clear_all_local_maps();
@@ -1070,6 +1071,7 @@ static void sync_route_to_gateway(int lamp_id) {
 
         gw_routes[lamp_id] = s_routes[lamp_id];
         gw_routes_save_to_store();
+        gw_protocol_broadcast_lamp_map(lamp_id);
         return;
     }
 
