@@ -14,6 +14,9 @@
 #include "freertos/semphr.h"
 
 static const char *TAG = "GW_ROUTES";
+#define COMPACT_FROM_GW 2
+#define COMPACT_ROLE_RELAY 1
+#define COMPACT_ROLE_DIMMER 2
 
 static lamp_route_t s_routes[MAX_LAMPS];
 static rf_route_t s_rf_routes[MAX_RF_ROUTES];
@@ -33,6 +36,13 @@ static void ensure_routes_mutex(void) {
             ESP_LOGE(TAG, "routes mutex gagal dibuat");
         }
     }
+}
+
+static int compact_role_code(const char *role) {
+    if (!role) return 0;
+    if (strcmp(role, "relay") == 0) return COMPACT_ROLE_RELAY;
+    if (strcmp(role, "dimmer") == 0) return COMPACT_ROLE_DIMMER;
+    return 0;
 }
 
 void gw_routes_lock(void) {
@@ -66,11 +76,11 @@ static bool send_set_command_to_node(const char *role, int node_id, const int *p
     }
 
     cJSON *root = cJSON_CreateObject();
-    cJSON_AddStringToObject(root, "type", "cmd");
-    cJSON_AddStringToObject(root, "from", "gw");
-    cJSON_AddStringToObject(root, "to", role);
-    cJSON_AddNumberToObject(root, "id", node_id);
-    cJSON_AddStringToObject(root, "cmd", "set");
+    cJSON_AddStringToObject(root, "t", "c");
+    cJSON_AddNumberToObject(root, "f", COMPACT_FROM_GW);
+    cJSON_AddNumberToObject(root, "r", compact_role_code(role));
+    cJSON_AddNumberToObject(root, "n", node_id);
+    cJSON_AddStringToObject(root, "c", "s");
     if (pin_count == 1) {
         cJSON_AddNumberToObject(root, "p", pins[0]);
     } else {

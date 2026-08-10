@@ -8,6 +8,7 @@
 #include "esp_system.h"
 
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/task.h"
 
 static const char *TAG = "dimmer_logic";
@@ -15,6 +16,17 @@ static const char *TAG = "dimmer_logic";
 #define PAIRING_BUTTON_GPIO     GPIO_NUM_0
 #define PAIRING_BUTTON_HOLD_MS  5000
 #define BUTTON_TASK_STACK_SIZE  4096
+#define RF_CAPTURE_TASK_PRIORITY 8
+#define RF_PROCESS_TASK_PRIORITY 6
+#define RF_EVENT_QUEUE_LEN 16
+
+typedef struct {
+    uint32_t code;
+    uint16_t protocol;
+    uint8_t bits;
+} dimmer_rf_event_t;
+
+static QueueHandle_t s_dimmer_rf_queue = NULL;
 
 static void dimmer_on_rf(uint32_t code) {
     // Teruskan kode RF ke protokol agar diolah (Toggle Saklar / Pairing Saklar)
@@ -32,16 +44,35 @@ static void dimmer_rf_task(void *arg) {
 
     while (1) {
         if (rf_receiver_available()) {
-            uint32_t code = rf_receiver_read();
-            
-            if (code != 0) {
-                ESP_LOGI(TAG, "Sinyal RF Diterima -> CODE: %lu | PROTOCOL: %X | BITS: %d", 
-                         code, rf_receiver_protocol(), rf_receiver_bits());
-                dimmer_on_rf(code);
+            dimmer_rf_event_t event = {
+                .code = rf_receiver_read(),
+                .protocol = rf_receiver_protocol(),
+                .bits = rf_receiver_bits(),
+            };
+
+            if (event.code != 0 && s_dimmer_rf_queue) {
+                if (xQueueSend(s_dimmer_rf_queue, &event, 0) != pdPASS) {
+                    dimmer_rf_event_t dropped;
+                    (void)xQueueReceive(s_dimmer_rf_queue, &dropped, 0);
+                    (void)xQueueSend(s_dimmer_rf_queue, &event, 0);
+                    ESP_LOGW(TAG, "RF queue penuh, event lama dibuang");
+                }
             }
             rf_receiver_reset();
         }
-        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
+static void dimmer_rf_process_task(void *arg) {
+    (void)arg;
+
+    dimmer_rf_event_t event;
+    while (1) {
+        if (xQueueReceive(s_dimmer_rf_queue, &event, portMAX_DELAY) == pdPASS) {
+            ESP_LOGI(TAG, "Sinyal RF Diterima -> CODE: %lu | PROTOCOL: %X | BITS: %d",
+                     event.code, event.protocol, event.bits);
+            dimmer_on_rf(event.code);
+        }
     }
 }
 
@@ -122,7 +153,13 @@ void dimmer_logic_init(void) {
 
     radio_link_init(start_channel, dimmer_on_recv);
     if (rf_receiver_init()) {
-        xTaskCreate(dimmer_rf_task, "dimmer_rf", 4096, NULL, 5, NULL);
+        s_dimmer_rf_queue = xQueueCreate(RF_EVENT_QUEUE_LEN, sizeof(dimmer_rf_event_t));
+        if (s_dimmer_rf_queue) {
+            xTaskCreate(dimmer_rf_task, "dimmer_rf", 4096, NULL, RF_CAPTURE_TASK_PRIORITY, NULL);
+            xTaskCreate(dimmer_rf_process_task, "dimmer_rf_proc", 4096, NULL, RF_PROCESS_TASK_PRIORITY, NULL);
+        } else {
+            ESP_LOGE(TAG, "RF queue gagal dibuat, task RF dimmer tidak dibuat");
+        }
     } else {
         ESP_LOGE(TAG, "RF receiver init gagal, task RF dimmer tidak dibuat");
     }

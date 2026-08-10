@@ -63,6 +63,10 @@
 #define LCD_HELLO_REFRESH_MS 30000UL
 
 static const char *TAG = "lcd_logic";
+#define COMPACT_FROM_LCD 1
+#define COMPACT_FROM_GW 2
+#define COMPACT_ROLE_RELAY 1
+#define COMPACT_ROLE_DIMMER 2
 static uint8_t s_gw_mac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}; 
 static bool s_gw_paired = false;
 static bool s_gw_pairing_mode = false;
@@ -407,10 +411,18 @@ static node_entry_t *resolve_control_node(const char *role, int node_id) {
 static bool is_urgent_control_json(cJSON *root) {
     cJSON *jtype = cJSON_GetObjectItem(root, "type");
     cJSON *jcmd = cJSON_GetObjectItem(root, "cmd");
-    if (!cJSON_IsString(jtype)) return false;
-    if (strcmp(jtype->valuestring, "control") == 0) return true;
-    return strcmp(jtype->valuestring, "cmd") == 0 &&
-           cJSON_IsString(jcmd) && strcmp(jcmd->valuestring, "set") == 0;
+    if (cJSON_IsString(jtype)) {
+        if (strcmp(jtype->valuestring, "control") == 0) return true;
+        if (strcmp(jtype->valuestring, "cmd") == 0 &&
+            cJSON_IsString(jcmd) && strcmp(jcmd->valuestring, "set") == 0) {
+            return true;
+        }
+    }
+
+    cJSON *jt = cJSON_GetObjectItem(root, "t");
+    cJSON *jc = cJSON_GetObjectItem(root, "c");
+    return cJSON_IsString(jt) && strcmp(jt->valuestring, "c") == 0 &&
+           cJSON_IsString(jc) && strcmp(jc->valuestring, "s") == 0;
 }
 
 static void save_pending(uint16_t id, const uint8_t *mac, const char *msg, bool urgent) {
@@ -1264,6 +1276,23 @@ static int normalize_node_set_value(const char *value) {
     return (int)parsed;
 }
 
+static int compact_role_code(const char *role) {
+    if (!role) return 0;
+    if (strcmp(role, "relay") == 0) return COMPACT_ROLE_RELAY;
+    if (strcmp(role, "dimmer") == 0) return COMPACT_ROLE_DIMMER;
+    return 0;
+}
+
+static int compact_from_code(void) {
+    return s_integrated_gateway ? COMPACT_FROM_GW : COMPACT_FROM_LCD;
+}
+
+static const char *compact_role_name(int role) {
+    if (role == COMPACT_ROLE_RELAY) return "relay";
+    if (role == COMPACT_ROLE_DIMMER) return "dimmer";
+    return NULL;
+}
+
 static bool send_node_set_command(const char *role, int node_id, int pin, int value) {
     if (!role) return false;
     if (strcmp(role, "relay") != 0 && strcmp(role, "dimmer") != 0) return false;
@@ -1280,11 +1309,11 @@ static bool send_node_set_command(const char *role, int node_id, int pin, int va
     }
 
     cJSON *cmd = cJSON_CreateObject();
-    cJSON_AddStringToObject(cmd, "type", "cmd");
-    cJSON_AddStringToObject(cmd, "from", s_integrated_gateway ? "gw" : "lcd");
-    cJSON_AddStringToObject(cmd, "to", role);
-    cJSON_AddNumberToObject(cmd, "id", node_id);
-    cJSON_AddStringToObject(cmd, "cmd", "set");
+    cJSON_AddStringToObject(cmd, "t", "c");
+    cJSON_AddNumberToObject(cmd, "f", compact_from_code());
+    cJSON_AddNumberToObject(cmd, "r", compact_role_code(role));
+    cJSON_AddNumberToObject(cmd, "n", node_id);
+    cJSON_AddStringToObject(cmd, "c", "s");
     cJSON_AddNumberToObject(cmd, "p", pin);
     cJSON_AddNumberToObject(cmd, "v", value);
 
@@ -1371,11 +1400,11 @@ static bool send_group_value(int group_id, int value) {
         }
 
         cJSON *cmd = cJSON_CreateObject();
-        cJSON_AddStringToObject(cmd, "type", "cmd");
-        cJSON_AddStringToObject(cmd, "from", s_integrated_gateway ? "gw" : "lcd");
-        cJSON_AddStringToObject(cmd, "to", s_routes[i].role);
-        cJSON_AddNumberToObject(cmd, "id", s_routes[i].node_id);
-        cJSON_AddStringToObject(cmd, "cmd", "set");
+        cJSON_AddStringToObject(cmd, "t", "c");
+        cJSON_AddNumberToObject(cmd, "f", compact_from_code());
+        cJSON_AddNumberToObject(cmd, "r", compact_role_code(s_routes[i].role));
+        cJSON_AddNumberToObject(cmd, "n", s_routes[i].node_id);
+        cJSON_AddStringToObject(cmd, "c", "s");
         if (count == 1) {
             cJSON_AddNumberToObject(cmd, "p", pins[0]);
         } else {
@@ -1419,11 +1448,11 @@ static bool send_route_value(const lamp_route_t *route, int value) {
     }
 
     cJSON *cmd = cJSON_CreateObject();
-    cJSON_AddStringToObject(cmd, "type", "cmd");
-    cJSON_AddStringToObject(cmd, "from", s_integrated_gateway ? "gw" : "lcd");
-    cJSON_AddStringToObject(cmd, "to", route->role);
-    cJSON_AddNumberToObject(cmd, "id", route->node_id);
-    cJSON_AddStringToObject(cmd, "cmd", "set");
+    cJSON_AddStringToObject(cmd, "t", "c");
+    cJSON_AddNumberToObject(cmd, "f", compact_from_code());
+    cJSON_AddNumberToObject(cmd, "r", compact_role_code(route->role));
+    cJSON_AddNumberToObject(cmd, "n", route->node_id);
+    cJSON_AddStringToObject(cmd, "c", "s");
     cJSON_AddNumberToObject(cmd, "p", route->pin);
     cJSON_AddNumberToObject(cmd, "v", value);
 
@@ -2122,7 +2151,46 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
         }
     }
 
-    if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "status") == 0) {
+    cJSON *jt_compact = cJSON_GetObjectItem(root, "t");
+    if (cJSON_IsString(jt_compact) && strcmp(jt_compact->valuestring, "s") == 0) {
+        cJSON *jr = cJSON_GetObjectItem(root, "r");
+        cJSON *jid = cJSON_GetObjectItem(root, "n");
+        cJSON *jch = cJSON_GetObjectItem(root, "ch");
+        const char *role = cJSON_IsNumber(jr) ? compact_role_name(jr->valueint) : NULL;
+
+        if (role && cJSON_IsNumber(jid) && cJSON_IsArray(jch)) {
+            register_or_update_node(mac, role, jid->valueint);
+            bool matched_route = false;
+            int count = cJSON_GetArraySize(jch);
+            for (int i = 0; i < count; i++) {
+                cJSON *item = cJSON_GetArrayItem(jch, i);
+                cJSON *jp = NULL;
+                cJSON *jv = NULL;
+                if (cJSON_IsArray(item) && cJSON_GetArraySize(item) >= 2) {
+                    jp = cJSON_GetArrayItem(item, 0);
+                    jv = cJSON_GetArrayItem(item, 1);
+                } else {
+                    jp = cJSON_GetObjectItem(item, "p");
+                    jv = cJSON_GetObjectItem(item, "v");
+                }
+                if (!cJSON_IsNumber(jp) || !cJSON_IsNumber(jv)) continue;
+
+                for (int lamp = 0; lamp < MAX_LAMPS; lamp++) {
+                    if (!s_routes[lamp].assigned) continue;
+                    if (strcmp(s_routes[lamp].role, role) == 0 &&
+                        s_routes[lamp].node_id == jid->valueint &&
+                        s_routes[lamp].pin == jp->valueint) {
+                        s_routes[lamp].last_state = jv->valueint;
+                        matched_route = true;
+                    }
+                }
+            }
+
+            if (matched_route) {
+                sync_all_hmi_state();
+            }
+        }
+    } else if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "status") == 0) {
         cJSON *jfrom_status = cJSON_GetObjectItem(root, "from");
         cJSON *jid = cJSON_GetObjectItem(root, "id");
         cJSON *jch = cJSON_GetObjectItem(root, "ch");

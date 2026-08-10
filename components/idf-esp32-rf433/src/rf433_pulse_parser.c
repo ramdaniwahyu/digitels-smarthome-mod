@@ -27,6 +27,14 @@ static inline bool is_sync_ratio(pulse_parser_t *p, int first, int second) {
        is_within_range(divint(second, first), &p->sync_ratio);
 }
 
+static inline bool should_accept_frame_early(pulse_parser_t *p) {
+#ifdef CONFIG_RF_MODULE_EV1527_EARLY_ACCEPT
+    return p->config.id == 0x1527 && p->runtime.captured.bits == p->config.code_bits_len;
+#else
+    return false;
+#endif
+}
+
 static inline bool parse_next_tick(pulse_parser_t *p,  rf_event_t *event) {
     int first_us = p->runtime.first_pulse.time_us;
     int second_us = p->runtime.second_pulse.time_us;
@@ -83,6 +91,12 @@ static inline bool parse_next_tick(pulse_parser_t *p,  rf_event_t *event) {
         p->runtime.captured.data |= 0x1;
     }
     p->runtime.captured.bits++;  // potentially, we can capture more bits than needed due to noise (e.g. sync missed)
+    if (should_accept_frame_early(p)) {
+        bool event_emitted = register_code(&p->runtime, event);
+        reset(&p->runtime, NULL);
+        return event_emitted;
+    }
+
     if (p->runtime.captured.bits > 64) {  // data overflow
         return reset(&p->runtime, event);
     }

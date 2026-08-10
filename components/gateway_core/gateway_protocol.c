@@ -25,6 +25,8 @@
 
 #define RETRY_TICK_MS        20
 #define PAIRING_DURATION_MS  60000UL
+#define COMPACT_ROLE_RELAY   1
+#define COMPACT_ROLE_DIMMER  2
 
 static const char *TAG = "GW_PROTO";
 
@@ -124,8 +126,15 @@ static void send_ack_fast(const uint8_t *mac, uint16_t ack_id) {
 static bool is_set_command_json(cJSON *root) {
     cJSON *jtype = cJSON_GetObjectItem(root, "type");
     cJSON *jcmd = cJSON_GetObjectItem(root, "cmd");
-    return cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0 &&
-           cJSON_IsString(jcmd) && strcmp(jcmd->valuestring, "set") == 0;
+    if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0 &&
+        cJSON_IsString(jcmd) && strcmp(jcmd->valuestring, "set") == 0) {
+        return true;
+    }
+
+    cJSON *jt = cJSON_GetObjectItem(root, "t");
+    cJSON *jc = cJSON_GetObjectItem(root, "c");
+    return cJSON_IsString(jt) && strcmp(jt->valuestring, "c") == 0 &&
+           cJSON_IsString(jc) && strcmp(jc->valuestring, "s") == 0;
 }
 
 static void save_pending(uint16_t id, const uint8_t *mac, const char *msg, bool urgent) {
@@ -157,6 +166,43 @@ static void send_heartbeat_ack(const uint8_t *mac) {
     if (msg) {
         radio_link_send_direct(mac, msg);
         free(msg);
+    }
+}
+
+static const char *compact_role_name(int role) {
+    if (role == COMPACT_ROLE_RELAY) return "relay";
+    if (role == COMPACT_ROLE_DIMMER) return "dimmer";
+    return NULL;
+}
+
+static void apply_status_update(const char *role, int node_id, int pin, int value,
+                                status_update_t *updates, int *update_count) {
+    if (!role || !updates || !update_count) return;
+
+    int lamp_id = gw_find_lamp_by_role_node_pin(role, node_id, pin);
+    if (lamp_id < 0) return;
+
+    lamp_route_t *routes = gw_lamp_routes();
+    bool changed = false;
+    gw_routes_lock();
+    changed = routes[lamp_id].last_state != value;
+    routes[lamp_id].last_state = value;
+    gw_routes_unlock();
+
+    if (changed && *update_count < MAX_LAMPS) {
+        updates[(*update_count)++] = (status_update_t){
+            .lamp_id = lamp_id,
+            .value = value,
+        };
+    }
+}
+
+static void publish_status_updates(status_update_t *updates, int update_count) {
+    for (int i = 0; i < update_count; i++) {
+        if (s_lamp_state_cb) {
+            s_lamp_state_cb(updates[i].lamp_id, updates[i].value);
+        }
+        gw_mqtt_publish_lamp_state(updates[i].lamp_id, updates[i].value);
     }
 }
 
@@ -1178,6 +1224,45 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
         return;
     }
 
+    cJSON *jt_compact = cJSON_GetObjectItem(root, "t");
+    if (cJSON_IsString(jt_compact) && strcmp(jt_compact->valuestring, "s") == 0) {
+        cJSON *jr = cJSON_GetObjectItem(root, "r");
+        cJSON *jn = cJSON_GetObjectItem(root, "n");
+        cJSON *jch = cJSON_GetObjectItem(root, "ch");
+        const char *role = cJSON_IsNumber(jr) ? compact_role_name(jr->valueint) : NULL;
+
+        if (role && cJSON_IsNumber(jn) && cJSON_IsArray(jch)) {
+            send_heartbeat_ack(mac);
+            status_update_t updates[MAX_LAMPS];
+            int update_count = 0;
+            int count = cJSON_GetArraySize(jch);
+
+            for (int i = 0; i < count; i++) {
+                cJSON *item = cJSON_GetArrayItem(jch, i);
+                cJSON *jp = NULL;
+                cJSON *jv = NULL;
+
+                if (cJSON_IsArray(item) && cJSON_GetArraySize(item) >= 2) {
+                    jp = cJSON_GetArrayItem(item, 0);
+                    jv = cJSON_GetArrayItem(item, 1);
+                } else {
+                    jp = cJSON_GetObjectItem(item, "p");
+                    jv = cJSON_GetObjectItem(item, "v");
+                }
+
+                if (cJSON_IsNumber(jp) && cJSON_IsNumber(jv)) {
+                    apply_status_update(role, jn->valueint, jp->valueint, jv->valueint,
+                                        updates, &update_count);
+                }
+            }
+
+            publish_status_updates(updates, update_count);
+        }
+
+        cJSON_Delete(root);
+        return;
+    }
+
     if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "status") == 0) {
         cJSON *jfrom = cJSON_GetObjectItem(root, "from");
         cJSON *jid   = cJSON_GetObjectItem(root, "id");
@@ -1189,7 +1274,6 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
             cJSON *jch = cJSON_GetObjectItem(root, "ch");
             if (cJSON_IsArray(jch)) {
                 int count = cJSON_GetArraySize(jch);
-                lamp_route_t *routes = gw_lamp_routes();
 
                 for (int i = 0; i < count; i++) {
                     cJSON *obj = cJSON_GetArrayItem(jch, i);
@@ -1197,61 +1281,20 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
                     cJSON *jv = cJSON_GetObjectItem(obj, "v");
 
                     if (!cJSON_IsNumber(jp) || !cJSON_IsNumber(jv)) continue;
-
-                    int lamp_id = gw_find_lamp_by_role_node_pin(
-                        jfrom->valuestring,
-                        jid->valueint,
-                        jp->valueint
-                    );
-
-                    if (lamp_id >= 0) {
-                        bool changed = false;
-                        gw_routes_lock();
-                        changed = routes[lamp_id].last_state != jv->valueint;
-                        routes[lamp_id].last_state = jv->valueint;
-                        gw_routes_unlock();
-                        if (changed && update_count < MAX_LAMPS) {
-                            updates[update_count++] = (status_update_t){
-                                .lamp_id = lamp_id,
-                                .value = jv->valueint,
-                            };
-                        }
-                    }
+                    apply_status_update(jfrom->valuestring, jid->valueint, jp->valueint, jv->valueint,
+                                        updates, &update_count);
                 }
             } else {
                 cJSON *jp = cJSON_GetObjectItem(root, "p");
                 cJSON *jv = cJSON_GetObjectItem(root, "v");
 
                 if (cJSON_IsNumber(jp) && cJSON_IsNumber(jv)) {
-                    int lamp_id = gw_find_lamp_by_role_node_pin(
-                        jfrom->valuestring,
-                        jid->valueint,
-                        jp->valueint
-                    );
-
-                    if (lamp_id >= 0) {
-                        lamp_route_t *routes = gw_lamp_routes();
-                        bool changed = false;
-                        gw_routes_lock();
-                        changed = routes[lamp_id].last_state != jv->valueint;
-                        routes[lamp_id].last_state = jv->valueint;
-                        gw_routes_unlock();
-                        if (changed) {
-                            updates[update_count++] = (status_update_t){
-                                .lamp_id = lamp_id,
-                                .value = jv->valueint,
-                            };
-                        }
-                    }
+                    apply_status_update(jfrom->valuestring, jid->valueint, jp->valueint, jv->valueint,
+                                        updates, &update_count);
                 }
             }
 
-            for (int i = 0; i < update_count; i++) {
-                if (s_lamp_state_cb) {
-                    s_lamp_state_cb(updates[i].lamp_id, updates[i].value);
-                }
-                gw_mqtt_publish_lamp_state(updates[i].lamp_id, updates[i].value);
-            }
+            publish_status_updates(updates, update_count);
         }
 
         cJSON_Delete(root);

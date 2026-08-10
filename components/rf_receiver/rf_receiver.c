@@ -30,9 +30,9 @@ bool rf_receiver_init(void) {
     rf_config_t cfg = {
         .gpio_num = RF_GPIO,
         .pulses_queue_size = 1024,
-        .events_queue_size = 64,
+        .events_queue_size = 128,
         .parser_task_priority = 10,
-        .events = RF_EVENT_START | RF_EVENT_CONTINUE | RF_EVENT_STOP
+        .events = RF_EVENT_START | RF_EVENT_CONTINUE
     };
 
     esp_err_t err = rf_config(&cfg);
@@ -71,13 +71,13 @@ bool rf_receiver_available(void) {
         if (s_last_event.protocol == RF_PROTOCOL_EV1527 &&
             s_last_event.bits == RF_BITS_EV1527 &&
             s_last_event.raw_code != 0) {
-            ESP_LOGI(TAG, "RF EV1527 diterima, action=%u code=%llu",
+            ESP_LOGD(TAG, "RF EV1527 diterima, action=%u code=%llu",
                      s_last_event.action, s_last_event.raw_code);
             s_has_event = true;
             return true;
         }
 
-        ESP_LOGW(TAG, "RF diabaikan, action=%u protocol=0x%X bits=%u code=%llu",
+        ESP_LOGD(TAG, "RF diabaikan, action=%u protocol=0x%X bits=%u code=%llu",
                  s_last_event.action, s_last_event.protocol,
                  s_last_event.bits, s_last_event.raw_code);
         memset(&s_last_event, 0, sizeof(s_last_event));

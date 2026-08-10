@@ -21,6 +21,9 @@
 #endif
 
 static const char *TAG = "RELAY_PROTO";
+#define COMPACT_ROLE_RELAY 1
+#define COMPACT_FROM_LCD 1
+#define COMPACT_FROM_GW 2
 static uint8_t s_gw_mac[6] = {0};
 static bool s_gw_paired = false;
 static uint8_t s_lcd_allowlist[DIGITELS_MAX_LCD_CONTROLLERS][6];
@@ -38,6 +41,8 @@ static uint32_t s_gw_pairing_timeout = 0;
 #define GATEWAY_HEARTBEAT_MISSED_LIMIT 3
 #define GATEWAY_RX_SCAN_AFTER_MS 10000UL
 #define GATEWAY_RECOVERY_STEP_MS 1500UL
+#define RF_SAVE_DEFER_MS 500UL
+#define RF_PAIRING_DUP_MS 1000UL
 
 static bool s_pairing_indicator_active = false;
 static uint32_t s_last_status_ms = 0;
@@ -50,6 +55,8 @@ static bool s_gateway_recovery_active = false;
 static bool s_gateway_recovery_scanning = false;
 static uint32_t s_last_rf_code = 0;
 static uint32_t s_last_rf_ms = 0;
+static bool s_rf_routes_dirty = false;
+static uint32_t s_rf_dirty_since_ms = 0;
 
 typedef struct {
     uint8_t mac[6];
@@ -106,6 +113,19 @@ static bool is_lcd_allowed(const uint8_t *mac) {
     return false;
 }
 
+static void mark_rf_routes_dirty(void) {
+    s_rf_routes_dirty = true;
+    s_rf_dirty_since_ms = radio_link_now_ms();
+}
+
+static void flush_rf_routes_if_due(uint32_t now) {
+    if (!s_rf_routes_dirty || (now - s_rf_dirty_since_ms) < RF_SAVE_DEFER_MS) return;
+
+    node_storage_save_rf(s_rf_routes);
+    s_rf_routes_dirty = false;
+    ESP_LOGI(TAG, "RF routes disimpan ke NVS");
+}
+
 static void add_lcd_peers(void) {
     for (int i = 0; i < s_lcd_allow_count; i++) {
         radio_link_add_peer(s_lcd_allowlist[i]);
@@ -131,15 +151,15 @@ static void node_protocol_send_status_priority(bool urgent) {
     if (!s_gw_paired && s_lcd_allow_count <= 0) return;
 
     cJSON *root = cJSON_CreateObject();
-    cJSON_AddStringToObject(root, "type", "status");
-    cJSON_AddStringToObject(root, "from", "relay");
-    cJSON_AddNumberToObject(root, "id", node_id());
+    cJSON_AddStringToObject(root, "t", "s");
+    cJSON_AddNumberToObject(root, "r", COMPACT_ROLE_RELAY);
+    cJSON_AddNumberToObject(root, "n", node_id());
     
     cJSON *arr = cJSON_AddArrayToObject(root, "ch");
     for (int i = 0; i < RELAY_CHANNELS; i++) {
-        cJSON *item = cJSON_CreateObject();
-        cJSON_AddNumberToObject(item, "p", i);
-        cJSON_AddNumberToObject(item, "v", relay_gpio_get(i));
+        cJSON *item = cJSON_CreateArray();
+        cJSON_AddItemToArray(item, cJSON_CreateNumber(i));
+        cJSON_AddItemToArray(item, cJSON_CreateNumber(relay_gpio_get(i)));
         cJSON_AddItemToArray(arr, item);
     }
 
@@ -157,7 +177,9 @@ static void node_protocol_send_status_priority(bool urgent) {
                 s_waiting_heartbeat_ack = true;
             }
         }
-        send_to_lcd_allowlist(msg, urgent);
+        if (!s_gw_paired) {
+            send_to_lcd_allowlist(msg, urgent);
+        }
         cJSON_free(msg);
     }
 }
@@ -208,7 +230,7 @@ void node_protocol_reset_all_rf(void) {
     for (int i = 0; i < MAX_LOCAL_RF_ROUTES; i++) {
         s_rf_routes[i].used = false;
     }
-    node_storage_save_rf(s_rf_routes);
+    mark_rf_routes_dirty();
     ESP_LOGI(TAG, "Semua pairing RF Saklar Kinetik telah dihapus!");
 }
 
@@ -349,6 +371,8 @@ static void execute_cmd(const char *cmd, cJSON *root) {
         if (p >= 0) {
             s_rf_pairing_mode = true;
             s_rf_pairing_channel = p;
+            s_last_rf_code = 0;
+            s_last_rf_ms = 0;
             s_rf_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(60000);
             ESP_LOGI(TAG, "Mode Pairing RF Aktif untuk Channel %d", p);
         }
@@ -358,12 +382,63 @@ static void execute_cmd(const char *cmd, cJSON *root) {
             for (int i = 0; i < MAX_LOCAL_RF_ROUTES; i++) {
                 if (s_rf_routes[i].used && s_rf_routes[i].channel == p) s_rf_routes[i].used = false;
             }
-            node_storage_save_rf(s_rf_routes);
+            mark_rf_routes_dirty();
         }
     } else if (strcmp(cmd, "unpair_all") == 0) {
         for (int i = 0; i < MAX_LOCAL_RF_ROUTES; i++) s_rf_routes[i].used = false;
-        node_storage_save_rf(s_rf_routes);
+        mark_rf_routes_dirty();
     }
+}
+
+static bool handle_compact_runtime_cmd(const uint8_t *mac, cJSON *root) {
+    cJSON *jt = cJSON_GetObjectItem(root, "t");
+    cJSON *jc = cJSON_GetObjectItem(root, "c");
+    if (!cJSON_IsString(jt) || strcmp(jt->valuestring, "c") != 0 ||
+        !cJSON_IsString(jc) || strcmp(jc->valuestring, "s") != 0) {
+        return false;
+    }
+
+    cJSON *jf = cJSON_GetObjectItem(root, "f");
+    cJSON *jr = cJSON_GetObjectItem(root, "r");
+    cJSON *jn = cJSON_GetObjectItem(root, "n");
+    cJSON *jid_ack = cJSON_GetObjectItem(root, "id_ack");
+    bool has_ack_id = cJSON_IsNumber(jid_ack);
+    uint16_t cmd_id = has_ack_id ? (uint16_t)jid_ack->valueint : 0;
+
+    bool from_gateway = s_gw_paired && mac_equal(s_gw_mac, mac);
+    bool req_from_lcd = cJSON_IsNumber(jf) && jf->valueint == COMPACT_FROM_LCD;
+    bool req_from_gw = cJSON_IsNumber(jf) && jf->valueint == COMPACT_FROM_GW;
+    bool target_matches_node =
+        cJSON_IsNumber(jr) && jr->valueint == COMPACT_ROLE_RELAY &&
+        (!cJSON_IsNumber(jn) || jn->valueint == node_id() || jn->valueint == 0);
+
+    bool direct_lcd_controller = req_from_lcd && target_matches_node && is_lcd_allowed(mac);
+    bool from_lcd = is_lcd_allowed(mac);
+    bool controller_can_execute = from_gateway || direct_lcd_controller;
+    bool execute_packet = controller_can_execute;
+
+    if (from_gateway) {
+        note_gateway_rx();
+    }
+    if (has_ack_id) {
+        if (from_gateway || from_lcd || (req_from_gw && from_gateway)) {
+            execute_packet = controller_can_execute && remember_controller_cmd_id(mac, cmd_id);
+            if (!execute_packet) {
+                send_ack_fast(mac, cmd_id);
+            }
+        } else {
+            execute_packet = false;
+        }
+    }
+
+    if (execute_packet && controller_can_execute) {
+        execute_cmd("set", root);
+        if (has_ack_id) {
+            send_ack_fast(mac, cmd_id);
+        }
+    }
+
+    return true;
 }
 
 static void node_rx_task(void *arg) {
@@ -372,6 +447,11 @@ static void node_rx_task(void *arg) {
         if (xQueueReceive(s_node_rx_queue, &item, portMAX_DELAY) == pdPASS) {
             cJSON *root = cJSON_Parse(item.json_str);
             if (root) {
+                if (handle_compact_runtime_cmd(item.mac, root)) {
+                    cJSON_Delete(root);
+                    continue;
+                }
+
                 cJSON *jtype = cJSON_GetObjectItem(root, "type");
                 cJSON *jcmd = cJSON_GetObjectItem(root, "cmd");
                 cJSON *jfrom = cJSON_GetObjectItem(root, "from");
@@ -474,6 +554,7 @@ static void node_rx_task(void *arg) {
 static void node_tick_task(void *arg) {
     uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
     while (1) {
+        flush_rf_routes_if_due(radio_link_now_ms());
         pairing_indicator_tick(s_gw_pairing_mode || s_rf_pairing_mode);
 
         if (!s_gw_paired) {
@@ -598,15 +679,25 @@ void node_protocol_process_json(const uint8_t *mac, const char *json_str) {
 }
 
 void node_protocol_process_rf(uint32_t code) {
+    if (code == 0) return;
+
     if (s_rf_pairing_mode) {
+        uint32_t now = radio_link_now_ms();
+        if (code == s_last_rf_code && (now - s_last_rf_ms) < RF_PAIRING_DUP_MS) {
+            ESP_LOGD(TAG, "RF pairing duplicate diabaikan code=%lu dt=%lu", code, now - s_last_rf_ms);
+            return;
+        }
+        s_last_rf_code = code;
+        s_last_rf_ms = now;
+
         bool updated = false;
         // Cari apakah kode sudah pernah dipairing sebelumnya, jika ya, timpa (update) channel-nya
         for (int i = 0; i < MAX_LOCAL_RF_ROUTES; i++) {
             if (s_rf_routes[i].used && s_rf_routes[i].code == code) {
                 s_rf_routes[i].channel = s_rf_pairing_channel;
-                node_storage_save_rf(s_rf_routes);
                 ESP_LOGI(TAG, "RF Code %lu diupdate ke channel %d", code, s_rf_pairing_channel);
                 s_rf_pairing_mode = false;
+                mark_rf_routes_dirty();
                 updated = true;
                 break;
             }
@@ -619,9 +710,9 @@ void node_protocol_process_rf(uint32_t code) {
                     s_rf_routes[i].used = true;
                     s_rf_routes[i].channel = s_rf_pairing_channel;
                     s_rf_routes[i].code = code;
-                    node_storage_save_rf(s_rf_routes);
                     ESP_LOGI(TAG, "RF Code %lu dipasangkan ke channel %d", code, s_rf_pairing_channel);
                     s_rf_pairing_mode = false;
+                    mark_rf_routes_dirty();
                     break;
                 }
             }
@@ -660,6 +751,8 @@ void node_protocol_process_rf(uint32_t code) {
 void node_protocol_start_rf_pairing(int channel) {
     s_rf_pairing_mode = true;
     s_rf_pairing_channel = channel;
+    s_last_rf_code = 0;
+    s_last_rf_ms = 0;
     s_rf_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(60000);
     ESP_LOGI(TAG, "Mode Pairing RF Aktif untuk Channel %d (via Tombol)", channel);
 }

@@ -7,6 +7,16 @@ menu "RF 315/433 Module Receiver"
             help
                 Support devices based on EV1527, RT1527, FP1527, HS1527, etc chips.
 
+        config RF_MODULE_EV1527_EARLY_ACCEPT
+            bool "Accept EV1527 frame immediately after 24 bits"
+            default y
+            depends on RF_MODULE_PROTOCOL_EV1527
+            help
+                Emit an EV1527 event as soon as the configured 24 data bits
+                are captured, without waiting for the next sync pulse. This
+                improves reception when a weak or obstructed transmission has
+                a readable payload but the following sync/repeat is missing.
+
         config RF_MODULE_PROTOCOL_2
             bool "RC Switch's Protocol 2"
             default n
