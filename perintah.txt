@@ -145,12 +145,9 @@ Template room Master/Guest di Nextion:
 - Project Nextion lama memakai format:
   print "prh <id>"
   printh 0a
-- Kirim saat masuk/menampilkan template Master:
-  print "prh 300"
-  printh 0a
-- Kirim saat masuk/menampilkan template Guest:
-  print "prh 301"
-  printh 0a
+- `prh 300` dan `prh 301` hanya penanda template lama.
+- Firmware tetap mengikuti konfigurasi `lcd_zone`, jadi Nextion tidak
+  perlu mengubah profil runtime lewat angka ini.
 - Object tombol group generik:
   btRoomBath -> Master = group 3, Guest = group 5
   btRoomBed  -> Master = group 4, Guest = group 6
@@ -175,6 +172,8 @@ Template room Master/Guest di Nextion:
   CMD:GROUP:RoomBed
   CMD:LAMP:RoomBathCeil
   CMD:LAMP:RoomBedHead
+- `CMD:ROOM:*` di sini dianggap kompatibilitas lama; profil aktif tetap dari
+  `lcd_zone`.
 
 
 ---------------------------------------------------------
@@ -399,6 +398,10 @@ Dimming:
 Slider mode:
 - CMD:SLIDER:<mode>:<group_id>[:<group_id>...]
 - CMD:SLIDER_RAW:<0-100>:<group_id>[:<group_id>...]
+- CMD:SLIDER_LIVE:<mode>:<group_id>[:<group_id>...]
+- CMD:SLIDER_RAW_LIVE:<0-100>:<group_id>[:<group_id>...]
+- CMD:SLIDER_END:<mode>:<group_id>[:<group_id>...]
+- CMD:SLIDER_RAW_END:<0-100>:<group_id>[:<group_id>...]
 
 Mode slider:
 - 0 = OFF
@@ -426,6 +429,13 @@ Unpair saklar kinetik:
 Restart node:
 - CMD:RESET:<role>:<node_id>
 - Contoh: CMD:RESET:dimmer:1
+
+Status log paket di serial/Nextion:
+- 200 TX OK
+- 201 ACK OK
+- 102 RETRY
+- 408 TIMEOUT
+- 503 TX FAIL
 
 
 ---------------------------------------------------------
@@ -475,6 +485,15 @@ Field Nextion yang diisi saat load mapping:
 - tGrpName.txt = nama group, contoh "Living"
 - tGrp.txt     = nama group
 - tGroup.txt   = nama group
+- Indicator picture room:
+  pRoom / pProfile / pZone / pRoomIcon
+  - guest = pic 30
+  - master = pic 31
+- Indicator picture wifi:
+  p0 / pWifi / pWiFi
+  - disconnect = pic 14
+  - connect    = pic 15
+  - arti: status link LCD ke gateway, bukan koneksi WiFi internet
 
 Saran komponen Nextion untuk menu setting:
 - Jika ingin tampil nama group: pakai text component tGrpName.

@@ -174,7 +174,12 @@ bool gw_control_lamp_virtual(int lamp_id, int value) {
     pin = s_routes[lamp_id].pin;
     gw_routes_unlock();
 
-    if (send_set_command_to_node(role, node_id, &pin, 1, value)) {
+    bool ok = send_set_command_to_node(role, node_id, &pin, 1, value);
+    ESP_LOGI(TAG, "Control lamp=%d role=%s node=%d pin=%d value=%d ok=%d",
+             lamp_id, role, node_id, pin, value, ok ? 1 : 0);
+    gw_protocol_hmi_logf("Control lamp %d %s", lamp_id, ok ? "OK" : "GAGAL");
+
+    if (ok) {
         gw_routes_lock();
         s_routes[lamp_id].last_state = value;
         gw_routes_unlock();
@@ -237,6 +242,13 @@ bool gw_control_group(int group_id, int value) {
     }
     gw_routes_unlock();
 
+    ESP_LOGI(TAG, "Control group=%d value=%d resolved=%d batches=%d pins=%d",
+             group_id, value, resolved_value, batch_count, batch_pin_total);
+    if (batch_count == 0) {
+        ESP_LOGW(TAG, "Group %d tidak punya route aktif", group_id);
+        gw_protocol_hmi_logf("Group %d route kosong", group_id);
+    }
+
     for (int b = 0; b < batch_count; b++) {
         route_send_batch_t *batch = &batches[b];
         if (send_set_command_to_node(batch->role, batch->node_id, &batch_pins[batch->start], batch->pin_count, resolved_value)) {
@@ -252,6 +264,8 @@ bool gw_control_group(int group_id, int value) {
         }
     }
 
+    ESP_LOGI(TAG, "Control group=%d result=%s", group_id, any_sent ? "OK" : "GAGAL");
+    gw_protocol_hmi_logf("Control group %d %s", group_id, any_sent ? "OK" : "GAGAL");
     return any_sent;
 }
 

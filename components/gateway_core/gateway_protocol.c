@@ -34,6 +34,8 @@ typedef struct {
     uint16_t id;
     uint8_t mac[6];
     char msg[256];
+    char summary[96];
+    char coalesce_key[64];
     uint32_t last_send_ms;
     uint32_t next_retry_ms;
     uint8_t retry;
@@ -67,6 +69,7 @@ static gw_protocol_lamp_state_cb_t s_lamp_state_cb = NULL;
 static void start_pairing_mode(void);
 static void stop_pairing_mode(void);
 static void log_pairing_summary(const char *reason);
+static const char *compact_role_name(int role);
 
 static bool mac_equal(const uint8_t *a, const uint8_t *b) {
     return memcmp(a, b, 6) == 0;
@@ -89,6 +92,127 @@ void gw_protocol_hmi_logf(const char *fmt, ...) {
     vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
     s_hmi_log_cb(msg);
+}
+
+static void build_packet_summary(cJSON *root, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return;
+    out[0] = '\0';
+    if (!root) return;
+
+    cJSON *jtype = cJSON_GetObjectItem(root, "type");
+    cJSON *jcmd = cJSON_GetObjectItem(root, "cmd");
+    cJSON *jto = cJSON_GetObjectItem(root, "to");
+    cJSON *jtarget = cJSON_GetObjectItem(root, "target");
+    cJSON *jid = cJSON_GetObjectItem(root, "id");
+    cJSON *jp = cJSON_GetObjectItem(root, "p");
+    cJSON *jv = cJSON_GetObjectItem(root, "v");
+    cJSON *jt = cJSON_GetObjectItem(root, "t");
+    cJSON *jc = cJSON_GetObjectItem(root, "c");
+    cJSON *jr = cJSON_GetObjectItem(root, "r");
+    cJSON *jn = cJSON_GetObjectItem(root, "n");
+
+    if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "control") == 0) {
+        const char *target = cJSON_IsString(jtarget) ? jtarget->valuestring : "-";
+        snprintf(out, out_sz, "control %s:%d v=%d",
+                 target, cJSON_IsNumber(jid) ? jid->valueint : -1, cJSON_IsNumber(jv) ? jv->valueint : -1);
+        return;
+    }
+
+    if (cJSON_IsString(jtype) && cJSON_IsString(jcmd) && strcmp(jtype->valuestring, "cmd") == 0) {
+        const char *to = cJSON_IsString(jto) ? jto->valuestring : "-";
+        int node = cJSON_IsNumber(jid) ? jid->valueint : -1;
+        if (strcmp(jcmd->valuestring, "set") == 0) {
+            if (cJSON_IsArray(jp)) {
+                snprintf(out, out_sz, "cmd:%s %s:%d pins[] v=%d",
+                         jcmd->valuestring, to, node, cJSON_IsNumber(jv) ? jv->valueint : -1);
+            } else if (cJSON_IsNumber(jp)) {
+                snprintf(out, out_sz, "cmd:%s %s:%d p=%d v=%d",
+                         jcmd->valuestring, to, node, jp->valueint, cJSON_IsNumber(jv) ? jv->valueint : -1);
+            } else {
+                snprintf(out, out_sz, "cmd:%s %s:%d", jcmd->valuestring, to, node);
+            }
+            return;
+        }
+        snprintf(out, out_sz, "cmd:%s %s:%d", jcmd->valuestring, to, node);
+        return;
+    }
+
+    if (cJSON_IsString(jt) && cJSON_IsString(jc) && strcmp(jt->valuestring, "c") == 0 && strcmp(jc->valuestring, "s") == 0) {
+        const char *role = cJSON_IsNumber(jr) ? compact_role_name(jr->valueint) : NULL;
+        snprintf(out, out_sz, "compact %s:%d p=%s v=%d",
+                 role ? role : "?",
+                 cJSON_IsNumber(jn) ? jn->valueint : -1,
+                 cJSON_IsArray(jp) ? "[]" : (cJSON_IsNumber(jp) ? "1" : "-"),
+                 cJSON_IsNumber(jv) ? jv->valueint : -1);
+        return;
+    }
+
+    if (cJSON_IsString(jtype)) {
+        snprintf(out, out_sz, "%s", jtype->valuestring);
+        return;
+    }
+
+    snprintf(out, out_sz, "packet");
+}
+
+static void build_coalesce_key(cJSON *root, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return;
+    out[0] = '\0';
+    if (!root) return;
+
+    cJSON *jtype = cJSON_GetObjectItem(root, "type");
+    cJSON *jcmd = cJSON_GetObjectItem(root, "cmd");
+    cJSON *jto = cJSON_GetObjectItem(root, "to");
+    cJSON *jtarget = cJSON_GetObjectItem(root, "target");
+    cJSON *jid = cJSON_GetObjectItem(root, "id");
+    cJSON *jp = cJSON_GetObjectItem(root, "p");
+    cJSON *jt = cJSON_GetObjectItem(root, "t");
+    cJSON *jc = cJSON_GetObjectItem(root, "c");
+    cJSON *jr = cJSON_GetObjectItem(root, "r");
+    cJSON *jn = cJSON_GetObjectItem(root, "n");
+
+    if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "control") == 0 &&
+        cJSON_IsString(jtarget) && cJSON_IsNumber(jid)) {
+        snprintf(out, out_sz, "control:%s:%d", jtarget->valuestring, jid->valueint);
+        return;
+    }
+
+    if (cJSON_IsString(jtype) && cJSON_IsString(jcmd) && strcmp(jtype->valuestring, "cmd") == 0 &&
+        strcmp(jcmd->valuestring, "set") == 0 && cJSON_IsString(jto) && cJSON_IsNumber(jid)) {
+        if (cJSON_IsNumber(jp)) {
+            snprintf(out, out_sz, "cmd:set:%s:%d:%d", jto->valuestring, jid->valueint, jp->valueint);
+        } else if (cJSON_IsArray(jp)) {
+            snprintf(out, out_sz, "cmd:set:%s:%d:arr", jto->valuestring, jid->valueint);
+        }
+        return;
+    }
+
+    if (cJSON_IsString(jt) && cJSON_IsString(jc) && strcmp(jt->valuestring, "c") == 0 && strcmp(jc->valuestring, "s") == 0 &&
+        cJSON_IsNumber(jr) && cJSON_IsNumber(jn)) {
+        if (cJSON_IsNumber(jp)) {
+            snprintf(out, out_sz, "c:s:%d:%d:%d", jr->valueint, jn->valueint, jp->valueint);
+        } else if (cJSON_IsArray(jp)) {
+            snprintf(out, out_sz, "c:s:%d:%d:arr", jr->valueint, jn->valueint);
+        }
+        return;
+    }
+}
+
+static void log_packet_status(const char *stage, uint16_t id, const uint8_t *mac,
+                              bool ok, uint8_t retry, const char *summary) {
+    char mac_text[18] = "-";
+    if (mac) {
+        snprintf(mac_text, sizeof(mac_text), "%02X:%02X:%02X:%02X:%02X:%02X",
+                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    }
+    gw_protocol_hmi_logf("PKT %u %s %s retry=%u %s%s%s",
+                         (unsigned)id,
+                         stage ? stage : "unknown",
+                         ok ? "OK" : "FAIL",
+                         (unsigned)retry,
+                         mac_text,
+                         (summary && summary[0] != '\0') ? " " : "",
+                         (summary && summary[0] != '\0') ? summary : "");
 }
 
 static bool is_recent_msg(const uint8_t *mac, uint16_t id) {
@@ -137,7 +261,23 @@ static bool is_set_command_json(cJSON *root) {
            cJSON_IsString(jc) && strcmp(jc->valuestring, "s") == 0;
 }
 
-static void save_pending(uint16_t id, const uint8_t *mac, const char *msg, bool urgent) {
+static void remove_pending_by_coalesce_key(const uint8_t *mac, const char *coalesce_key) {
+    if (!mac || !coalesce_key || coalesce_key[0] == '\0') return;
+
+    for (int i = 0; i < MAX_PENDING; i++) {
+        if (s_pending[i].used &&
+            s_pending[i].coalesce_key[0] != '\0' &&
+            mac_equal(s_pending[i].mac, mac) &&
+            strcmp(s_pending[i].coalesce_key, coalesce_key) == 0) {
+            ESP_LOGD(TAG, "Pending id=%u diganti oleh command terbaru key=%s",
+                     s_pending[i].id, coalesce_key);
+            s_pending[i].used = false;
+        }
+    }
+}
+
+static void save_pending(uint16_t id, const uint8_t *mac, const char *msg, bool urgent,
+                         const char *summary, const char *coalesce_key) {
     for (int i = 0; i < MAX_PENDING; i++) {
         if (!s_pending[i].used) {
             s_pending[i].used = true;
@@ -145,6 +285,18 @@ static void save_pending(uint16_t id, const uint8_t *mac, const char *msg, bool 
             memcpy(s_pending[i].mac, mac, 6);
             strncpy(s_pending[i].msg, msg, sizeof(s_pending[i].msg) - 1);
             s_pending[i].msg[sizeof(s_pending[i].msg) - 1] = '\0';
+            if (summary) {
+                strncpy(s_pending[i].summary, summary, sizeof(s_pending[i].summary) - 1);
+                s_pending[i].summary[sizeof(s_pending[i].summary) - 1] = '\0';
+            } else {
+                s_pending[i].summary[0] = '\0';
+            }
+            if (coalesce_key) {
+                strncpy(s_pending[i].coalesce_key, coalesce_key, sizeof(s_pending[i].coalesce_key) - 1);
+                s_pending[i].coalesce_key[sizeof(s_pending[i].coalesce_key) - 1] = '\0';
+            } else {
+                s_pending[i].coalesce_key[0] = '\0';
+            }
             s_pending[i].last_send_ms = radio_link_now_ms();
             s_pending[i].next_retry_ms = s_pending[i].last_send_ms + ACK_TIMEOUT_MS + (esp_random() % 101);
             s_pending[i].retry = 0;
@@ -152,6 +304,8 @@ static void save_pending(uint16_t id, const uint8_t *mac, const char *msg, bool 
             return;
         }
     }
+
+    ESP_LOGW(TAG, "Pending penuh, id=%u tidak dilacak", id);
 }
 
 static void send_heartbeat_ack(const uint8_t *mac) {
@@ -222,15 +376,25 @@ bool gw_protocol_send_json_with_ack(const uint8_t *mac, cJSON *root) {
     uint16_t id = s_msg_counter++;
     if (s_msg_counter == 0) s_msg_counter = 1;
     bool urgent = is_set_command_json(root);
+    char summary[96];
+    build_packet_summary(root, summary, sizeof(summary));
 
     cJSON_AddNumberToObject(root, "id_ack", id);
 
     char *msg = proto_print_unformatted(root);
     if (!msg) return false;
 
-    bool ok = urgent ? radio_link_send_urgent(mac, msg) : radio_link_send_queued(mac, msg, true);
+    char coalesce_key[64];
+    build_coalesce_key(root, coalesce_key, sizeof(coalesce_key));
+    bool ok = coalesce_key[0] != '\0'
+        ? radio_link_send_coalesced(mac, msg, urgent, coalesce_key)
+        : (urgent ? radio_link_send_urgent(mac, msg) : radio_link_send_queued(mac, msg, true));
     if (ok) {
-        save_pending(id, mac, msg, urgent);
+        remove_pending_by_coalesce_key(mac, coalesce_key);
+        save_pending(id, mac, msg, urgent, summary, coalesce_key);
+        log_packet_status("sent", id, mac, true, 0, summary);
+    } else {
+        log_packet_status("send_fail", id, mac, false, 0, summary);
     }
 
     free(msg);
@@ -247,19 +411,25 @@ static void retry_pending_tick(void) {
             if (s_pending[i].retry >= ACK_RETRY_MAX) {
                 ESP_LOGW(TAG, "ACK timeout id=%u, command dibatalkan", s_pending[i].id);
                 gw_protocol_hmi_logf("ACK timeout id=%u", s_pending[i].id);
+                log_packet_status("timeout", s_pending[i].id, s_pending[i].mac, false,
+                                  s_pending[i].retry, s_pending[i].summary);
                 s_pending[i].used = false;
                 continue;
             }
 
-            bool sent = s_pending[i].urgent ?
-                radio_link_send_urgent(s_pending[i].mac, s_pending[i].msg) :
-                radio_link_send_queued(s_pending[i].mac, s_pending[i].msg, true);
+            bool sent = s_pending[i].coalesce_key[0] != '\0' ?
+                radio_link_send_coalesced(s_pending[i].mac, s_pending[i].msg, s_pending[i].urgent, s_pending[i].coalesce_key) :
+                (s_pending[i].urgent ?
+                    radio_link_send_urgent(s_pending[i].mac, s_pending[i].msg) :
+                    radio_link_send_queued(s_pending[i].mac, s_pending[i].msg, true));
             if (sent) {
                 s_pending[i].last_send_ms = now;
                 s_pending[i].next_retry_ms = now + ACK_TIMEOUT_MS + 20 + (esp_random() % 121);
                 s_pending[i].retry++;
                 ESP_LOGW(TAG, "Retry command id=%u percobaan=%u", s_pending[i].id, s_pending[i].retry);
                 gw_protocol_hmi_logf("Retry id=%u #%u", s_pending[i].id, s_pending[i].retry);
+                log_packet_status("retry", s_pending[i].id, s_pending[i].mac, true,
+                                  s_pending[i].retry, s_pending[i].summary);
             }
             break;
         }
@@ -488,17 +658,41 @@ static void add_pairing_status_fields(cJSON *resp) {
 }
 
 static void send_node_list_resp(const uint8_t *mac) {
-    cJSON *resp = cJSON_CreateObject();
-    cJSON_AddStringToObject(resp, "type", "cfg_resp");
-    cJSON_AddStringToObject(resp, "resp", "node_list");
-    add_pairing_status_fields(resp);
+    int total = gw_node_count();
+    if (total <= 0) {
+        cJSON *resp = cJSON_CreateObject();
+        cJSON_AddStringToObject(resp, "type", "cfg_resp");
+        cJSON_AddStringToObject(resp, "resp", "node_list");
+        cJSON_AddBoolToObject(resp, "chunk", true);
+        cJSON_AddBoolToObject(resp, "reset", true);
+        cJSON_AddNumberToObject(resp, "index", 0);
+        cJSON_AddNumberToObject(resp, "total", 0);
+        cJSON_AddArrayToObject(resp, "nodes");
 
-    cJSON *arr = cJSON_AddArrayToObject(resp, "nodes");
+        char *msg = proto_print_unformatted(resp);
+        cJSON_Delete(resp);
+        if (msg) {
+            bool ok = radio_link_send_direct(mac, msg);
+            if (!ok) ESP_LOGW(TAG, "node_list kosong gagal dikirim");
+            free(msg);
+        }
+        return;
+    }
 
-    for (int i = 0; i < gw_node_count(); i++) {
+    for (int i = 0; i < total; i++) {
         node_entry_t *n = gw_node_at(i);
         if (!n) continue;
 
+        cJSON *resp = cJSON_CreateObject();
+        cJSON_AddStringToObject(resp, "type", "cfg_resp");
+        cJSON_AddStringToObject(resp, "resp", "node_list");
+        cJSON_AddBoolToObject(resp, "chunk", true);
+        cJSON_AddBoolToObject(resp, "reset", i == 0);
+        cJSON_AddNumberToObject(resp, "index", i);
+        cJSON_AddNumberToObject(resp, "total", total);
+        cJSON_AddBoolToObject(resp, "done", i == (total - 1));
+
+        cJSON *arr = cJSON_AddArrayToObject(resp, "nodes");
         cJSON *o = cJSON_CreateObject();
         cJSON_AddStringToObject(o, "role", n->role);
         cJSON_AddNumberToObject(o, "node", n->node_id);
@@ -507,19 +701,16 @@ static void send_node_list_resp(const uint8_t *mac) {
         for (int b = 0; b < 6; b++) {
             cJSON_AddItemToArray(mac_arr, cJSON_CreateNumber(n->mac[b]));
         }
-        char mac_text[18];
-        snprintf(mac_text, sizeof(mac_text), "%02X:%02X:%02X:%02X:%02X:%02X",
-                 n->mac[0], n->mac[1], n->mac[2], n->mac[3], n->mac[4], n->mac[5]);
-        cJSON_AddStringToObject(o, "mac_text", mac_text);
         cJSON_AddItemToArray(arr, o);
-    }
 
-    char *msg = proto_print_unformatted(resp);
-    cJSON_Delete(resp);
+        char *msg = proto_print_unformatted(resp);
+        cJSON_Delete(resp);
 
-    if (msg) {
-        radio_link_send_direct(mac, msg);
-        free(msg);
+        if (msg) {
+            bool ok = radio_link_send_direct(mac, msg);
+            if (!ok) ESP_LOGW(TAG, "node_list chunk %d/%d gagal dikirim", i + 1, total);
+            free(msg);
+        }
     }
 }
 
@@ -1002,6 +1193,7 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
 
     cJSON *jack = cJSON_GetObjectItem(root, "ack");
     if (cJSON_IsNumber(jack)) {
+        log_packet_status("acked", (uint16_t)jack->valueint, mac, true, 0, "ACK diterima");
         remove_pending_by_ack((uint16_t)jack->valueint, mac);
         cJSON_Delete(root);
         return;
@@ -1136,13 +1328,18 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
         cJSON *jtarget = cJSON_GetObjectItem(root, "target");
         cJSON *jid = cJSON_GetObjectItem(root, "id");
         cJSON *jval = cJSON_GetObjectItem(root, "value");
+        bool ok = false;
 
         if (cJSON_IsString(jtarget) && cJSON_IsNumber(jid) && cJSON_IsNumber(jval)) {
             if (strcmp(jtarget->valuestring, "lamp") == 0) {
-                gw_control_lamp_virtual(jid->valueint, jval->valueint);
+                ok = gw_control_lamp_virtual(jid->valueint, jval->valueint);
             } else if (strcmp(jtarget->valuestring, "group") == 0) {
-                gw_control_group(jid->valueint, jval->valueint);
+                ok = gw_control_group(jid->valueint, jval->valueint);
             }
+            ESP_LOGI(TAG, "Control dari LCD target=%s id=%d value=%d result=%s",
+                     jtarget->valuestring, jid->valueint, jval->valueint, ok ? "OK" : "GAGAL");
+            gw_protocol_hmi_logf("LCD control %s:%d %s",
+                                 jtarget->valuestring, jid->valueint, ok ? "OK" : "GAGAL");
         }
         cJSON_Delete(root);
         return;
@@ -1229,6 +1426,7 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
         cJSON *jr = cJSON_GetObjectItem(root, "r");
         cJSON *jn = cJSON_GetObjectItem(root, "n");
         cJSON *jch = cJSON_GetObjectItem(root, "ch");
+        cJSON *jcmd_id = cJSON_GetObjectItem(root, "cmd_id");
         const char *role = cJSON_IsNumber(jr) ? compact_role_name(jr->valueint) : NULL;
 
         if (role && cJSON_IsNumber(jn) && cJSON_IsArray(jch)) {
@@ -1257,6 +1455,9 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
             }
 
             publish_status_updates(updates, update_count);
+            if (cJSON_IsNumber(jcmd_id) && jcmd_id->valueint > 0) {
+                log_packet_status("executed", (uint16_t)jcmd_id->valueint, mac, true, 0, "status diterima");
+            }
         }
 
         cJSON_Delete(root);
@@ -1266,6 +1467,7 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
     if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "status") == 0) {
         cJSON *jfrom = cJSON_GetObjectItem(root, "from");
         cJSON *jid   = cJSON_GetObjectItem(root, "id");
+        cJSON *jcmd_id = cJSON_GetObjectItem(root, "cmd_id");
 
         if (cJSON_IsString(jfrom) && cJSON_IsNumber(jid)) {
             send_heartbeat_ack(mac);
@@ -1295,6 +1497,9 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
             }
 
             publish_status_updates(updates, update_count);
+            if (cJSON_IsNumber(jcmd_id) && jcmd_id->valueint > 0) {
+                log_packet_status("executed", (uint16_t)jcmd_id->valueint, mac, true, 0, "status diterima");
+            }
         }
 
         cJSON_Delete(root);

@@ -57,6 +57,7 @@ static uint32_t s_last_rf_code = 0;
 static uint32_t s_last_rf_ms = 0;
 static bool s_rf_routes_dirty = false;
 static uint32_t s_rf_dirty_since_ms = 0;
+static uint16_t s_last_executed_cmd_id = 0;
 
 typedef struct {
     uint8_t mac[6];
@@ -154,6 +155,9 @@ static void node_protocol_send_status_priority(bool urgent) {
     cJSON_AddStringToObject(root, "t", "s");
     cJSON_AddNumberToObject(root, "r", COMPACT_ROLE_DIMMER);
     cJSON_AddNumberToObject(root, "n", node_id());
+    if (s_last_executed_cmd_id > 0) {
+        cJSON_AddNumberToObject(root, "cmd_id", s_last_executed_cmd_id);
+    }
     
     cJSON *arr = cJSON_AddArrayToObject(root, "ch");
     for (int i = 0; i < DIMMER_CHANNELS; i++) {
@@ -180,6 +184,7 @@ static void node_protocol_send_status_priority(bool urgent) {
         if (!s_gw_paired) {
             send_to_lcd_allowlist(msg, urgent);
         }
+        s_last_executed_cmd_id = 0;
         cJSON_free(msg);
     }
 }
@@ -323,10 +328,11 @@ static void follow_gateway_channel_from_req(cJSON *root) {
     }
 }
 
-static void execute_cmd(const char *cmd, cJSON *root) {
+static bool execute_cmd(const char *cmd, cJSON *root) {
     if (strcmp(cmd, "set") == 0) {
         cJSON *p_item = cJSON_GetObjectItem(root, "p");
         int v = cJSON_GetObjectItem(root, "v") ? cJSON_GetObjectItem(root, "v")->valueint : -1;
+        bool changed = false;
         
         if (v >= 0 && p_item != NULL) {
             if (cJSON_IsArray(p_item)) {
@@ -335,22 +341,23 @@ static void execute_cmd(const char *cmd, cJSON *root) {
                     cJSON *ch_item = cJSON_GetArrayItem(p_item, i);
                     if (cJSON_IsNumber(ch_item) && ch_item->valueint >= 0) {
                         dimmer_pwm_set(ch_item->valueint, v);
+                        changed = true;
                     }
                 }
-                node_protocol_send_status_priority(true);
             } else if (cJSON_IsNumber(p_item)) {
                 int p = p_item->valueint;
                 if (p >= 0) {
                     dimmer_pwm_set(p, v);
-                    node_protocol_send_status_priority(true);
+                    changed = true;
                 } else if (p == -1) {
                     for (int i = 0; i < DIMMER_CHANNELS; i++) {
                         dimmer_pwm_set(i, v);
                     }
-                    node_protocol_send_status_priority(true);
+                    changed = true;
                 }
             }
         }
+        return changed;
     } else if (strcmp(cmd, "reset") == 0) {
         esp_restart();
     } else if (strcmp(cmd, "rotate_aes") == 0) {
@@ -388,6 +395,7 @@ static void execute_cmd(const char *cmd, cJSON *root) {
         for (int i = 0; i < MAX_LOCAL_RF_ROUTES; i++) s_rf_routes[i].used = false;
         mark_rf_routes_dirty();
     }
+    return false;
 }
 
 static bool handle_compact_runtime_cmd(const uint8_t *mac, cJSON *root) {
@@ -432,9 +440,13 @@ static bool handle_compact_runtime_cmd(const uint8_t *mac, cJSON *root) {
     }
 
     if (execute_packet && controller_can_execute) {
-        execute_cmd("set", root);
+        if (has_ack_id) s_last_executed_cmd_id = cmd_id;
+        bool status_after_execute = execute_cmd("set", root);
         if (has_ack_id) {
             send_ack_fast(mac, cmd_id);
+        }
+        if (status_after_execute) {
+            node_protocol_send_status_priority(true);
         }
     }
 
@@ -537,9 +549,13 @@ static void node_rx_task(void *arg) {
                     if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0 && cJSON_IsString(jcmd)) {
                         bool lcd_runtime_cmd = direct_lcd_controller && strcmp(jcmd->valuestring, "set") == 0;
                         if (from_gateway || lcd_runtime_cmd) {
-                            execute_cmd(jcmd->valuestring, root);
+                            if (has_ack_id) s_last_executed_cmd_id = cmd_id;
+                            bool status_after_execute = execute_cmd(jcmd->valuestring, root);
                             if (ack_after_execute) {
                                 send_ack_fast(item.mac, cmd_id);
+                            }
+                            if (status_after_execute) {
+                                node_protocol_send_status_priority(true);
                             }
                         }
                     }

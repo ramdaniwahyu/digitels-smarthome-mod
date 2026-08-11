@@ -24,6 +24,7 @@
 #include "radio_link.h"
 
 void lcd_logic_init(bool integrated_gateway);
+void lcd_logic_post_log(const char *msg);
 
 static const char *TAG = "2br_gateway_lcd";
 
@@ -51,6 +52,7 @@ static void hmi_log_bridge(const char *msg)
 {
     if (msg && msg[0] != '\0') {
         ESP_LOGI("hmi", "%s", msg);
+        lcd_logic_post_log(msg);
     }
 }
 

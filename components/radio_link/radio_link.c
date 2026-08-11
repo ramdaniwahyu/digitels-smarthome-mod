@@ -22,10 +22,15 @@
 #define RADIO_QUEUE_WAIT_MS     80
 #define RADIO_LOW_QUEUE_WAIT_MS 0
 #define RADIO_SEND_STUCK_MS     500
+#define RADIO_COALESCE_SLOTS    24
+#define RADIO_COALESCE_KEY_LEN  32
 
 typedef struct {
     uint8_t mac[6];
     char payload[256];
+    char coalesce_key[RADIO_COALESCE_KEY_LEN];
+    uint32_t coalesce_seq;
+    bool coalesced;
     bool high_priority;
 } radio_tx_item_t;
 
@@ -39,6 +44,18 @@ static QueueHandle_t s_tx_queue = NULL;
 static QueueHandle_t s_tx_prio_queue = NULL;
 static QueueHandle_t s_rx_queue = NULL;
 static TaskHandle_t s_tx_task_handle = NULL;
+static portMUX_TYPE s_coalesce_mux = portMUX_INITIALIZER_UNLOCKED;
+
+typedef struct {
+    bool used;
+    bool queued;
+    uint8_t mac[6];
+    char key[RADIO_COALESCE_KEY_LEN];
+    char payload[256];
+    uint32_t seq;
+} radio_coalesce_slot_t;
+
+static radio_coalesce_slot_t s_coalesce[RADIO_COALESCE_SLOTS];
 
 static volatile bool s_ready_to_send = true;
 static radio_rx_handler_t s_rx_handler = NULL;
@@ -133,6 +150,41 @@ bool radio_link_set_channel(uint8_t channel) {
     return set_channel(channel);
 }
 
+static int find_coalesce_slot_locked(const uint8_t *mac, const char *key, int *free_slot) {
+    int free_idx = -1;
+    for (int i = 0; i < RADIO_COALESCE_SLOTS; i++) {
+        if (s_coalesce[i].used &&
+            memcmp(s_coalesce[i].mac, mac, 6) == 0 &&
+            strcmp(s_coalesce[i].key, key) == 0) {
+            if (free_slot) *free_slot = -1;
+            return i;
+        }
+        if (free_idx < 0 && !s_coalesce[i].used) {
+            free_idx = i;
+        }
+    }
+    if (free_slot) *free_slot = free_idx;
+    return -1;
+}
+
+static bool enqueue_tx_item(const radio_tx_item_t *item) {
+    if (!item || !s_tx_queue || !s_tx_prio_queue) return false;
+
+    bool ok;
+    if (item->coalesced) {
+        ok = item->high_priority
+            ? xQueueSendToFront(s_tx_prio_queue, item, pdMS_TO_TICKS(RADIO_QUEUE_WAIT_MS)) == pdPASS
+            : xQueueSend(s_tx_queue, item, pdMS_TO_TICKS(RADIO_QUEUE_WAIT_MS)) == pdPASS;
+    } else if (item->high_priority) {
+        ok = xQueueSend(s_tx_prio_queue, item, pdMS_TO_TICKS(RADIO_QUEUE_WAIT_MS)) == pdPASS;
+    } else {
+        ok = xQueueSend(s_tx_queue, item, pdMS_TO_TICKS(RADIO_LOW_QUEUE_WAIT_MS)) == pdPASS;
+    }
+
+    if (ok && s_tx_task_handle) xTaskNotifyGive(s_tx_task_handle);
+    return ok;
+}
+
 uint8_t radio_link_current_channel(void) {
     return s_current_channel;
 }
@@ -154,13 +206,66 @@ static void tx_task(void *arg) {
             continue;
         }
 
+        if (item.coalesced) {
+            taskENTER_CRITICAL(&s_coalesce_mux);
+            radio_coalesce_slot_t *slot = NULL;
+            for (int i = 0; i < RADIO_COALESCE_SLOTS; i++) {
+                if (s_coalesce[i].used &&
+                    memcmp(s_coalesce[i].mac, item.mac, 6) == 0 &&
+                    strcmp(s_coalesce[i].key, item.coalesce_key) == 0) {
+                    slot = &s_coalesce[i];
+                    break;
+                }
+            }
+            if (!slot) {
+                taskEXIT_CRITICAL(&s_coalesce_mux);
+                continue;
+            }
+            strncpy(item.payload, slot->payload, sizeof(item.payload) - 1);
+            item.payload[sizeof(item.payload) - 1] = '\0';
+            item.coalesce_seq = slot->seq;
+            taskEXIT_CRITICAL(&s_coalesce_mux);
+        }
+
         uint8_t out[256];
         int len = crypto_port_encrypt_padded(item.payload, out, sizeof(out));
-        if (len <= 0) continue;
+        if (len <= 0) {
+            ESP_LOGW(TAG, "payload queue gagal dienkripsi len=%u coalesced=%d",
+                     (unsigned)strlen(item.payload), item.coalesced ? 1 : 0);
+            if (item.coalesced) {
+                taskENTER_CRITICAL(&s_coalesce_mux);
+                for (int i = 0; i < RADIO_COALESCE_SLOTS; i++) {
+                    if (s_coalesce[i].used &&
+                        memcmp(s_coalesce[i].mac, item.mac, 6) == 0 &&
+                        strcmp(s_coalesce[i].key, item.coalesce_key) == 0 &&
+                        s_coalesce[i].seq == item.coalesce_seq) {
+                        s_coalesce[i].queued = false;
+                        break;
+                    }
+                }
+                taskEXIT_CRITICAL(&s_coalesce_mux);
+            }
+            continue;
+        }
 
         wait_ready_to_send();
 
-        if (!ensure_peer_registered(item.mac)) continue;
+        if (!ensure_peer_registered(item.mac)) {
+            if (item.coalesced) {
+                taskENTER_CRITICAL(&s_coalesce_mux);
+                for (int i = 0; i < RADIO_COALESCE_SLOTS; i++) {
+                    if (s_coalesce[i].used &&
+                        memcmp(s_coalesce[i].mac, item.mac, 6) == 0 &&
+                        strcmp(s_coalesce[i].key, item.coalesce_key) == 0 &&
+                        s_coalesce[i].seq == item.coalesce_seq) {
+                        s_coalesce[i].queued = false;
+                        break;
+                    }
+                }
+                taskEXIT_CRITICAL(&s_coalesce_mux);
+            }
+            continue;
+        }
 
         s_ready_to_send = false;
         esp_err_t err = esp_now_send(item.mac, out, len);
@@ -172,6 +277,36 @@ static void tx_task(void *arg) {
             ESP_LOGW(TAG, "esp_now_send %02X:%02X:%02X:%02X:%02X:%02X gagal: %d %s",
                      item.mac[0], item.mac[1], item.mac[2], item.mac[3], item.mac[4], item.mac[5],
                      err, send_err_name(err));
+        }
+
+        if (item.coalesced) {
+            taskENTER_CRITICAL(&s_coalesce_mux);
+            radio_coalesce_slot_t *slot = NULL;
+            for (int i = 0; i < RADIO_COALESCE_SLOTS; i++) {
+                if (s_coalesce[i].used &&
+                    memcmp(s_coalesce[i].mac, item.mac, 6) == 0 &&
+                    strcmp(s_coalesce[i].key, item.coalesce_key) == 0) {
+                    slot = &s_coalesce[i];
+                    break;
+                }
+            }
+            if (slot) {
+                bool needs_retry = slot->seq != item.coalesce_seq;
+                slot->queued = needs_retry;
+                if (needs_retry) {
+                    radio_tx_item_t retry = item;
+                    retry.coalesce_seq = slot->seq;
+                    taskEXIT_CRITICAL(&s_coalesce_mux);
+                    if (!enqueue_tx_item(&retry)) {
+                        taskENTER_CRITICAL(&s_coalesce_mux);
+                        if (slot->seq == retry.coalesce_seq) slot->queued = false;
+                        taskEXIT_CRITICAL(&s_coalesce_mux);
+                    }
+                    continue;
+                }
+                slot->queued = false;
+            }
+            taskEXIT_CRITICAL(&s_coalesce_mux);
         }
     }
 }
@@ -314,7 +449,10 @@ bool radio_link_send_direct(const uint8_t *mac, const char *payload) {
 
     uint8_t out[256];
     int len = crypto_port_encrypt_padded(payload, out, sizeof(out));
-    if (len <= 0) return false;
+    if (len <= 0) {
+        ESP_LOGW(TAG, "payload direct gagal dienkripsi len=%u", (unsigned)strlen(payload));
+        return false;
+    }
 
     wait_ready_to_send();
 
@@ -343,15 +481,7 @@ bool radio_link_send_queued(const uint8_t *mac, const char *payload, bool high_p
     memcpy(item.mac, mac, 6);
     strncpy(item.payload, payload, sizeof(item.payload) - 1);
     item.high_priority = high_priority;
-
-    bool ok;
-    if (high_priority) {
-        ok = xQueueSend(s_tx_prio_queue, &item, pdMS_TO_TICKS(RADIO_QUEUE_WAIT_MS)) == pdPASS;
-    } else {
-        ok = xQueueSend(s_tx_queue, &item, pdMS_TO_TICKS(RADIO_LOW_QUEUE_WAIT_MS)) == pdPASS;
-    }
-    if (ok && s_tx_task_handle) xTaskNotifyGive(s_tx_task_handle);
-    return ok;
+    return enqueue_tx_item(&item);
 }
 
 bool radio_link_send_urgent(const uint8_t *mac, const char *payload) {
@@ -362,8 +492,63 @@ bool radio_link_send_urgent(const uint8_t *mac, const char *payload) {
     memcpy(item.mac, mac, 6);
     strncpy(item.payload, payload, sizeof(item.payload) - 1);
     item.high_priority = true;
+    return enqueue_tx_item(&item);
+}
 
-    bool ok = xQueueSendToFront(s_tx_prio_queue, &item, pdMS_TO_TICKS(RADIO_QUEUE_WAIT_MS)) == pdPASS;
-    if (ok && s_tx_task_handle) xTaskNotifyGive(s_tx_task_handle);
-    return ok;
+bool radio_link_send_coalesced(const uint8_t *mac, const char *payload, bool high_priority, const char *coalesce_key) {
+    if (!mac || !payload || !coalesce_key || coalesce_key[0] == '\0') {
+        return radio_link_send_queued(mac, payload, high_priority);
+    }
+    if (!s_tx_queue || !s_tx_prio_queue) return false;
+
+    bool enqueue_needed = false;
+    radio_tx_item_t item;
+    memset(&item, 0, sizeof(item));
+    memcpy(item.mac, mac, 6);
+    strncpy(item.payload, payload, sizeof(item.payload) - 1);
+    strncpy(item.coalesce_key, coalesce_key, sizeof(item.coalesce_key) - 1);
+    item.high_priority = high_priority;
+    item.coalesced = true;
+
+    taskENTER_CRITICAL(&s_coalesce_mux);
+    int free_slot = -1;
+    int slot_idx = find_coalesce_slot_locked(mac, coalesce_key, &free_slot);
+    radio_coalesce_slot_t *slot = NULL;
+    if (slot_idx >= 0) {
+        slot = &s_coalesce[slot_idx];
+    } else if (free_slot >= 0) {
+        slot = &s_coalesce[free_slot];
+        memset(slot, 0, sizeof(*slot));
+        slot->used = true;
+        memcpy(slot->mac, mac, 6);
+        strncpy(slot->key, coalesce_key, sizeof(slot->key) - 1);
+        enqueue_needed = true;
+    }
+
+    if (!slot) {
+        taskEXIT_CRITICAL(&s_coalesce_mux);
+        return radio_link_send_queued(mac, payload, high_priority);
+    }
+
+    strncpy(slot->payload, payload, sizeof(slot->payload) - 1);
+    slot->payload[sizeof(slot->payload) - 1] = '\0';
+    slot->seq++;
+    item.coalesce_seq = slot->seq;
+    item.high_priority = high_priority || slot->queued;
+    if (!slot->queued) {
+        slot->queued = true;
+        enqueue_needed = true;
+    }
+    taskEXIT_CRITICAL(&s_coalesce_mux);
+
+    if (!enqueue_needed) return true;
+    if (!enqueue_tx_item(&item)) {
+        taskENTER_CRITICAL(&s_coalesce_mux);
+        if (slot && slot->seq == item.coalesce_seq) {
+            slot->queued = false;
+        }
+        taskEXIT_CRITICAL(&s_coalesce_mux);
+        return false;
+    }
+    return true;
 }
