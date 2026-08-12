@@ -149,7 +149,7 @@ void gw_register_or_update_node(const uint8_t *mac, const char *role, int node_i
         s_nodes[idx].active = true;
         remove_duplicate_role_id_entries(idx);
         gw_registry_save_to_store();
-        ESP_LOGI(TAG, "Node diperbarui mac=%02X:%02X:%02X:%02X:%02X:%02X role=%s node=%d",
+        ESP_LOGD(TAG, "Node diperbarui mac=%02X:%02X:%02X:%02X:%02X:%02X role=%s node=%d",
                  mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], safe_role, node_id);
         gw_registry_unlock();
         return;
@@ -187,7 +187,7 @@ void gw_register_or_update_node(const uint8_t *mac, const char *role, int node_i
     s_node_count++;
 
     gw_registry_save_to_store();
-    ESP_LOGI(TAG, "Node baru mac=%02X:%02X:%02X:%02X:%02X:%02X role=%s node=%d",
+    ESP_LOGD(TAG, "Node baru mac=%02X:%02X:%02X:%02X:%02X:%02X role=%s node=%d",
              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], safe_role, node_id);
     gw_registry_unlock();
 }

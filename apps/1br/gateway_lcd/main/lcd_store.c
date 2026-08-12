@@ -13,7 +13,7 @@ void lcd_store_init(void) {
         nvs_flash_erase();
         nvs_flash_init();
     }
-    ESP_LOGI(TAG, "LCD Storage Initialized");
+    ESP_LOGD(TAG, "LCD Storage Initialized");
 }
 
 bool lcd_store_load_gw_mac(uint8_t *mac_out) {

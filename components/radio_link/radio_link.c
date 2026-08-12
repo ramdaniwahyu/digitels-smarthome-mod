@@ -407,7 +407,7 @@ bool radio_link_init(uint8_t channel, radio_rx_handler_t handler) {
         tasks_started = true;
     }
 
-    ESP_LOGI(TAG, "radio_link init OK ch=%u", channel);
+    ESP_LOGD(TAG, "radio_link init OK ch=%u", channel);
     return true;
 }
 
@@ -429,7 +429,7 @@ bool radio_link_restart(uint8_t channel) {
         return false;
     }
 
-    ESP_LOGI(TAG, "radio_link restart OK ch=%u", channel);
+    ESP_LOGD(TAG, "radio_link restart OK ch=%u", channel);
     return true;
 }
 

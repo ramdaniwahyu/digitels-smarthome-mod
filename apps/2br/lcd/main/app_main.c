@@ -20,5 +20,5 @@ void app_main(void) {
     lcd_logic_init(false);
     digitels_config_console_start(DIGITELS_DEVICE_LCD);
 
-    ESP_LOGI("lcd", "lcd pure node mode started");
+    ESP_LOGD("lcd", "lcd pure node mode started");
 }

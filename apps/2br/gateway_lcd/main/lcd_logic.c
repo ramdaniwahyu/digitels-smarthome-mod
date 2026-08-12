@@ -501,7 +501,7 @@ static void lcd_packet_log(const char *stage, uint16_t id, bool ok, uint8_t retr
         snprintf(msg, sizeof(msg), "%s %s | id=%u | r=%u",
                  code, name, (unsigned)id, (unsigned)retry);
     }
-    if (ok) ESP_LOGI(TAG, "%s", msg);
+    if (ok) ESP_LOGD(TAG, "%s", msg);
     else ESP_LOGW(TAG, "%s", msg);
     nextion_log(msg);
 }
@@ -908,7 +908,7 @@ static bool start_nextion_ota_from_json(cJSON *root) {
 
     cJSON *jid = cJSON_GetObjectItem(root, "id");
     if (cJSON_IsNumber(jid) && jid->valueint != lcd_node_id()) {
-        ESP_LOGI(TAG, "Nextion OTA ignored target=%d local=%d", jid->valueint, lcd_node_id());
+        ESP_LOGD(TAG, "Nextion OTA ignored target=%d local=%d", jid->valueint, lcd_node_id());
         return false;
     }
 
@@ -992,7 +992,7 @@ static void register_or_update_node(const uint8_t *mac, const char *role, int no
     radio_link_add_peer(mac);
     save_node_registry();
 
-    ESP_LOGI(TAG, "Node lokal role=%s id=%d mac=%02X:%02X:%02X:%02X:%02X:%02X",
+    ESP_LOGD(TAG, "Node lokal role=%s id=%d mac=%02X:%02X:%02X:%02X:%02X:%02X",
              role, node_id, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 }
 
@@ -1851,7 +1851,7 @@ static void start_gateway_pairing_from_lcd(void) {
     s_node_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(120000);
     gw_protocol_request_pairing(true);
     nextion_log("Pairing dibuka");
-    ESP_LOGI(TAG, "GPIO0: mode gateway membuka pairing node/LCD selama 2 menit");
+    ESP_LOGD(TAG, "GPIO0: mode gateway membuka pairing node/LCD selama 2 menit");
 }
 
 static void start_lcd_gateway_search_from_button(void) {
@@ -1869,7 +1869,7 @@ static void start_lcd_gateway_search_from_button(void) {
     send_hello_packet();
 
     nextion_log("Mencari GW...");
-    ESP_LOGI(TAG, "GPIO0: mode LCD node mencari gateway selama 2 menit");
+    ESP_LOGD(TAG, "GPIO0: mode LCD node mencari gateway selama 2 menit");
 }
 
 static void trigger_pairing_from_button(void) {
@@ -1923,7 +1923,7 @@ void lcd_logic_show_time(bool wifi_connected) {
     if (strcmp(last_logged_jam, jam) != 0) {
         strncpy(last_logged_jam, jam, sizeof(last_logged_jam) - 1);
         last_logged_jam[sizeof(last_logged_jam) - 1] = '\0';
-        ESP_LOGI(TAG, "Update jam lokal Nextion: tJam.txt=\"%s\" wifi=%d", jam, wifi_connected ? 1 : 0);
+        ESP_LOGD(TAG, "Update jam lokal Nextion: tJam.txt=\"%s\" wifi=%d", jam, wifi_connected ? 1 : 0);
     }
 }
 
@@ -2064,7 +2064,7 @@ static void apply_node_list_response(cJSON *root) {
     }
 
     lcd_store_save_nodes(s_nodes, s_node_count);
-    ESP_LOGI(TAG, "Node list dari gateway disimpan: %d node", s_node_count);
+    ESP_LOGD(TAG, "Node list dari gateway disimpan: %d node", s_node_count);
 
     cJSON *jcomplete = cJSON_GetObjectItem(root, "complete");
     if (cJSON_IsBool(jcomplete) && !cJSON_IsTrue(jcomplete)) {
@@ -2281,7 +2281,7 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
         radio_link_add_peer(s_gw_mac);
         restore_known_local_peers();
         
-        ESP_LOGI(TAG, "Berhasil Pairing ke Gateway di Channel %d!", s_current_channel);
+        ESP_LOGD(TAG, "Berhasil Pairing ke Gateway di Channel %d!", s_current_channel);
         nextion_log("Terkoneksi ke GW!");
         request_room_name_from_gateway();
         request_node_list_from_gateway();
@@ -2444,7 +2444,7 @@ static void on_nextion_touch(uint8_t page, uint8_t component, bool pressed) {
 }
 
 static void on_nextion_str(const char *str) {
-    ESP_LOGI(TAG, "Parsing Nextion String: %s", str);
+    ESP_LOGD(TAG, "Parsing Nextion String: %s", str);
 
     const char *cmd_str = str;
     while (*cmd_str == ' ' || *cmd_str == '\t' || *cmd_str == '\r' || *cmd_str == '\n' || *cmd_str == '"') cmd_str++;
@@ -2817,7 +2817,7 @@ static void on_nextion_str(const char *str) {
         } else {
             char *msg = cJSON_PrintUnformatted(cmd);
             if (msg) {
-                ESP_LOGI(TAG, "Sending JSON to Gateway: %s", msg);
+                ESP_LOGD(TAG, "Sending JSON to Gateway: %s", msg);
                 if (is_urgent_control_json(cmd)) {
                     radio_link_send_urgent(s_gw_mac, msg);
                 } else {
@@ -2859,7 +2859,7 @@ static void lcd_tick_task(void *arg) {
             if (s_gw_pairing_mode) {
                 s_current_channel++;
                 if (s_current_channel > 13) s_current_channel = 1;
-                ESP_LOGI(TAG, "Mencari gateway di channel %d...", s_current_channel);
+                ESP_LOGD(TAG, "Mencari gateway di channel %d...", s_current_channel);
                 radio_link_restart(s_current_channel);
                 radio_link_add_peer(bcast);
                 vTaskDelay(pdMS_TO_TICKS(100)); // Beri waktu chip radio mengunci frekuensi
@@ -2903,7 +2903,7 @@ static void lcd_pairing_button_task(void *arg) {
     uint32_t press_start_ms = 0;
     bool action_triggered = false;
 
-    ESP_LOGI(TAG, "GPIO%d pairing button ready", LCD_PAIRING_BUTTON_GPIO);
+    ESP_LOGD(TAG, "GPIO%d pairing button ready", LCD_PAIRING_BUTTON_GPIO);
 
     while (1) {
         bool pressed = gpio_get_level(LCD_PAIRING_BUTTON_GPIO) == 0;
@@ -2959,16 +2959,16 @@ void lcd_logic_init(bool integrated_gateway) {
     radio_link_add_peer(bcast);
 
     if (s_integrated_gateway) {
-        ESP_LOGI(TAG, "Mode integrated: LCD memakai gateway lokal.");
+        ESP_LOGD(TAG, "Mode integrated: LCD memakai gateway lokal.");
     } else if (lcd_store_load_gw_mac(s_gw_mac)) {
         s_gw_paired = true;
         radio_link_add_peer(s_gw_mac);
-        ESP_LOGI(TAG, "Gateway MAC loaded dari NVS. Sudah terhubung.");
+        ESP_LOGD(TAG, "Gateway MAC loaded dari NVS. Sudah terhubung.");
         send_hello_packet();
     } else {
         s_gw_pairing_mode = true;
         s_gw_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(120000);
-        ESP_LOGI(TAG, "Gateway MAC tidak ditemukan. Masuk mode pairing 2 menit.");
+        ESP_LOGD(TAG, "Gateway MAC tidak ditemukan. Masuk mode pairing 2 menit.");
     }
 
     for (int i = 0; i < s_node_count; i++) {
@@ -3010,5 +3010,5 @@ void lcd_logic_init(bool integrated_gateway) {
     xTaskCreate(lcd_tick_task, "lcd_tick", 4096, NULL, 5, NULL);
     xTaskCreate(lcd_pairing_button_task, "lcd_pair_btn", LCD_PAIRING_BUTTON_STACK, NULL, 5, NULL);
     
-    ESP_LOGI(TAG, "lcd logic initialized");
+    ESP_LOGD(TAG, "lcd logic initialized");
 }

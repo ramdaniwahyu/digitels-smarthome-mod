@@ -51,7 +51,7 @@ static const char *reset_reason_name(esp_reset_reason_t reason)
 static void hmi_log_bridge(const char *msg)
 {
     if (msg && msg[0] != '\0') {
-        ESP_LOGI("hmi", "%s", msg);
+        ESP_LOGD("hmi", "%s", msg);
         lcd_logic_post_log(msg);
     }
 }
@@ -70,7 +70,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
         uint8_t primary;
         wifi_second_chan_t second;
         if (esp_wifi_get_channel(&primary, &second) == ESP_OK) {
-            ESP_LOGI(TAG, "WiFi connected on channel %u", primary);
+            ESP_LOGD(TAG, "WiFi connected on channel %u", primary);
             if (primary != s_current_gw_channel) {
                 s_current_gw_channel = primary;
                 if (radio_link_restart(primary)) {
@@ -90,7 +90,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
         gw_sync_set_wifi_connected(true);
         ip_event_got_ip_t *event = (ip_event_got_ip_t *)event_data;
-        ESP_LOGI(TAG, "IP " IPSTR, IP2STR(&event->ip_info.ip));
+        ESP_LOGD(TAG, "IP " IPSTR, IP2STR(&event->ip_info.ip));
         gw_sync_send_time_to_lcds();
         gw_mqtt_start();
     }
@@ -156,20 +156,20 @@ void app_main(void)
     digitels_runtime_config_t cfg;
 
     digitels_power_watchdog_start();
-    ESP_LOGI(TAG, "boot reset_reason=%s(%d)",
+    ESP_LOGD(TAG, "boot reset_reason=%s(%d)",
              reset_reason_name(esp_reset_reason()), esp_reset_reason());
     esp_ota_mark_app_valid_cancel_rollback();
 
 #if CONFIG_DIGITELS_ROLE_LCD_GATEWAY
     digitels_config_load(&cfg, DIGITELS_DEVICE_GATEWAY);
-    ESP_LOGI(TAG, "role=LCD_GATEWAY lamps=%d/%d",
+    ESP_LOGD(TAG, "role=LCD_GATEWAY lamps=%d/%d",
              lamp_catalog_count(), lamp_catalog_capacity());
     gateway_capability_start(&cfg);
     lcd_logic_init(true);
     digitels_config_console_start(DIGITELS_DEVICE_GATEWAY);
 #elif CONFIG_DIGITELS_ROLE_LCD_NODE
     digitels_config_load(&cfg, DIGITELS_DEVICE_LCD);
-    ESP_LOGI(TAG, "role=LCD_NODE lamps=%d/%d",
+    ESP_LOGD(TAG, "role=LCD_NODE lamps=%d/%d",
              lamp_catalog_count(), lamp_catalog_capacity());
     crypto_port_init(cfg.aes_key);
     lcd_logic_init(false);

@@ -36,6 +36,8 @@
 #define LCD_ACK_RETRY_MAX 3
 #define LCD_SLIDER_THROTTLE_MS 120
 #define LCD_GATEWAY_LINK_TIMEOUT_MS 6000UL
+#define LCD_STORE_SAVE_DEFER_MS 1500UL
+#define LCD_NODE_LIST_REQUEST_MIN_MS 10000UL
 #define HMI_CMD_LAMP_BASE 100
 #define HMI_CMD_GROUP_BASE 200
 #define WIFI_ICON_PIC_OFF 14
@@ -90,6 +92,11 @@ static bool s_nextion_ready = false;
 static bool s_integrated_gateway = false;
 static uint32_t s_last_hello_ms = 0;
 static uint32_t s_last_gateway_rx_ms = 0;
+static uint32_t s_last_node_list_request_ms = 0;
+static bool s_nodes_dirty = false;
+static uint32_t s_nodes_dirty_since_ms = 0;
+static bool s_routes_dirty = false;
+static uint32_t s_routes_dirty_since_ms = 0;
 
 typedef struct {
     char url[256];
@@ -417,7 +424,31 @@ static int find_node_by_role_id(const char *role, int node_id) {
 }
 
 static void save_node_registry(void) {
-    lcd_store_save_nodes(s_nodes, s_node_count);
+    s_nodes_dirty = true;
+    s_nodes_dirty_since_ms = radio_link_now_ms();
+}
+
+static void mark_routes_dirty(void) {
+    s_routes_dirty = true;
+    s_routes_dirty_since_ms = radio_link_now_ms();
+}
+
+static void flush_persistent_cache_if_due(bool force) {
+    uint32_t now = radio_link_now_ms();
+
+    if (s_nodes_dirty &&
+        (force || (now - s_nodes_dirty_since_ms) >= LCD_STORE_SAVE_DEFER_MS)) {
+        lcd_store_save_nodes(s_nodes, s_node_count);
+        s_nodes_dirty = false;
+        ESP_LOGD(TAG, "Registry node disimpan permanen: %d node", s_node_count);
+    }
+
+    if (s_routes_dirty &&
+        (force || (now - s_routes_dirty_since_ms) >= LCD_STORE_SAVE_DEFER_MS)) {
+        lcd_store_save_routes(s_routes, MAX_LAMPS);
+        s_routes_dirty = false;
+        ESP_LOGD(TAG, "Mapping lampu disimpan permanen");
+    }
 }
 
 static void restore_known_local_peers(void) {
@@ -484,7 +515,7 @@ static void lcd_packet_log(const char *stage, uint16_t id, bool ok, uint8_t retr
         snprintf(msg, sizeof(msg), "%s %s | id=%u | r=%u",
                  code, name, (unsigned)id, (unsigned)retry);
     }
-    if (ok) ESP_LOGI(TAG, "%s", msg);
+    if (ok) ESP_LOGD(TAG, "%s", msg);
     else ESP_LOGW(TAG, "%s", msg);
     nextion_log(msg);
 }
@@ -890,7 +921,7 @@ static bool start_nextion_ota_from_json(cJSON *root) {
 
     cJSON *jid = cJSON_GetObjectItem(root, "id");
     if (cJSON_IsNumber(jid) && jid->valueint != lcd_node_id()) {
-        ESP_LOGI(TAG, "Nextion OTA ignored target=%d local=%d", jid->valueint, lcd_node_id());
+        ESP_LOGD(TAG, "Nextion OTA ignored target=%d local=%d", jid->valueint, lcd_node_id());
         return false;
     }
 
@@ -974,7 +1005,7 @@ static void register_or_update_node(const uint8_t *mac, const char *role, int no
     radio_link_add_peer(mac);
     save_node_registry();
 
-    ESP_LOGI(TAG, "Node lokal role=%s id=%d mac=%02X:%02X:%02X:%02X:%02X:%02X",
+    ESP_LOGD(TAG, "Node lokal role=%s id=%d mac=%02X:%02X:%02X:%02X:%02X:%02X",
              role, node_id, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 }
 
@@ -996,7 +1027,8 @@ static void update_room_name_display(const char *name) {
 
 static void clear_all_local_maps(void) {
     memset(s_routes, 0, sizeof(s_routes));
-    lcd_store_save_routes(s_routes, MAX_LAMPS);
+    mark_routes_dirty();
+    flush_persistent_cache_if_due(true);
     clear_map_fields_display();
 
     for (int lamp = 0; lamp < MAX_LAMPS; lamp++) {
@@ -1007,12 +1039,21 @@ static void clear_all_local_maps(void) {
     }
 }
 
+static bool has_cached_routes(void) {
+    for (int lamp = 0; lamp < MAX_LAMPS; lamp++) {
+        if (lamp_catalog_is_active(lamp) && s_routes[lamp].assigned) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void load_routes_from_integrated_gateway(void) {
     lamp_route_t *gw_routes = gw_lamp_routes();
     if (!gw_routes) return;
 
     memcpy(s_routes, gw_routes, sizeof(s_routes));
-    lcd_store_save_routes(s_routes, MAX_LAMPS);
+    mark_routes_dirty();
 }
 
 static void load_nodes_from_integrated_gateway(void) {
@@ -1026,7 +1067,7 @@ static void load_nodes_from_integrated_gateway(void) {
         radio_link_add_peer(n->mac);
     }
 
-    lcd_store_save_nodes(s_nodes, s_node_count);
+    save_node_registry();
 }
 
 static void request_room_name_from_gateway(void) {
@@ -1062,6 +1103,13 @@ static void request_node_list_from_gateway(void) {
     }
 
     if (!s_gw_paired) return;
+
+    uint32_t now = radio_link_now_ms();
+    if (s_last_node_list_request_ms != 0 &&
+        (now - s_last_node_list_request_ms) < LCD_NODE_LIST_REQUEST_MIN_MS) {
+        return;
+    }
+    s_last_node_list_request_ms = now;
 
     cJSON *cmd = cJSON_CreateObject();
     cJSON_AddStringToObject(cmd, "type", "cfg");
@@ -1101,7 +1149,7 @@ static void request_lamp_map_from_gateway(int lamp_id, bool show_on_response) {
         if (!gw_routes) return;
 
         s_routes[lamp_id] = gw_routes[lamp_id];
-        lcd_store_save_routes(s_routes, MAX_LAMPS);
+        mark_routes_dirty();
 
         if (show_on_response) {
             if (s_routes[lamp_id].assigned) {
@@ -1854,7 +1902,7 @@ static void start_gateway_pairing_from_lcd(void) {
     s_node_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(120000);
     gw_protocol_request_pairing(true);
     nextion_log("Pairing dibuka");
-    ESP_LOGI(TAG, "GPIO0: mode gateway membuka pairing node/LCD selama 2 menit");
+    ESP_LOGD(TAG, "GPIO0: mode gateway membuka pairing node/LCD selama 2 menit");
 }
 
 static void start_lcd_gateway_search_from_button(void) {
@@ -1872,7 +1920,7 @@ static void start_lcd_gateway_search_from_button(void) {
     send_hello_packet();
 
     nextion_log("Mencari GW...");
-    ESP_LOGI(TAG, "GPIO0: mode LCD node mencari gateway selama 2 menit");
+    ESP_LOGD(TAG, "GPIO0: mode LCD node mencari gateway selama 2 menit");
 }
 
 static void trigger_pairing_from_button(void) {
@@ -1941,7 +1989,7 @@ void lcd_logic_show_time(bool gateway_connected) {
     if (strcmp(last_logged_jam, jam) != 0) {
         strncpy(last_logged_jam, jam, sizeof(last_logged_jam) - 1);
         last_logged_jam[sizeof(last_logged_jam) - 1] = '\0';
-        ESP_LOGI(TAG, "Update jam Nextion: tJam.txt=\"%s\" gateway_link=%d", jam, gateway_connected ? 1 : 0);
+        ESP_LOGD(TAG, "Update jam Nextion: tJam.txt=\"%s\" gateway_link=%d", jam, gateway_connected ? 1 : 0);
     }
 }
 
@@ -2006,7 +2054,7 @@ static void apply_lamp_map_response(cJSON *root) {
             s_routes[lamp].pin = jpin->valueint;
             s_routes[lamp].group_id = jgrp->valueint;
             if (cJSON_IsNumber(jstate)) s_routes[lamp].last_state = jstate->valueint;
-            lcd_store_save_routes(s_routes, MAX_LAMPS);
+            mark_routes_dirty();
             sync_all_hmi_state();
 
             if (show) {
@@ -2017,7 +2065,7 @@ static void apply_lamp_map_response(cJSON *root) {
         }
     } else {
         memset(&s_routes[lamp], 0, sizeof(lamp_route_t));
-        lcd_store_save_routes(s_routes, MAX_LAMPS);
+        mark_routes_dirty();
         sync_all_hmi_state();
 
         if (show) {
@@ -2096,14 +2144,19 @@ static void apply_node_list_response(cJSON *root) {
         if (entry->active) radio_link_add_peer(entry->mac);
     }
 
-    lcd_store_save_nodes(s_nodes, s_node_count);
     cJSON *jindex = cJSON_GetObjectItem(root, "index");
     cJSON *jtotal = cJSON_GetObjectItem(root, "total");
+    cJSON *jdone = cJSON_GetObjectItem(root, "done");
+    bool chunk_done = !chunked || (cJSON_IsBool(jdone) && cJSON_IsTrue(jdone));
+    save_node_registry();
+    if (chunk_done) {
+        flush_persistent_cache_if_due(true);
+    }
     if (chunked && cJSON_IsNumber(jindex) && cJSON_IsNumber(jtotal)) {
-        ESP_LOGI(TAG, "Node list chunk %d/%d disimpan, total lokal=%d",
+        ESP_LOGD(TAG, "Node list chunk %d/%d disimpan, total lokal=%d",
                  jindex->valueint + 1, jtotal->valueint, s_node_count);
     } else {
-        ESP_LOGI(TAG, "Node list dari gateway disimpan: %d node", s_node_count);
+        ESP_LOGD(TAG, "Node list dari gateway disimpan: %d node", s_node_count);
     }
 
     cJSON *jcomplete = cJSON_GetObjectItem(root, "complete");
@@ -2325,7 +2378,7 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
         radio_link_add_peer(s_gw_mac);
         restore_known_local_peers();
         
-        ESP_LOGI(TAG, "Berhasil Pairing ke Gateway di Channel %d!", s_current_channel);
+        ESP_LOGD(TAG, "Berhasil Pairing ke Gateway di Channel %d!", s_current_channel);
         nextion_log("Terkoneksi ke GW!");
         request_room_name_from_gateway();
         request_node_list_from_gateway();
@@ -2484,7 +2537,7 @@ static void on_nextion_touch(uint8_t page, uint8_t component, bool pressed) {
 }
 
 static void on_nextion_str(const char *str) {
-    ESP_LOGI(TAG, "Parsing Nextion String: %s", str);
+    ESP_LOGD(TAG, "Parsing Nextion String: %s", str);
 
     const char *cmd_str = str;
     while (*cmd_str == ' ' || *cmd_str == '\t' || *cmd_str == '\r' || *cmd_str == '\n' || *cmd_str == '"') cmd_str++;
@@ -2819,7 +2872,8 @@ static void on_nextion_str(const char *str) {
                 s_routes[lamp].node_id = atoi(node);
                 s_routes[lamp].pin = atoi(pin);
                 s_routes[lamp].group_id = group_id;
-                lcd_store_save_routes(s_routes, MAX_LAMPS);
+                mark_routes_dirty();
+                flush_persistent_cache_if_due(true);
                 sync_route_to_gateway(lamp);
                 update_selected_map_lamp_display(lamp);
                 update_map_fields_display(s_routes[lamp].role, s_routes[lamp].node_id, s_routes[lamp].pin, s_routes[lamp].group_id);
@@ -2833,7 +2887,8 @@ static void on_nextion_str(const char *str) {
             handled = true;
             if (lamp >= 0 && lamp < MAX_LAMPS) {
                 memset(&s_routes[lamp], 0, sizeof(lamp_route_t));
-                lcd_store_save_routes(s_routes, MAX_LAMPS);
+                mark_routes_dirty();
+                flush_persistent_cache_if_due(true);
                 sync_route_to_gateway(lamp);
                 if (s_selected_map_lamp == lamp) clear_map_fields_display();
                 nextion_log("Map lokal dihapus");
@@ -2857,7 +2912,7 @@ static void on_nextion_str(const char *str) {
         } else {
             char *msg = cJSON_PrintUnformatted(cmd);
             if (msg) {
-                ESP_LOGI(TAG, "Sending JSON to Gateway: %s", msg);
+                ESP_LOGD(TAG, "Sending JSON to Gateway: %s", msg);
                 if (is_urgent_control_json(cmd)) {
                     radio_link_send_urgent(s_gw_mac, msg);
                 } else {
@@ -2879,6 +2934,7 @@ static void lcd_tick_task(void *arg) {
 
     while (1) {
         retry_pending_tick();
+        flush_persistent_cache_if_due(false);
         digitels_power_watchdog_set_pairing_indicator(s_gw_pairing_mode || s_node_pairing_mode);
 
         if (s_integrated_gateway) {
@@ -2899,7 +2955,7 @@ static void lcd_tick_task(void *arg) {
             if (s_gw_pairing_mode) {
                 s_current_channel++;
                 if (s_current_channel > 13) s_current_channel = 1;
-                ESP_LOGI(TAG, "Mencari gateway di channel %d...", s_current_channel);
+                ESP_LOGD(TAG, "Mencari gateway di channel %d...", s_current_channel);
                 radio_link_restart(s_current_channel);
                 radio_link_add_peer(bcast);
                 vTaskDelay(pdMS_TO_TICKS(100)); // Beri waktu chip radio mengunci frekuensi
@@ -2943,7 +2999,7 @@ static void lcd_pairing_button_task(void *arg) {
     uint32_t press_start_ms = 0;
     bool action_triggered = false;
 
-    ESP_LOGI(TAG, "GPIO%d pairing button ready", LCD_PAIRING_BUTTON_GPIO);
+    ESP_LOGD(TAG, "GPIO%d pairing button ready", LCD_PAIRING_BUTTON_GPIO);
 
     while (1) {
         bool pressed = gpio_get_level(LCD_PAIRING_BUTTON_GPIO) == 0;
@@ -2999,16 +3055,16 @@ void lcd_logic_init(bool integrated_gateway) {
     radio_link_add_peer(bcast);
 
     if (s_integrated_gateway) {
-        ESP_LOGI(TAG, "Mode integrated: LCD memakai gateway lokal.");
+        ESP_LOGD(TAG, "Mode integrated: LCD memakai gateway lokal.");
     } else if (lcd_store_load_gw_mac(s_gw_mac)) {
         s_gw_paired = true;
         radio_link_add_peer(s_gw_mac);
-        ESP_LOGI(TAG, "Gateway MAC loaded dari NVS. Sudah terhubung.");
+        ESP_LOGD(TAG, "Gateway MAC loaded dari NVS. Sudah terhubung.");
         send_hello_packet();
     } else {
         s_gw_pairing_mode = true;
         s_gw_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(120000);
-        ESP_LOGI(TAG, "Gateway MAC tidak ditemukan. Masuk mode pairing 2 menit.");
+        ESP_LOGD(TAG, "Gateway MAC tidak ditemukan. Masuk mode pairing 2 menit.");
     }
 
     for (int i = 0; i < s_node_count; i++) {
@@ -3036,8 +3092,12 @@ void lcd_logic_init(bool integrated_gateway) {
     }
 
     request_room_name_from_gateway();
-    request_node_list_from_gateway();
-    request_all_lamp_maps_from_gateway();
+    if (s_node_count == 0) {
+        request_node_list_from_gateway();
+    }
+    if (!has_cached_routes()) {
+        request_all_lamp_maps_from_gateway();
+    }
 
     digitels_ota_context_t ota_ctx = {
         .role = DIGITELS_DEVICE_LCD,
@@ -3050,5 +3110,5 @@ void lcd_logic_init(bool integrated_gateway) {
     xTaskCreate(lcd_tick_task, "lcd_tick", 4096, NULL, 5, NULL);
     xTaskCreate(lcd_pairing_button_task, "lcd_pair_btn", LCD_PAIRING_BUTTON_STACK, NULL, 5, NULL);
     
-    ESP_LOGI(TAG, "lcd logic initialized");
+    ESP_LOGD(TAG, "lcd logic initialized");
 }

@@ -768,7 +768,7 @@ static void handle_mqtt_room_name(const char *payload) {
     }
 
     gw_store_save_room_name(room_name);
-    ESP_LOGI(TAG, "Room name updated to: %s", room_name);
+    ESP_LOGD(TAG, "Room name updated to: %s", room_name);
     mqtt_subscribe_room_topics();
     mqtt_publish_room_name_state(room_name);
     if (strcmp(old_base, MQTT_LEGACY_BASE_TOPIC) == 0) {
@@ -791,7 +791,7 @@ static bool handle_mqtt_provisioning_config(const char *topic, const char *paylo
     cJSON *jroom = cJSON_GetObjectItem(root, "room_name");
     if (cJSON_IsString(jbase) && jbase->valuestring && jbase->valuestring[0] != '\0') {
         gw_store_save_base_topic(jbase->valuestring);
-        ESP_LOGI(TAG, "Provisioning base_topic tersimpan: %s", jbase->valuestring);
+        ESP_LOGD(TAG, "Provisioning base_topic tersimpan: %s", jbase->valuestring);
     }
     if (cJSON_IsString(jroom) && jroom->valuestring && jroom->valuestring[0] != '\0') {
         gw_store_save_room_name(jroom->valuestring);
@@ -835,7 +835,7 @@ static void handle_mqtt_map_lamp(int lamp_id, const char *action, const char *pa
         gw_routes_save_to_store();
         gw_routes_unlock();
 
-        ESP_LOGI(TAG, "Lampu Virtual %d di-mapping ke %s Node %d Pin %d", lamp_id, route_role, route_node_id, route_pin);
+        ESP_LOGD(TAG, "Lampu Virtual %d di-mapping ke %s Node %d Pin %d", lamp_id, route_role, route_node_id, route_pin);
         request_node_status_from_mqtt_map(route_role, route_node_id);
         cJSON_Delete(d);
         gw_protocol_broadcast_lamp_map(lamp_id);
@@ -843,7 +843,7 @@ static void handle_mqtt_map_lamp(int lamp_id, const char *action, const char *pa
     } else if (strcmp(action, "clear") == 0) {
         gw_routes_lock();
         memset(&routes[lamp_id], 0, sizeof(lamp_route_t));
-        ESP_LOGI(TAG, "Mapping Lampu Virtual %d dihapus", lamp_id);
+        ESP_LOGD(TAG, "Mapping Lampu Virtual %d dihapus", lamp_id);
         gw_routes_save_to_store();
         gw_routes_unlock();
         gw_protocol_broadcast_lamp_map(lamp_id);
@@ -920,7 +920,7 @@ static void process_mqtt_command(const char *topic, const char *payload) {
     mqtt_base_topic(room_base, sizeof(room_base));
     bool using_default_topic = strcmp(room_base, MQTT_LEGACY_BASE_TOPIC) == 0;
 
-    ESP_LOGI(TAG, "MQTT RX topic=%s base=%s", topic, room_base);
+    ESP_LOGD(TAG, "MQTT RX topic=%s base=%s", topic, room_base);
 
     const char *suffix = mqtt_cmd_suffix_for_base(topic, room_base);
     if (!suffix && using_default_topic) {
@@ -1115,7 +1115,7 @@ static void mqtt_subscribe_room_topics(void) {
     if (configured_topic[0] == '\0') {
         snprintf(sub_topic, sizeof(sub_topic), MQTT_PROVISION_ROOT "/%s/cmd/config", mac);
         esp_mqtt_client_subscribe(s_mqtt, sub_topic, 1);
-        ESP_LOGI(TAG, "Subscribed provisioning topic: %s", sub_topic);
+        ESP_LOGD(TAG, "Subscribed provisioning topic: %s", sub_topic);
         return;
     } else {
         snprintf(sub_topic, sizeof(sub_topic), MQTT_PROVISION_ROOT "/%s/cmd/config", mac);
@@ -1124,7 +1124,7 @@ static void mqtt_subscribe_room_topics(void) {
 
     snprintf(sub_topic, sizeof(sub_topic), "%s/%s/#", room_base, MQTT_CMD_TOPIC);
     esp_mqtt_client_subscribe(s_mqtt, sub_topic, 0);
-    ESP_LOGI(TAG, "Subscribed room topic: %s", sub_topic);
+    ESP_LOGD(TAG, "Subscribed room topic: %s", sub_topic);
 
     if (strcmp(room_base, MQTT_LEGACY_BASE_TOPIC) == 0) {
         esp_mqtt_client_subscribe(s_mqtt, MQTT_LEGACY_GATEWAY_TOPIC "/cmd/gateway/pair/start", 0);
@@ -1149,7 +1149,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
     switch ((esp_mqtt_event_id_t)event_id) {
         case MQTT_EVENT_CONNECTED: {
             s_mqtt_connected = true;
-            ESP_LOGI(TAG, "MQTT connected");
+            ESP_LOGD(TAG, "MQTT connected");
             mqtt_subscribe_room_topics();
             if (gateway_has_base_topic()) {
                 char room_name[64];
@@ -1196,7 +1196,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
 }
 
 void gw_mqtt_init(void) {
-    ESP_LOGI(TAG, "MQTT broker URI: %s", MQTT_URI);
+    ESP_LOGD(TAG, "MQTT broker URI: %s", MQTT_URI);
     esp_mqtt_client_config_t cfg = {
         .broker.address.uri = MQTT_URI,
     };

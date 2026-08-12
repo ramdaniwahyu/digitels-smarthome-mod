@@ -92,12 +92,14 @@ static bool send_set_command_to_node(const char *role, int node_id, const int *p
     cJSON_AddNumberToObject(root, "v", value);
 
     bool ok = gw_protocol_send_json_with_ack(node->mac, root);
-    ESP_LOGI(TAG, "Kirim route role=%s node=%d pins=%d value=%d ke %02X:%02X:%02X:%02X:%02X:%02X ok=%d",
+    ESP_LOGD(TAG, "Kirim route role=%s node=%d pins=%d value=%d ke %02X:%02X:%02X:%02X:%02X:%02X ok=%d",
              role, node_id, pin_count, value,
              node->mac[0], node->mac[1], node->mac[2], node->mac[3], node->mac[4], node->mac[5],
              ok ? 1 : 0);
-    gw_protocol_hmi_logf("Kirim %s:%d pin=%d v=%d %s",
-                         role, node_id, pin_count, value, ok ? "OK" : "GAGAL");
+    if (!ok) {
+        gw_protocol_hmi_logf("Kirim %s:%d pin=%d v=%d GAGAL",
+                             role, node_id, pin_count, value);
+    }
     cJSON_Delete(root);
     return ok;
 }
@@ -175,9 +177,9 @@ bool gw_control_lamp_virtual(int lamp_id, int value) {
     gw_routes_unlock();
 
     bool ok = send_set_command_to_node(role, node_id, &pin, 1, value);
-    ESP_LOGI(TAG, "Control lamp=%d role=%s node=%d pin=%d value=%d ok=%d",
+    ESP_LOGD(TAG, "Control lamp=%d role=%s node=%d pin=%d value=%d ok=%d",
              lamp_id, role, node_id, pin, value, ok ? 1 : 0);
-    gw_protocol_hmi_logf("Control lamp %d %s", lamp_id, ok ? "OK" : "GAGAL");
+    if (!ok) gw_protocol_hmi_logf("Control lamp %d GAGAL", lamp_id);
 
     if (ok) {
         gw_routes_lock();
@@ -242,7 +244,7 @@ bool gw_control_group(int group_id, int value) {
     }
     gw_routes_unlock();
 
-    ESP_LOGI(TAG, "Control group=%d value=%d resolved=%d batches=%d pins=%d",
+    ESP_LOGD(TAG, "Control group=%d value=%d resolved=%d batches=%d pins=%d",
              group_id, value, resolved_value, batch_count, batch_pin_total);
     if (batch_count == 0) {
         ESP_LOGW(TAG, "Group %d tidak punya route aktif", group_id);
@@ -264,8 +266,8 @@ bool gw_control_group(int group_id, int value) {
         }
     }
 
-    ESP_LOGI(TAG, "Control group=%d result=%s", group_id, any_sent ? "OK" : "GAGAL");
-    gw_protocol_hmi_logf("Control group %d %s", group_id, any_sent ? "OK" : "GAGAL");
+    ESP_LOGD(TAG, "Control group=%d result=%s", group_id, any_sent ? "OK" : "GAGAL");
+    if (!any_sent) gw_protocol_hmi_logf("Control group %d GAGAL", group_id);
     return any_sent;
 }
 

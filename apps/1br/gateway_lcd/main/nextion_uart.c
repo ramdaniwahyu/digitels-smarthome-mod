@@ -42,7 +42,7 @@ static void dispatch_ascii(uint8_t *data, int *buffer_index) {
     if (*buffer_index <= 0) return;
     data[*buffer_index] = '\0';
     if (s_str_cb && is_printable_ascii_string(data, *buffer_index) && should_dispatch_ascii((char *)data)) {
-        ESP_LOGI(TAG, "String received: %s", (char *)data);
+        ESP_LOGD(TAG, "String received: %s", (char *)data);
         s_str_cb((char *)data);
     }
     *buffer_index = 0;
@@ -79,14 +79,14 @@ static void nextion_rx_task(void *arg) {
                     uint8_t comp = data[2];
                     bool pressed = (data[3] == 0x01);
                     
-                    ESP_LOGI(TAG, "Touch event: Page %d, Component %d, State %d", page, comp, pressed);
+                    ESP_LOGD(TAG, "Touch event: Page %d, Component %d, State %d", page, comp, pressed);
                     if (s_touch_cb) {
                         s_touch_cb(page, comp, pressed);
                     }
                 } else if (buffer_index >= 5 && data[0] == 0x66) {
                     // Page ID event from Nextion "sendme": 0x66 <page> 0xFF 0xFF 0xFF
                     uint8_t page = data[1];
-                    ESP_LOGI(TAG, "Page event: Page %d", page);
+                    ESP_LOGD(TAG, "Page event: Page %d", page);
                     if (s_touch_cb) {
                         s_touch_cb(page, 0xFF, true);
                     }
@@ -94,7 +94,7 @@ static void nextion_rx_task(void *arg) {
                     // Cek apakah ini string ASCII biasa (dikirim dari printh atau prints)
                     data[buffer_index - 3] = '\0'; // Null terminator menggantikan 0xFF pertama
                     if (s_str_cb && is_printable_ascii_string(data, buffer_index - 3) && should_dispatch_ascii((char *)data)) {
-                        ESP_LOGI(TAG, "String received: %s", (char *)data);
+                        ESP_LOGD(TAG, "String received: %s", (char *)data);
                         s_str_cb((char *)data);
                     }
                 }
@@ -133,7 +133,7 @@ bool nextion_init(int tx_pin, int rx_pin, nextion_touch_cb_t touch_cb, nextion_s
 
     xTaskCreate(nextion_rx_task, "nextion_rx", 4096, NULL, 5, NULL);
     
-    ESP_LOGI(TAG, "Nextion UART initialized on TX=%d, RX=%d", tx_pin, rx_pin);
+    ESP_LOGD(TAG, "Nextion UART initialized on TX=%d, RX=%d", tx_pin, rx_pin);
     return true;
 }
 

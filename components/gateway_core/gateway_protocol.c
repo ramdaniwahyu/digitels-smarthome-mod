@@ -200,6 +200,11 @@ static void build_coalesce_key(cJSON *root, char *out, size_t out_sz) {
 
 static void log_packet_status(const char *stage, uint16_t id, const uint8_t *mac,
                               bool ok, uint8_t retry, const char *summary) {
+    if (ok && retry == 0 &&
+        (!stage || strcmp(stage, "sent") == 0 || strcmp(stage, "acked") == 0)) {
+        return;
+    }
+
     char mac_text[18] = "-";
     if (mac) {
         snprintf(mac_text, sizeof(mac_text), "%02X:%02X:%02X:%02X:%02X:%02X",
@@ -583,7 +588,7 @@ static void log_pairing_summary(const char *reason) {
         }
     }
 
-    ESP_LOGI(TAG, "PAIRING %s: dimmer=%d/%d relay=%d/%d missing=%s",
+    ESP_LOGD(TAG, "PAIRING %s: dimmer=%d/%d relay=%d/%d missing=%s",
              reason ? reason : "status",
              dimmer_paired, DIGITELS_EXPECTED_DIMMER_NODES,
              relay_paired, DIGITELS_EXPECTED_RELAY_NODES,
@@ -600,7 +605,7 @@ static void log_pairing_summary(const char *reason) {
 
         char mac_text[18];
         mac_to_text(n->mac, mac_text, sizeof(mac_text));
-        ESP_LOGI(TAG, "PAIRING node[%d] role=%s id=%d active=%d mac=%s",
+        ESP_LOGD(TAG, "PAIRING node[%d] role=%s id=%d active=%d mac=%s",
                  i, n->role, n->node_id, n->active ? 1 : 0, mac_text);
     }
 }
@@ -1234,7 +1239,7 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
                 gw_register_or_update_node(mac, jrole->valuestring, jnode->valueint);
                 radio_link_add_peer(mac);
                 send_req_to_node(mac, jrole->valuestring, jnode->valueint);
-                ESP_LOGI(TAG, "PAIRING hello diterima role=%s id=%d mac=%s known_mac=%d known_slot=%d old_slot_mac=%s pairing_open=%d",
+                ESP_LOGD(TAG, "PAIRING hello diterima role=%s id=%d mac=%s known_mac=%d known_slot=%d old_slot_mac=%s pairing_open=%d",
                          jrole->valuestring,
                          jnode->valueint,
                          mac_text,
@@ -1311,7 +1316,7 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
             send_lamp_map_resp(mac, lamp_id);
             broadcast_lamp_map_resp_to_lcds(lamp_id, mac);
             gw_mqtt_publish_lamp_map_state(lamp_id);
-            ESP_LOGI(TAG, "Route cache dari LCD lamp=%d assigned=%d", lamp_id, assigned ? 1 : 0);
+            ESP_LOGD(TAG, "Route cache dari LCD lamp=%d assigned=%d", lamp_id, assigned ? 1 : 0);
         }
 
         cJSON_Delete(root);
@@ -1336,10 +1341,12 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
             } else if (strcmp(jtarget->valuestring, "group") == 0) {
                 ok = gw_control_group(jid->valueint, jval->valueint);
             }
-            ESP_LOGI(TAG, "Control dari LCD target=%s id=%d value=%d result=%s",
+            ESP_LOGD(TAG, "Control dari LCD target=%s id=%d value=%d result=%s",
                      jtarget->valuestring, jid->valueint, jval->valueint, ok ? "OK" : "GAGAL");
-            gw_protocol_hmi_logf("LCD control %s:%d %s",
-                                 jtarget->valuestring, jid->valueint, ok ? "OK" : "GAGAL");
+            if (!ok) {
+                gw_protocol_hmi_logf("LCD control %s:%d GAGAL",
+                                     jtarget->valuestring, jid->valueint);
+            }
         }
         cJSON_Delete(root);
         return;
