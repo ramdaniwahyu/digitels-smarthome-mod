@@ -1,0 +1,71 @@
+// ============================================
+// NEXTION HMI CODE - LAMP NAVIGATION (2BR)
+// ============================================
+// lamp_id = order_index (0 to 27)
+// Button component: btPrev, btNext, btSelect
+// Display component: tNamaLampu
+// ============================================
+
+// ---- PREVIOUS BUTTON (btPrev) ----
+if(vaIndex.val>0)
+{
+  vaIndex.val=vaIndex.val-1
+}
+print "CMD:LAMPNAME:",vaIndex.val,"\xFF\xFF\xFF"
+
+// ---- NEXT BUTTON (btNext) ----
+if(vaIndex.val<27)
+{
+  vaIndex.val=vaIndex.val+1
+}
+print "CMD:LAMPNAME:",vaIndex.val,"\xFF\xFF\xFF"
+
+// ---- SELECT BUTTON (btSelect) ----
+print "CMD:MAPSEL:",vaIndex.val,"\xFF\xFF\xFF"
+
+
+// ============================================
+// STANDALONE: Lamp names by lamp_id (0-27)
+// ============================================
+
+// === LIVING (lamp 0-4) ===
+if(vaIndex.val==0)  { tNamaLampu.txt="Entrance" }
+if(vaIndex.val==1)  { tNamaLampu.txt="Living Track" }
+if(vaIndex.val==2)  { tNamaLampu.txt="Living Ceiling" }
+if(vaIndex.val==3)  { tNamaLampu.txt="Living Wall" }
+if(vaIndex.val==4)  { tNamaLampu.txt="Symphony Living" }
+
+// === KITCHEN / DINING (lamp 5-9) ===
+if(vaIndex.val==5)  { tNamaLampu.txt="Living Dining" }
+if(vaIndex.val==6)  { tNamaLampu.txt="Kitchen Track Dining" }
+if(vaIndex.val==7)  { tNamaLampu.txt="Kitchen Pendant" }
+if(vaIndex.val==8)  { tNamaLampu.txt="Kitchen Ceiling" }
+if(vaIndex.val==9)  { tNamaLampu.txt="Kitchen Wall" }
+
+// === BALKON (lamp 10-11) ===
+if(vaIndex.val==10) { tNamaLampu.txt="Balkon Ceiling" }
+if(vaIndex.val==11) { tNamaLampu.txt="Balkon Storage" }
+
+// === MASTER BATH (lamp 12-14) ===
+if(vaIndex.val==12) { tNamaLampu.txt="Master Bath Ceiling" }
+if(vaIndex.val==13) { tNamaLampu.txt="Master Bath Wall" }
+if(vaIndex.val==14) { tNamaLampu.txt="Master Bath Blur" }
+
+// === MASTER BEDROOM (lamp 15-19) ===
+if(vaIndex.val==15) { tNamaLampu.txt="Master Bedroom Ceiling" }
+if(vaIndex.val==16) { tNamaLampu.txt="Master Bedroom Track" }
+if(vaIndex.val==17) { tNamaLampu.txt="Master Bedroom Wall" }
+if(vaIndex.val==18) { tNamaLampu.txt="Master Bedroom Head" }
+if(vaIndex.val==19) { tNamaLampu.txt="Symphony Master Bedroom" }
+
+// === GUEST BATH (lamp 20-22) ===
+if(vaIndex.val==20) { tNamaLampu.txt="Guest Bath Ceiling" }
+if(vaIndex.val==21) { tNamaLampu.txt="Guest Bath Wall" }
+if(vaIndex.val==22) { tNamaLampu.txt="Guest Bath Blur" }
+
+// === GUEST BEDROOM (lamp 23-27) ===
+if(vaIndex.val==23) { tNamaLampu.txt="Guest Bedroom Ceiling" }
+if(vaIndex.val==24) { tNamaLampu.txt="Guest Bedroom Track" }
+if(vaIndex.val==25) { tNamaLampu.txt="Guest Bedroom Wall" }
+if(vaIndex.val==26) { tNamaLampu.txt="Guest Bedroom Head" }
+if(vaIndex.val==27) { tNamaLampu.txt="Symphony Guest Bedroom" }

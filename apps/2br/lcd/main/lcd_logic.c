@@ -93,6 +93,9 @@ static uint32_t s_nodes_dirty_since_ms = 0;
 static bool s_routes_dirty = false;
 static uint32_t s_routes_dirty_since_ms = 0;
 
+// Phase 1-3: Channel change tracking
+static uint32_t s_last_ch_change_seq = 0;
+
 typedef struct {
     char url[256];
     char type[16];
@@ -134,34 +137,47 @@ typedef struct {
 } button_alias_t;
 
 static const button_alias_t s_lamp_aliases[] = {
-    {"LivTrack", "btLivTrack", 0},
-    {"LivCeil", "btLivCeil", 1},
-    {"LivWall", "btLivWall", 2},
-    {"LivEntrance", "btLivEntrance", 24},
-    {"LivSymphony", "btLivSymphony", 25},
-    {"kitDine", "btKitDine", 3},
-    {"KitPend", "btKitPend", 4},
-    {"KitCeil", "btKitCeil", 5},
-    {"KitWall", "btKitWall", 6},
-    {"kitTrack", "btkitTrack", 23},
-    {"BalCeil", "btBalCeil", 7},
-    {"BalStor", "btBalStor", 8},
-    {"MBathCeil", "btMBathCeil", 9},
-    {"MBathWall", "btMBathWall", 10},
-    {"MBathBlur", "btMBathBlur", 11},
-    {"MBedCeil", "btMBedCeil", 12},
-    {"MBedTrack", "btMBedTrack", 13},
-    {"MBedWall", "btMBedWall", 14},
-    {"MBedHead", "btMBedHead", 15},
-    {"GBathCeil", "btGBathCeil", 16},
-    {"GBathWall", "btGBathWall", 17},
-    {"GBathBlur", "btGBathBlur", 18},
-    {"GBedCeil", "btGBedCeil", 19},
-    {"GBedTrack", "btGBedTrack", 20},
-    {"GBedWall", "btGBedWall", 21},
-    {"GBedHead", "btGBedHead", 22},
-    {"GBedSymphony", "btGBedSymphony", 27},
-    {"MBedSymphony", "btMBedSymphony", 26},
+    // === LIVING (Group 0) ===
+    {"Entrance",                  "btEntrance",              0},
+    {"LivTrack",                  "btLivTrack",              1},
+    {"LivCeil",                   "btLivCeil",              2},
+    {"LivWall",                   "btLivWall",              3},
+    {"SymphonyLiving",            "btSymphonyLiving",       4},
+
+    // === KITCHEN / DINING (Group 1) ===
+    {"LivDine",                   "btLivDine",              5},
+    {"KitTrackDining",            "btKitTrackDining",       6},
+    {"KitPend",                   "btKitPend",              7},
+    {"KitCeil",                   "btKitCeil",              8},
+    {"KitWall",                   "btKitWall",              9},
+
+    // === BALKON (Group 2) ===
+    {"BalCeil",                   "btBalCeil",             10},
+    {"BalStor",                   "btBalStor",             11},
+
+    // === MASTER BATH (Group 3) ===
+    {"MBathCeil",                 "btMBathCeil",           12},
+    {"MBathWall",                 "btMBathWall",           13},
+    {"MBathBlur",                 "btMBathBlur",           14},
+
+    // === MASTER BEDROOM (Group 4) ===
+    {"MBedCeil",                  "btMBedCeil",           15},
+    {"MBedTrack",                 "btMBedTrack",           16},
+    {"MBedWall",                  "btMBedWall",           17},
+    {"MBedHead",                  "btMBedHead",           18},
+    {"SymphonyMasterBedroom",     "btSymphonyMasterBedroom",19},
+
+    // === GUEST BATH (Group 5) ===
+    {"GBathCeil",                 "btGBathCeil",          20},
+    {"GBathWall",                 "btGBathWall",          21},
+    {"GBathBlur",                 "btGBathBlur",          22},
+
+    // === GUEST BEDROOM (Group 6) ===
+    {"GBedCeil",                  "btGBedCeil",           23},
+    {"GBedTrack",                 "btGBedTrack",           24},
+    {"GBedWall",                  "btGBedWall",           25},
+    {"GBedHead",                  "btGBedHead",           26},
+    {"SymphonyGuestBedroom",      "btSymphonyGuestBedroom",27},
 };
 
 static const button_alias_t s_group_aliases[] = {
@@ -292,6 +308,23 @@ static int parse_lamp_id(const char *value) {
     int lamp_id = parse_alias_id(s_lamp_aliases, sizeof(s_lamp_aliases) / sizeof(s_lamp_aliases[0]), value);
     if (lamp_id >= 0) return lamp_id;
     return lamp_catalog_find_id(value);
+}
+
+// Konversi order_index (untuk navigasi LCD) <-> lamp_id
+static int order_index_to_lamp_id(int order_index) {
+    if (order_index < 0 || order_index >= lamp_catalog_count()) return -1;
+    return lamp_catalog_ordered_id(order_index);
+}
+
+static int lamp_id_to_order_index(int lamp_id) {
+    if (lamp_id < 0 || lamp_id >= MAX_LAMPS) return -1;
+    return lamp_catalog_order_index(lamp_id);
+}
+
+static const char *lamp_display_name_from_order(int order_index) {
+    int lamp_id = order_index_to_lamp_id(order_index);
+    if (lamp_id < 0) return "";
+    return lamp_catalog_name(lamp_id);
 }
 
 static int room_group_id_from_hmi(int id) {
@@ -1716,6 +1749,54 @@ static void send_hello_packet(void) {
     s_last_hello_ms = radio_link_now_ms();
 }
 
+// Phase 1-3: Handle broadcast channel change from gateway
+static void handle_channel_change_broadcast(cJSON *root) {
+    uint8_t bcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+
+    cJSON *jch = cJSON_GetObjectItem(root, "ch");
+    cJSON *jseq = cJSON_GetObjectItem(root, "seq");
+
+    if (!cJSON_IsNumber(jch) || jch->valueint < 1 || jch->valueint > 13) {
+        return;
+    }
+
+    uint8_t new_channel = (uint8_t)jch->valueint;
+    uint32_t seq = cJSON_IsNumber(jseq) ? jseq->valueint : 0;
+
+    // Ignore if seq is older than last processed
+    if (seq > 0 && seq <= s_last_ch_change_seq) {
+        ESP_LOGD(TAG, "LCD: Ignore stale ch_change seq=%u (last=%u)", seq, s_last_ch_change_seq);
+        return;
+    }
+
+    // Ignore if same channel
+    if (new_channel == s_current_channel) {
+        ESP_LOGD(TAG, "LCD: Ignore ch_change to same channel %d", new_channel);
+        return;
+    }
+
+    // Update tracking
+    s_last_ch_change_seq = seq;
+
+    ESP_LOGI(TAG, "LCD: Channel change broadcast: %u -> %u (seq=%u)", s_current_channel, new_channel, seq);
+
+    // Switch channel
+    s_current_channel = new_channel;
+    radio_link_restart(s_current_channel);
+    radio_link_add_peer(bcast);
+    if (s_gw_paired) {
+        radio_link_add_peer(s_gw_mac);
+    }
+    lcd_store_save_gw_channel(s_current_channel);
+
+    // Re-register peers
+    restore_known_local_peers();
+
+    // Send hello to announce new channel
+    vTaskDelay(pdMS_TO_TICKS(100));
+    send_hello_packet();
+}
+
 static void start_gateway_pairing_from_lcd(void) {
     s_node_pairing_mode = true;
     s_node_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(120000);
@@ -1776,6 +1857,14 @@ static void update_gateway_link_display(bool connected) {
     for (size_t i = 0; i < sizeof(wifi_fields) / sizeof(wifi_fields[0]); i++) {
         send_hmi_picture_value(wifi_fields[i], wifi_pic);
     }
+}
+
+static void show_radio_channel_in_log(void) {
+    uint8_t current_channel = radio_link_current_channel();
+    char log_msg[64];
+    snprintf(log_msg, sizeof(log_msg), "Radio Ch: %d", current_channel);
+    nextion_log(log_msg);
+    ESP_LOGI(TAG, "Radio Channel: %d", current_channel);
 }
 
 void lcd_logic_show_time(bool gateway_connected) {
@@ -2086,6 +2175,8 @@ static bool handle_hmi_command_id(int id) {
 }
 
 static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
+    uint8_t bcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+
     // Debug: log received message
     ESP_LOGD(TAG, "LCD recv: %.80s", json_str);
 
@@ -2100,6 +2191,14 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
     }
 
     cJSON *jtype = cJSON_GetObjectItem(root, "type");
+
+    // Phase 1-3: Handle broadcast channel change
+    if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "ch_change") == 0) {
+        handle_channel_change_broadcast(root);
+        cJSON_Delete(root);
+        return;
+    }
+
     cJSON *jcmd = cJSON_GetObjectItem(root, "cmd");
     cJSON *jfrom = cJSON_GetObjectItem(root, "from");
     cJSON *jid_ack = cJSON_GetObjectItem(root, "id_ack");
@@ -2206,22 +2305,39 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
 
     // Pairing konfirmasi dari gateway
     if (pairing_req_from_gateway && !s_gw_paired) {
-        // Debug: LCD berhasil mendeteksi pairing request dari gateway
+        // Ambil channel dari gateway (jika ada)
+        cJSON *jgw_ch = cJSON_GetObjectItem(root, "ch");
+        uint8_t gw_channel = 0;
+        if (cJSON_IsNumber(jgw_ch) && jgw_ch->valueint >= 1 && jgw_ch->valueint <= 13) {
+            gw_channel = (uint8_t)jgw_ch->valueint;
+        }
+
         char mac_str[18];
         snprintf(mac_str, sizeof(mac_str), "%02x:%02x:%02x:%02x:%02x:%02x",
                  mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-        ESP_LOGI(TAG, "LCD: Pairing dengan gateway MAC=%s ch=%d", mac_str, s_current_channel);
+
+        // Gunakan channel dari gateway jika tersedia
+        if (gw_channel > 0 && gw_channel != s_current_channel) {
+            ESP_LOGI(TAG, "LCD: Pairing dengan gateway MAC=%s, switch dari ch=%d ke ch=%d",
+                     mac_str, s_current_channel, gw_channel);
+            radio_link_restart(gw_channel);
+            radio_link_add_peer(bcast);
+        } else {
+            ESP_LOGI(TAG, "LCD: Pairing dengan gateway MAC=%s ch=%d", mac_str, s_current_channel);
+        }
 
         memcpy(s_gw_mac, mac, 6);
         s_gw_paired = true;
-        s_gw_pairing_mode = false; 
-        
+        s_gw_pairing_mode = false;
+
+        // Simpan channel yang digunakan (dari gateway)
+        uint8_t save_channel = gw_channel > 0 ? gw_channel : s_current_channel;
         lcd_store_save_gw_mac(s_gw_mac);
-        lcd_store_save_gw_channel(s_current_channel);
+        lcd_store_save_gw_channel(save_channel);
         radio_link_add_peer(s_gw_mac);
         restore_known_local_peers();
-        
-        ESP_LOGD(TAG, "Berhasil Pairing ke Gateway di Channel %d!", s_current_channel);
+
+        ESP_LOGD(TAG, "Berhasil Pairing ke Gateway di Channel %d!", save_channel);
         nextion_log("Terkoneksi ke GW!");
         request_room_name_from_gateway();
         request_node_list_from_gateway();
@@ -2412,7 +2528,9 @@ static void on_nextion_str(const char *str) {
     // Format: CMD:SYNC
     // Format: CMD:RESET:<role>:<node>
     // Format: CMD:REBOOT or CMD:RESET_SELF
-    // Format: CMD:MAPSEL:<lamp_id>
+    // Format: CMD:MAPSEL:<lamp_id|order_index> - Select lamp by lamp_id or order_index
+    // Format: CMD:LAMPORDER:<order_index> - Get lamp name by order_index
+    // Format: CMD:LAMPNAME:<order_index> - Get lamp name by order_index
     // Format: CMD:MAP:<lamp_id>:<role>:<node>:<pin>:<group_id>
     // Format: CMD:UNMAP:<lamp_id>
     // Format: CMD:CLEAR_MAPS
@@ -2446,6 +2564,11 @@ static void on_nextion_str(const char *str) {
         request_pairing_status_from_gateway();
         request_all_lamp_maps_from_gateway();
         nextion_log("Minta config GW...");
+    } else if (strcmp(token, "CH") == 0 ||
+               strcmp(token, "CHANNEL") == 0 ||
+               strcmp(token, "CH_RADIO") == 0) {
+        handled = true;
+        show_radio_channel_in_log();
     } else if (strcmp(token, "GETMAPS") == 0 ||
                strcmp(token, "MAPPING") == 0 ||
                strcmp(token, "LOAD") == 0 ||
@@ -2489,11 +2612,43 @@ static void on_nextion_str(const char *str) {
         char *id_str = strtok(NULL, ":");
         handled = true;
         if (id_str) {
+            // Coba parse sebagai lamp_id terlebih dahulu
             int lamp_id = parse_lamp_id(id_str);
+            if (lamp_id < 0) {
+                // Jika gagal, coba sebagai order_index
+                int order_index = atoi(id_str);
+                lamp_id = order_index_to_lamp_id(order_index);
+            }
             if (lamp_id >= 0 && lamp_id < MAX_LAMPS) {
                 show_selected_lamp_map(lamp_id);
             } else {
                 nextion_log("Lampu tidak valid");
+            }
+        }
+    } else if (strcmp(token, "LAMPORDER") == 0 ||
+               strcmp(token, "GETLAMPORDER") == 0 ||
+               strcmp(token, "LAMPNAME") == 0 ||
+               strcmp(token, "GETLAMPNAME") == 0) {
+        // Format: CMD:LAMPORDER:<order_index> - Get lamp name by order_index
+        // Format: CMD:LAMPNAME:<order_index> - Get lamp name by order_index
+        char *id_str = strtok(NULL, ":");
+        handled = true;
+        if (id_str) {
+            int order_index = atoi(id_str);
+            if (order_index >= 0 && order_index < lamp_catalog_count()) {
+                int lamp_id = order_index_to_lamp_id(order_index);
+                const char *name = lamp_catalog_name(lamp_id);
+                char cmd_buf[96];
+                snprintf(cmd_buf, sizeof(cmd_buf), "tNamaLampu.txt=\"%s\"", name);
+                nextion_send_cmd(cmd_buf);
+                snprintf(cmd_buf, sizeof(cmd_buf), "nLamp.val=%d", lamp_id);
+                nextion_send_cmd(cmd_buf);
+                snprintf(cmd_buf, sizeof(cmd_buf), "vaLamp.val=%d", lamp_id);
+                nextion_send_cmd(cmd_buf);
+                snprintf(cmd_buf, sizeof(cmd_buf), "nMapLamp.val=%d", lamp_id);
+                nextion_send_cmd(cmd_buf);
+            } else {
+                nextion_log("Order idx tidak valid");
             }
         }
     } else if (strcmp(token, "ROOM") == 0) {
@@ -2803,7 +2958,7 @@ static void lcd_tick_task(void *arg) {
                 radio_link_add_peer(bcast);
                 vTaskDelay(pdMS_TO_TICKS(300)); // Tambah delay agar chip radio lock frekuensi
                 send_hello_packet();
-                
+
                 if (xTaskGetTickCount() > s_gw_pairing_timeout) {
                     ESP_LOGW(TAG, "Timeout mencari gateway, mode pairing dihentikan.");
                     s_gw_pairing_mode = false;

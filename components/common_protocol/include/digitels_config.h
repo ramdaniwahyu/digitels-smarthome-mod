@@ -10,8 +10,8 @@
     0xDE, 0xEF, 0x12, 0x34  \
 }
 
-#define DIGITELS_WIFI_SSID      "Mi TV"
-#define DIGITELS_WIFI_PASSWORD  "803612016"
+#define DIGITELS_WIFI_SSID      "smarthome"
+#define DIGITELS_WIFI_PASSWORD  "Engineering2026"
 
 #define DIGITELS_DEFAULT_ROOM_NAME ""
 

@@ -1,4 +1,5 @@
 #include "esp_log.h"
+#include "esp_wifi.h"
 #include "radio_link.h"
 #include "nextion_uart.h"
 #include "cJSON.h"
@@ -131,34 +132,35 @@ typedef struct {
 } button_alias_t;
 
 static const button_alias_t s_lamp_aliases[] = {
-    {"LivTrack", "btLivTrack", 0},
-    {"LivCeil", "btLivCeil", 1},
-    {"LivWall", "btLivWall", 2},
-    {"LivEntrance", "btLivEntrance", 24},
-    {"LivSymphony", "btLivSymphony", 25},
-    {"kitDine", "btKitDine", 3},
-    {"KitPend", "btKitPend", 4},
-    {"KitCeil", "btKitCeil", 5},
-    {"KitWall", "btKitWall", 6},
-    {"kitTrack", "btkitTrack", 23},
-    {"BalCeil", "btBalCeil", 7},
-    {"BalStor", "btBalStor", 8},
-    {"MBathCeil", "btMBathCeil", 9},
-    {"MBathWall", "btMBathWall", 10},
-    {"MBathBlur", "btMBathBlur", 11},
-    {"MBedCeil", "btMBedCeil", 12},
-    {"MBedTrack", "btMBedTrack", 13},
-    {"MBedWall", "btMBedWall", 14},
-    {"MBedHead", "btMBedHead", 15},
-    {"GBathCeil", "btGBathCeil", 16},
-    {"GBathWall", "btGBathWall", 17},
-    {"GBathBlur", "btGBathBlur", 18},
-    {"GBedCeil", "btGBedCeil", 19},
-    {"GBedTrack", "btGBedTrack", 20},
-    {"GBedWall", "btGBedWall", 21},
-    {"GBedHead", "btGBedHead", 22},
-    {"GBedSymphony", "btGBedSymphony", 27},
-    {"MBedSymphony", "btMBedSymphony", 26},
+    // === LIVING (Group 0) ===
+    {"Entrance",                   "btEntrance",              0},
+    {"LivTrack",                   "btLivTrack",              1},
+    {"LivCeil",                    "btLivCeil",              2},
+    {"LivWall",                    "btLivWall",              3},
+    {"SymphonyLiving",            "btSymphonyLiving",       4},
+
+    // === KITCHEN / DINING (Group 1) ===
+    {"LivDine",                    "btLivDine",              5},
+    {"KitTrackDining",            "btKitTrackDining",       6},
+    {"KitPend",                    "btKitPend",              7},
+    {"KitCeil",                    "btKitCeil",              8},
+    {"KitWall",                    "btKitWall",              9},
+
+    // === BALKON (Group 2) ===
+    {"BalCeil",                    "btBalCeil",             10},
+    {"BalStor",                    "btBalStor",             11},
+
+    // === MASTER BATH (Group 3) ===
+    {"MBathCeil",                  "btMBathCeil",           12},
+    {"MBathWall",                  "btMBathWall",           13},
+    {"MBathBlur",                  "btMBathBlur",           14},
+
+    // === MASTER BEDROOM (Group 4) ===
+    {"MBedCeil",                   "btMBedCeil",           15},
+    {"MBedTrack",                  "btMBedTrack",           16},
+    {"MBedWall",                   "btMBedWall",           17},
+    {"MBedHead",                   "btMBedHead",           18},
+    {"SymphonyMasterBedroom",      "btSymphonyMasterBedroom",19},
 };
 
 static const button_alias_t s_group_aliases[] = {
@@ -382,6 +384,20 @@ static void update_wifi_icon_display(bool wifi_connected) {
 
     for (size_t i = 0; i < sizeof(wifi_fields) / sizeof(wifi_fields[0]); i++) {
         send_hmi_picture_value(wifi_fields[i], wifi_pic);
+    }
+}
+
+static void show_wifi_channel_in_log(void) {
+    uint8_t primary;
+    wifi_second_chan_t second;
+    if (esp_wifi_get_channel(&primary, &second) == ESP_OK) {
+        char log_msg[64];
+        snprintf(log_msg, sizeof(log_msg), "WiFi Ch: %d", primary);
+        nextion_log(log_msg);
+        ESP_LOGI(TAG, "WiFi Channel: %d", primary);
+    } else {
+        nextion_log("WiFi Ch: -");
+        ESP_LOGW(TAG, "Failed to get WiFi channel");
     }
 }
 
@@ -2440,6 +2456,11 @@ static void on_nextion_str(const char *str) {
         request_pairing_status_from_gateway();
         request_all_lamp_maps_from_gateway();
         nextion_log("Minta config GW...");
+    } else if (strcmp(token, "CH") == 0 ||
+               strcmp(token, "CHANNEL") == 0 ||
+               strcmp(token, "CH_WIFI") == 0) {
+        handled = true;
+        show_wifi_channel_in_log();
     } else if (strcmp(token, "GETMAPS") == 0 ||
                strcmp(token, "MAPPING") == 0 ||
                strcmp(token, "LOAD") == 0 ||
@@ -2772,9 +2793,11 @@ static void lcd_tick_task(void *arg) {
         digitels_power_watchdog_set_pairing_indicator(s_gw_pairing_mode || s_node_pairing_mode);
 
         if (s_integrated_gateway) {
+            bool wifi_connected = gw_sync_is_wifi_connected();
             uint32_t now_ms = radio_link_now_ms();
+
             if (last_local_time_ms == 0 || (now_ms - last_local_time_ms) >= 1000UL) {
-                lcd_logic_show_time(gw_sync_is_wifi_connected());
+                lcd_logic_show_time(wifi_connected);
                 last_local_time_ms = now_ms;
             }
             if (s_node_pairing_mode && xTaskGetTickCount() > s_node_pairing_timeout) {
@@ -2794,7 +2817,7 @@ static void lcd_tick_task(void *arg) {
                 radio_link_add_peer(bcast);
                 vTaskDelay(pdMS_TO_TICKS(100)); // Beri waktu chip radio mengunci frekuensi
                 send_hello_packet();
-                
+
                 if (xTaskGetTickCount() > s_gw_pairing_timeout) {
                     ESP_LOGW(TAG, "Timeout mencari gateway, mode pairing dihentikan.");
                     s_gw_pairing_mode = false;

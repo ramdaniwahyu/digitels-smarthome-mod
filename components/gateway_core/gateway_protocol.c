@@ -71,6 +71,9 @@ static void stop_pairing_mode(void);
 static void log_pairing_summary(const char *reason);
 static const char *compact_role_name(int role);
 
+// Broadcast MAC address for channel change notifications
+static const uint8_t s_broadcast_mac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+
 static bool mac_equal(const uint8_t *a, const uint8_t *b) {
     return memcmp(a, b, 6) == 0;
 }
@@ -523,6 +526,35 @@ void gw_protocol_broadcast_all_lamp_maps(void) {
         int lamp = lamp_catalog_ordered_id(order);
         if (lamp >= 0) gw_protocol_broadcast_lamp_map(lamp);
     }
+}
+
+// Phase 1-3: Broadcast channel change to all registered nodes
+// Retries 3 times to ensure all nodes receive the message
+static uint32_t s_last_channel_change_seq = 0;
+
+void gw_protocol_broadcast_channel_change(uint8_t new_channel) {
+    s_last_channel_change_seq++;
+
+    cJSON *msg = cJSON_CreateObject();
+    cJSON_AddStringToObject(msg, "type", "ch_change");
+    cJSON_AddNumberToObject(msg, "ch", new_channel);
+    cJSON_AddNumberToObject(msg, "seq", s_last_channel_change_seq);
+
+    char *json_str = cJSON_PrintUnformatted(msg);
+    cJSON_Delete(msg);
+
+    if (!json_str) return;
+
+    // Broadcast 3 times with delay to ensure delivery (Phase 2: Retry)
+    for (int retry = 0; retry < 3; retry++) {
+        radio_link_send_direct(s_broadcast_mac, json_str);
+        if (retry < 2) {
+            vTaskDelay(pdMS_TO_TICKS(100));  // 100ms delay between retries
+        }
+    }
+
+    ESP_LOGI(TAG, "Broadcast channel change to ch=%d (seq=%u)", new_channel, s_last_channel_change_seq);
+    free(json_str);
 }
 
 static void broadcast_all_lamp_map_resp_to_lcds(const uint8_t *except_mac) {

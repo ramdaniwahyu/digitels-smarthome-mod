@@ -5,54 +5,71 @@
 #include <stdlib.h>
 #include <string.h>
 
+// lamp_id is the index into this array (0-27)
+// lamp_id order matches navigation display order
 static const lamp_catalog_entry_t s_lamp_catalog[MAX_LAMPS] = {
-    {0,  "Living Track",             "LivTrack",                0},
-    {1,  "Living Ceiling",           "LivCeil",                 0},
-    {2,  "Living Wall",              "LivWall",                 0},
-    {3,  "Living Dining",            "LivDine",                 1},
-    {4,  "Kitchen Pendant",          "KitPend",                 1},
-    {5,  "Kitchen Ceiling",          "KitCeil",                 1},
-    {6,  "Kitchen Wall",             "KitWall",                 1},
-    {7,  "Balkon Ceiling",           "BalCeil",                 2},
-    {8,  "Balkon Storage",           "BalStor",                 2},
-    {9,  "Master Bath Ceiling",      "MBathCeil",               3},
-    {10, "Master Bath Wall",         "MBathWall",               3},
-    {11, "Master Bath Blur",         "MBathBlur",               3},
-    {12, "Master Bedroom Ceiling",   "MBedCeil",                4},
-    {13, "Master Bedroom Track",     "MBedTrack",               4},
-    {14, "Master Bedroom Wall",      "MBedWall",                4},
-    {15, "Master Bedroom Head",      "MBedHead",                4},
-    {16, "Guest Bath Ceiling",       "GBathCeil",               5},
-    {17, "Guest Bath Wall",          "GBathWall",               5},
-    {18, "Guest Bath Blur",          "GBathBlur",               5},
-    {19, "Guest Bedroom Ceiling",    "GBedCeil",                6},
-    {20, "Guest Bedroom Track",      "GBedTrack",               6},
-    {21, "Guest Bedroom Wall",       "GBedWall",                6},
-    {22, "Guest Bedroom Head",       "GBedHead",                6},
-    {23, "Living Track Dining",      "LivTrackDining",          1},
-    {24, "Entrance",                 "Entrance",                0},
-    {25, "Symphony Living",          "SymphonyLiving",          0},
-    {26, "Symphony Master Bedroom",  "SymphonyMasterBedroom",   4},
-    {27, "Symphony Guest Bedroom",   "SymphonyGuestBedroom",    6},
+    // === LIVING (Group 0) ===
+    {0,  "Entrance",               "Entrance",                 0},
+    {1,  "Living Track",           "LivTrack",                 0},
+    {2,  "Living Ceiling",         "LivCeil",                  0},
+    {3,  "Living Wall",             "LivWall",                  0},
+    {4,  "Symphony Living",        "SymphonyLiving",           0},
+
+    // === KITCHEN / DINING (Group 1) ===
+    {5,  "Living Dining",           "LivDine",                  1},
+    {6,  "Kitchen Track Dining",    "KitTrackDining",           1},
+    {7,  "Kitchen Pendant",         "KitPend",                   1},
+    {8,  "Kitchen Ceiling",         "KitCeil",                   1},
+    {9,  "Kitchen Wall",            "KitWall",                   1},
+
+    // === BALKON (Group 2) ===
+    {10, "Balkon Ceiling",          "BalCeil",                   2},
+    {11, "Balkon Storage",          "BalStor",                   2},
+
+    // === MASTER BATH (Group 3) ===
+    {12, "Master Bath Ceiling",     "MBathCeil",                 3},
+    {13, "Master Bath Wall",        "MBathWall",                 3},
+    {14, "Master Bath Blur",       "MBathBlur",                 3},
+
+    // === MASTER BEDROOM (Group 4) ===
+    {15, "Master Bedroom Ceiling",  "MBedCeil",                 4},
+    {16, "Master Bedroom Track",    "MBedTrack",                 4},
+    {17, "Master Bedroom Wall",     "MBedWall",                  4},
+    {18, "Master Bedroom Head",    "MBedHead",                  4},
+    {19, "Symphony Master Bedroom", "SymphonyMasterBedroom",     4},
+
+    // === GUEST BATH (Group 5) ===
+    {20, "Guest Bath Ceiling",     "GBathCeil",                 5},
+    {21, "Guest Bath Wall",        "GBathWall",                 5},
+    {22, "Guest Bath Blur",        "GBathBlur",                 5},
+
+    // === GUEST BEDROOM (Group 6) ===
+    {23, "Guest Bedroom Ceiling",  "GBedCeil",                 6},
+    {24, "Guest Bedroom Track",    "GBedTrack",                 6},
+    {25, "Guest Bedroom Wall",     "GBedWall",                  6},
+    {26, "Guest Bedroom Head",    "GBedHead",                  6},
+    {27, "Symphony Guest Bedroom", "SymphonyGuestBedroom",      6},
 };
 
 #if CONFIG_DIGITELS_ROOM_PROFILE_1BR
 static const int s_active_lamp_order[] = {
-    0, 1, 2,                 // Living
-    3, 4, 5, 6,              // Dining/Kitchen
-    7, 8,                    // Balkon
-    9, 10, 11,               // Master Bath
-    12, 13, 14, 15,          // Master Bed
+    // 1BR: Only Master zone lamps
+    0, 1, 2, 3, 4,             // Living (0-4)
+    5, 6, 7, 8, 9,             // Kitchen (5-9)
+    10, 11,                      // Balkon (10-11)
+    12, 13, 14,                 // Master Bath (12-14)
+    15, 16, 17, 18, 19,        // Master Bed (15-19)
 };
 #else
 static const int s_active_lamp_order[] = {
-    24, 0, 1, 2, 25,         // Living/Entrance
-    3, 23, 4, 5, 6,          // Dining/Kitchen
-    7, 8,                    // Balkon
-    9, 10, 11,               // Master Bath
-    12, 13, 14, 15, 26,      // Master Bed
-    16, 17, 18,              // Guest Bath
-    19, 20, 21, 22, 27,      // Guest Bed
+    // 2BR: All lamps in order
+    0, 1, 2, 3, 4,             // Living (0-4)
+    5, 6, 7, 8, 9,             // Kitchen (5-9)
+    10, 11,                      // Balkon (10-11)
+    12, 13, 14,                 // Master Bath (12-14)
+    15, 16, 17, 18, 19,        // Master Bed (15-19)
+    20, 21, 22,                 // Guest Bath (20-22)
+    23, 24, 25, 26, 27,        // Guest Bed (23-27)
 };
 #endif
 

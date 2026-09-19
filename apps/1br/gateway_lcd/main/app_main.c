@@ -72,6 +72,13 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
         if (esp_wifi_get_channel(&primary, &second) == ESP_OK) {
             ESP_LOGD(TAG, "WiFi connected on channel %u", primary);
             if (primary != s_current_gw_channel) {
+                // Phase 1-3: Broadcast channel change BEFORE switching
+                ESP_LOGI(TAG, "Channel change: %u -> %u, broadcasting...", s_current_gw_channel, primary);
+                gw_protocol_broadcast_channel_change(primary);
+
+                // Small delay to let broadcast propagate
+                vTaskDelay(pdMS_TO_TICKS(50));
+
                 s_current_gw_channel = primary;
                 if (radio_link_restart(primary)) {
                     radio_link_add_peer(s_broadcast_mac);

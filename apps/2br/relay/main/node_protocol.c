@@ -59,6 +59,10 @@ static bool s_rf_routes_dirty = false;
 static uint32_t s_rf_dirty_since_ms = 0;
 static uint16_t s_last_executed_cmd_id = 0;
 
+// Phase 1-3: Channel change tracking
+static uint32_t s_last_ch_change_seq = 0;
+static uint32_t s_last_ch_change_time_ms = 0;
+
 typedef struct {
     uint8_t mac[6];
     uint16_t id;
@@ -328,6 +332,45 @@ static void follow_gateway_channel_from_req(cJSON *root) {
     }
 }
 
+// Phase 1-3: Handle broadcast channel change from gateway
+static void handle_channel_change_broadcast(cJSON *root) {
+    cJSON *jch = cJSON_GetObjectItem(root, "ch");
+    cJSON *jseq = cJSON_GetObjectItem(root, "seq");
+
+    if (!cJSON_IsNumber(jch) || jch->valueint < 1 || jch->valueint > 13) {
+        return;
+    }
+
+    uint8_t new_channel = (uint8_t)jch->valueint;
+    uint32_t seq = cJSON_IsNumber(jseq) ? jseq->valueint : 0;
+
+    // Ignore if seq is older than last processed
+    if (seq > 0 && seq <= s_last_ch_change_seq) {
+        ESP_LOGD(TAG, "Ignore stale ch_change seq=%u (last=%u)", seq, s_last_ch_change_seq);
+        return;
+    }
+
+    // Ignore if same channel
+    if (new_channel == s_current_channel) {
+        ESP_LOGD(TAG, "Ignore ch_change to same channel %d", new_channel);
+        return;
+    }
+
+    // Update tracking
+    s_last_ch_change_seq = seq;
+    s_last_ch_change_time_ms = xTaskGetTickCount() * portTICK_PERIOD_MS;
+
+    ESP_LOGI(TAG, "Channel change broadcast: %u -> %u (seq=%u)", s_current_channel, new_channel, seq);
+
+    // Switch channel
+    s_current_channel = new_channel;
+    radio_link_restart(s_current_channel);
+    node_storage_save_gw_channel(s_current_channel);
+
+    // Notify all registered peers about channel change
+    restore_radio_peers();
+}
+
 static bool execute_cmd(const char *cmd, cJSON *root) {
     if (strcmp(cmd, "set") == 0) {
         cJSON *p_item = cJSON_GetObjectItem(root, "p");
@@ -488,6 +531,13 @@ static void node_rx_task(void *arg) {
                         restore_radio_peers();
                     }
                     note_gateway_rx();
+                    cJSON_Delete(root);
+                    continue;
+                }
+
+                // Phase 1-3: Handle broadcast channel change
+                if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "ch_change") == 0) {
+                    handle_channel_change_broadcast(root);
                     cJSON_Delete(root);
                     continue;
                 }
