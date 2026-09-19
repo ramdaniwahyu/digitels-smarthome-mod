@@ -9,7 +9,7 @@
 #include <stdlib.h>
 
 #define NEXTION_UART_NUM UART_NUM_2
-#define NEXTION_BAUD_RATE 115200
+#define NEXTION_BAUD_RATE 921600
 #define RX_BUF_SIZE 1024
 
 static const char *TAG = "NEXTION";

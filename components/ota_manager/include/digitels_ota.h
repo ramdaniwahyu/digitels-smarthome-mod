@@ -18,4 +18,5 @@ typedef struct {
 void digitels_ota_init(const digitels_ota_context_t *ctx);
 bool digitels_ota_start_from_json(cJSON *root);
 bool digitels_ota_ensure_wifi(void);
+bool digitels_ota_is_wifi_configured(void);
 const char *digitels_ota_role_name(digitels_device_role_t role);

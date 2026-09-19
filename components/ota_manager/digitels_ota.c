@@ -198,6 +198,11 @@ bool digitels_ota_ensure_wifi(void) {
     return ensure_wifi_connected();
 }
 
+bool digitels_ota_is_wifi_configured(void) {
+    const digitels_runtime_config_t *cfg = digitels_config_current();
+    return cfg && cfg->wifi_ssid[0] != '\0';
+}
+
 static void ota_task(void *arg) {
     ota_job_t *job = (ota_job_t *)arg;
     notify_status("started", job->url);

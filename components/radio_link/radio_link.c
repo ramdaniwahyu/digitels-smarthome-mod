@@ -62,6 +62,7 @@ static radio_rx_handler_t s_rx_handler = NULL;
 static uint8_t s_current_channel = 1;
 static bool s_wifi_ready = false;
 static bool s_espnow_ready = false;
+static bool s_pure_mode = false;
 
 static bool ensure_peer_registered(const uint8_t *mac) {
     if (!mac || !s_espnow_ready) return false;
@@ -103,6 +104,25 @@ uint32_t radio_link_now_ms(void) {
     return now_ms();
 }
 
+static void wifi_init_pure(void) {
+    // Pure ESP-NOW mode: minimal initialization without TCP/IP stack
+    // This avoids interference with ESP-NOW channel during gateway communication
+    if (s_wifi_ready) return;
+
+    // Create event loop for WiFi events (needed by esp_wifi_start)
+    // But WITHOUT TCP/IP stack initialization
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    ESP_ERROR_CHECK(esp_wifi_start());
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
+
+    s_wifi_ready = true;
+    ESP_LOGI(TAG, "WiFi PURE mode: ESP-NOW only, no TCP/IP stack");
+}
+
 static void wait_ready_to_send(void) {
     uint32_t start = now_ms();
 
@@ -118,6 +138,12 @@ static void wait_ready_to_send(void) {
 
 static void wifi_init_once(void) {
     if (s_wifi_ready) return;
+
+    // Use pure mode if already set (no TCP/IP stack)
+    if (s_pure_mode) {
+        wifi_init_pure();
+        return;
+    }
 
     esp_netif_init();
     esp_event_loop_create_default();
@@ -335,6 +361,11 @@ static void IRAM_ATTR on_recv_cb(const esp_now_recv_info_t *info, const uint8_t 
     if (!info || !data || len <= 0 || len > 256) return;
     if (!s_rx_queue) return;
 
+    // Debug: log received ESP-NOW data
+    ESP_LOGD(TAG, "ESP-NOW recv %d bytes from %02x:%02x:%02x:%02x:%02x:%02x",
+             len, info->src_addr[0], info->src_addr[1], info->src_addr[2],
+             info->src_addr[3], info->src_addr[4], info->src_addr[5]);
+
     radio_rx_item_t item;
     memcpy(item.mac, info->src_addr, 6);
     memcpy(item.data, data, len);
@@ -408,6 +439,44 @@ bool radio_link_init(uint8_t channel, radio_rx_handler_t handler) {
     }
 
     ESP_LOGD(TAG, "radio_link init OK ch=%u", channel);
+    return true;
+}
+
+bool radio_link_init_pure(uint8_t channel, radio_rx_handler_t handler) {
+    s_pure_mode = true;
+    s_rx_handler = handler;
+    s_current_channel = channel;
+
+    // Use pure WiFi init (no TCP/IP stack) for ESP-NOW only
+    wifi_init_pure();
+
+    if (!set_channel(channel)) {
+        ESP_LOGE(TAG, "set channel gagal: %u", channel);
+        return false;
+    }
+
+    if (!espnow_init_on_current_channel()) {
+        return false;
+    }
+
+    if (!s_tx_queue) {
+        s_tx_queue = xQueueCreate(RADIO_TX_QUEUE_LEN, sizeof(radio_tx_item_t));
+    }
+    if (!s_tx_prio_queue) {
+        s_tx_prio_queue = xQueueCreate(RADIO_TX_QUEUE_LEN, sizeof(radio_tx_item_t));
+    }
+    if (!s_rx_queue) {
+        s_rx_queue = xQueueCreate(RADIO_RX_QUEUE_LEN, sizeof(radio_rx_item_t));
+    }
+
+    static bool tasks_started = false;
+    if (!tasks_started) {
+        xTaskCreate(tx_task, "radio_tx", 4096, NULL, 6, &s_tx_task_handle);
+        xTaskCreate(rx_task, "radio_rx", 4096, NULL, 5, NULL);
+        tasks_started = true;
+    }
+
+    ESP_LOGI(TAG, "radio_link PURE init OK ch=%u (ESP-NOW only, no WiFi stack)", channel);
     return true;
 }
 

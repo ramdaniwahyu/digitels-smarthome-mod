@@ -1221,6 +1221,9 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
         cJSON *jrole = cJSON_GetObjectItem(root, "role");
         cJSON *jnode = cJSON_GetObjectItem(root, "node");
 
+        // Debug: log hello yang diterima
+        ESP_LOGI(TAG, "GW: hello diterima ch=%u pairing=%d", radio_link_current_channel(), s_pairing_mode ? 1 : 0);
+
         if (cJSON_IsString(jrole) && cJSON_IsNumber(jnode)) {
             int old_mac_idx = gw_find_node_by_mac(mac);
             int old_slot_idx = gw_find_node_by_role_id(jrole->valuestring, jnode->valueint);
@@ -1234,6 +1237,11 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
                 node_entry_t *old_slot = gw_node_at(old_slot_idx);
                 if (old_slot) mac_to_text(old_slot->mac, old_slot_mac, sizeof(old_slot_mac));
             }
+
+            // Debug: log kondisi pairing decision
+            ESP_LOGI(TAG, "GW: pairing check role=%s id=%d is_lcd=%d pairing=%d known_mac=%d",
+                     jrole->valuestring, jnode->valueint, is_lcd_role ? 1 : 0,
+                     s_pairing_mode ? 1 : 0, known_mac ? 1 : 0);
 
             if (s_pairing_mode || known_mac || is_lcd_role) {
                 gw_register_or_update_node(mac, jrole->valuestring, jnode->valueint);
@@ -1263,8 +1271,9 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
                     send_lcd_allowlist_to_node(gw_node_at(idx));
                 }
             } else {
-                ESP_LOGW(TAG, "PAIRING hello ditolak: pairing tertutup role=%s id=%d mac=%s",
-                         jrole->valuestring, jnode->valueint, mac_text);
+                // Debug: log penolakan hello
+                ESP_LOGW(TAG, "GW: hello DITOLAK pairing_mode=%d known_mac=%d is_lcd=%d",
+                         s_pairing_mode ? 1 : 0, known_mac ? 1 : 0, is_lcd_role ? 1 : 0);
                 gw_protocol_hmi_logf("Tolak %s:%d pairing off", jrole->valuestring, jnode->valueint);
             }
         }

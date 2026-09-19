@@ -5,7 +5,6 @@
 #include "lcd_store.h"
 #include "digitels_config.h"
 #include "digitels_power.h"
-#include "digitels_ota.h"
 #include "gateway_protocol.h"
 #include "gateway_registry.h"
 #include "gateway_routes.h"
@@ -16,9 +15,7 @@
 #include "lamp_catalog.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "esp_crt_bundle.h"
 #include "esp_err.h"
-#include "esp_http_client.h"
 #include "esp_random.h"
 #include "esp_system.h"
 #include "driver/gpio.h"
@@ -58,10 +55,8 @@
 #define HMI_CMD_SYNC 900
 #define HMI_CMD_CLEAR_ALL_MAPS 901
 #define HMI_CMD_REQUEST_GATEWAY_MAPS 902
-#define NEXTION_OTA_CHUNK_SIZE 4096
 #define NEXTION_OTA_TASK_STACK 8192
 #define NEXTION_OTA_BAUD 115200
-#define NEXTION_OTA_HTTP_RETRY_MAX 5
 #define LCD_PAIRING_BUTTON_GPIO GPIO_NUM_0
 #define LCD_PAIRING_BUTTON_HOLD_MS 2000
 #define LCD_PAIRING_BUTTON_STACK 3072
@@ -104,10 +99,6 @@ typedef struct {
     int node_id;
 } nextion_ota_job_t;
 
-typedef struct {
-    esp_http_client_handle_t client;
-    int content_length;
-} nextion_http_stream_t;
 static int s_pending_load_map_lamp = -1;
 static int s_selected_map_lamp = 0;
 static uint32_t s_slider_last_send_ms[MAX_GROUPS];
@@ -720,63 +711,6 @@ static void publish_ota_status(const char *status, const char *message) {
     free(msg);
 }
 
-static void nextion_http_close(nextion_http_stream_t *stream) {
-    if (!stream || !stream->client) return;
-    esp_http_client_close(stream->client);
-    esp_http_client_cleanup(stream->client);
-    stream->client = NULL;
-    stream->content_length = 0;
-}
-
-static bool nextion_http_open(const char *url, int offset, nextion_http_stream_t *stream) {
-    if (!url || !stream) return false;
-    memset(stream, 0, sizeof(*stream));
-
-    esp_http_client_config_t config = {
-        .url = url,
-        .timeout_ms = 60000,
-        .keep_alive_enable = false,
-        .crt_bundle_attach = esp_crt_bundle_attach,
-    };
-    stream->client = esp_http_client_init(&config);
-    if (!stream->client) return false;
-
-    char range[48];
-    if (offset > 0) {
-        snprintf(range, sizeof(range), "bytes=%d-", offset);
-        esp_http_client_set_header(stream->client, "Range", range);
-    }
-
-    esp_err_t err = esp_http_client_open(stream->client, 0);
-    if (err != ESP_OK) {
-        nextion_http_close(stream);
-        return false;
-    }
-
-    stream->content_length = esp_http_client_fetch_headers(stream->client);
-    int status = esp_http_client_get_status_code(stream->client);
-    if (offset > 0 && status != 206) {
-        ESP_LOGE(TAG, "HTTP Range tidak didukung status=%d", status);
-        nextion_http_close(stream);
-        return false;
-    }
-    if (offset == 0 && status >= 400) {
-        ESP_LOGE(TAG, "HTTP status=%d", status);
-        nextion_http_close(stream);
-        return false;
-    }
-    return stream->content_length > 0;
-}
-
-static bool nextion_upload_begin_default(size_t file_size) {
-    char msg[64];
-    snprintf(msg, sizeof(msg), "Nextion baud %d", NEXTION_OTA_BAUD);
-    publish_ota_status("nextion_progress", msg);
-    nextion_reset_baud();
-    vTaskDelay(pdMS_TO_TICKS(300));
-    return nextion_upload_begin(file_size, NEXTION_OTA_BAUD, pdMS_TO_TICKS(30000));
-}
-
 static void nextion_ota_task(void *arg) {
     nextion_ota_job_t *job = (nextion_ota_job_t *)arg;
     if (!job) {
@@ -787,126 +721,10 @@ static void nextion_ota_task(void *arg) {
 
     publish_ota_status("nextion_started", job->url);
 
-    if (!digitels_ota_ensure_wifi()) {
-        publish_ota_status("nextion_failed", "WiFi tidak siap");
-        free(job);
-        s_nextion_ota_running = false;
-        vTaskDelete(NULL);
-        return;
-    }
-
-    nextion_http_stream_t stream = {0};
-    if (!nextion_http_open(job->url, 0, &stream)) {
-        publish_ota_status("nextion_failed", "HTTP open gagal");
-        free(job);
-        s_nextion_ota_running = false;
-        vTaskDelete(NULL);
-        return;
-    }
-
-    int content_length = stream.content_length;
-    if (content_length <= 0) {
-        publish_ota_status("nextion_failed", "Content-Length .tft kosong");
-        nextion_http_close(&stream);
-        free(job);
-        s_nextion_ota_running = false;
-        vTaskDelete(NULL);
-        return;
-    }
-
-    uint8_t *chunk = malloc(NEXTION_OTA_CHUNK_SIZE);
-    if (!chunk) {
-        publish_ota_status("nextion_failed", "Memori chunk tidak cukup");
-        nextion_http_close(&stream);
-        free(job);
-        s_nextion_ota_running = false;
-        vTaskDelete(NULL);
-        return;
-    }
-
-    bool ok = false;
-    int total = 0;
-    int fill = 0;
-    int last_percent = -1;
-    int zero_reads = 0;
-    int http_retries = 0;
-
-    if (!nextion_begin_exclusive(pdMS_TO_TICKS(2000))) {
-        publish_ota_status("nextion_failed", "UART Nextion sibuk");
-        goto done;
-    }
-
-    if (!nextion_upload_begin_default((size_t)content_length)) {
-        publish_ota_status("nextion_failed", "Nextion tidak ACK mode upload");
-        nextion_end_exclusive();
-        goto done;
-    }
-    publish_ota_status("nextion_progress", "Nextion upload baud 115200");
-
-    while (total < content_length) {
-        int need = NEXTION_OTA_CHUNK_SIZE - fill;
-        int remain = content_length - total - fill;
-        if (need > remain) need = remain;
-
-        int read = esp_http_client_read(stream.client, (char *)chunk + fill, need);
-        if (read < 0) {
-            if (http_retries++ >= NEXTION_OTA_HTTP_RETRY_MAX) {
-                publish_ota_status("nextion_failed", "HTTP read gagal");
-                break;
-            }
-            int resume_at = total + fill;
-            char msg[80];
-            snprintf(msg, sizeof(msg), "HTTP retry %d @%d", http_retries, resume_at);
-            publish_ota_status("nextion_progress", msg);
-            nextion_http_close(&stream);
-            if (!nextion_http_open(job->url, resume_at, &stream)) {
-                publish_ota_status("nextion_failed", "HTTP resume gagal");
-                break;
-            }
-            zero_reads = 0;
-            continue;
-        }
-        if (read == 0) {
-            if (++zero_reads > 500) {
-                publish_ota_status("nextion_failed", "HTTP read timeout");
-                break;
-            }
-            vTaskDelay(pdMS_TO_TICKS(20));
-            continue;
-        }
-        zero_reads = 0;
-        http_retries = 0;
-
-        fill += read;
-        if (fill == NEXTION_OTA_CHUNK_SIZE || total + fill == content_length) {
-            if (!nextion_upload_write_chunk(chunk, (size_t)fill, pdMS_TO_TICKS(30000))) {
-                publish_ota_status("nextion_failed", "Nextion chunk tidak ACK");
-                break;
-            }
-            total += fill;
-            fill = 0;
-
-            int percent = (total * 100) / content_length;
-            if (percent >= last_percent + 10 || percent == 100) {
-                char msg[64];
-                snprintf(msg, sizeof(msg), "Nextion %d%%", percent);
-                publish_ota_status("nextion_progress", msg);
-                last_percent = percent;
-            }
-        }
-    }
-
-    ok = total == content_length;
-    nextion_end_exclusive();
-
-done:
-    free(chunk);
-    nextion_http_close(&stream);
-
-    if (ok) {
-        publish_ota_status("nextion_done", job->type[0] ? job->type : "tft");
-        nextion_log("Nextion OTA selesai");
-    }
+    // LCD Pure: Selalu tolak OTA karena WiFi network akan mengganggu ESP-NOW channel
+    // OTA hanya bisa dilakukan jika LCD beroperasi dalam mode dengan WiFi
+    publish_ota_status("nextion_failed", "Pure ESP-NOW: OTA tidak tersedia");
+    nextion_log("OTA: perlu WiFi");
     free(job);
     s_nextion_ota_running = false;
     vTaskDelete(NULL);
@@ -1888,6 +1706,7 @@ static void send_hello_packet(void) {
     char *msg = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     if (msg) {
+        ESP_LOGD(TAG, "LCD send hello: %s", msg);
         radio_link_send_urgent(bcast, msg);
         if (s_gw_paired) {
             radio_link_send_urgent(s_gw_mac, msg);
@@ -1915,8 +1734,10 @@ static void start_lcd_gateway_search_from_button(void) {
     s_gw_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(120000);
     s_current_channel = 1;
 
+    ESP_LOGI(TAG, "LCD: Mode pairing dimulai, scanning channel...");
     radio_link_restart(s_current_channel);
     radio_link_add_peer(bcast);
+    vTaskDelay(pdMS_TO_TICKS(300));
     send_hello_packet();
 
     nextion_log("Mencari GW...");
@@ -2265,6 +2086,9 @@ static bool handle_hmi_command_id(int id) {
 }
 
 static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
+    // Debug: log received message
+    ESP_LOGD(TAG, "LCD recv: %.80s", json_str);
+
     cJSON *root = cJSON_Parse(json_str);
     if (!root) return;
 
@@ -2284,6 +2108,19 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
         cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0 &&
         cJSON_IsString(jcmd) && strcmp(jcmd->valuestring, "req") == 0 &&
         cJSON_IsString(jfrom) && strcmp(jfrom->valuestring, "gw") == 0;
+
+    // Debug: log semua pesan yang diterima
+    if (s_gw_pairing_mode && !s_gw_paired) {
+        ESP_LOGD(TAG, "LCD: pairing mode aktif, type=%s cmd=%s from=%s",
+                 cJSON_IsString(jtype) ? jtype->valuestring : "-",
+                 cJSON_IsString(jcmd) ? jcmd->valuestring : "-",
+                 cJSON_IsString(jfrom) ? jfrom->valuestring : "-");
+    }
+
+    // Debug: log pairing detection
+    if (pairing_req_from_gateway && !s_gw_paired) {
+        ESP_LOGI(TAG, "LCD: PAIRING detected cmd=req from=gw!");
+    }
 
     if (from_gateway || pairing_req_from_gateway) {
         mark_gateway_link_seen();
@@ -2305,7 +2142,8 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
         cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0 &&
         cJSON_IsString(jcmd) &&
         (strcmp(jcmd->valuestring, "ota_start") == 0 || strcmp(jcmd->valuestring, "ota") == 0)) {
-        digitels_ota_start_from_json(root);
+        // LCD Pure: Firmware OTA ditolak karena WiFi mengganggu ESP-NOW channel
+        ESP_LOGW(TAG, "OTA ditolak: Pure ESP-NOW mode tidak mendukung firmware OTA");
         cJSON_Delete(root);
         return;
     }
@@ -2368,6 +2206,11 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
 
     // Pairing konfirmasi dari gateway
     if (pairing_req_from_gateway && !s_gw_paired) {
+        // Debug: LCD berhasil mendeteksi pairing request dari gateway
+        char mac_str[18];
+        snprintf(mac_str, sizeof(mac_str), "%02x:%02x:%02x:%02x:%02x:%02x",
+                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+        ESP_LOGI(TAG, "LCD: Pairing dengan gateway MAC=%s ch=%d", mac_str, s_current_channel);
 
         memcpy(s_gw_mac, mac, 6);
         s_gw_paired = true;
@@ -2955,10 +2798,10 @@ static void lcd_tick_task(void *arg) {
             if (s_gw_pairing_mode) {
                 s_current_channel++;
                 if (s_current_channel > 13) s_current_channel = 1;
-                ESP_LOGD(TAG, "Mencari gateway di channel %d...", s_current_channel);
+                ESP_LOGI(TAG, "Mencari gateway di channel %d...", s_current_channel);
                 radio_link_restart(s_current_channel);
                 radio_link_add_peer(bcast);
-                vTaskDelay(pdMS_TO_TICKS(100)); // Beri waktu chip radio mengunci frekuensi
+                vTaskDelay(pdMS_TO_TICKS(300)); // Tambah delay agar chip radio lock frekuensi
                 send_hello_packet();
                 
                 if (xTaskGetTickCount() > s_gw_pairing_timeout) {
@@ -3048,7 +2891,8 @@ void lcd_logic_init(bool integrated_gateway) {
         s_gw_pairing_mode = false;
         load_routes_from_integrated_gateway();
     } else {
-        radio_link_init(s_current_channel, lcd_on_recv);
+        // Pure ESP-NOW mode: no WiFi TCP/IP stack to avoid channel interference
+        radio_link_init_pure(s_current_channel, lcd_on_recv);
     }
     
     uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
@@ -3099,14 +2943,9 @@ void lcd_logic_init(bool integrated_gateway) {
         request_all_lamp_maps_from_gateway();
     }
 
-    digitels_ota_context_t ota_ctx = {
-        .role = DIGITELS_DEVICE_LCD,
-        .role_name = "lcd",
-        .node_id = lcd_node_id(),
-        .status_cb = publish_ota_status,
-    };
-    digitels_ota_init(&ota_ctx);
-    
+    // LCD Pure: OTA tidak diinisialisasi karena WiFi mengganggu ESP-NOW channel
+    // Firmware dan Nextion OTA harus dilakukan dalam mode non-pure
+
     xTaskCreate(lcd_tick_task, "lcd_tick", 4096, NULL, 5, NULL);
     xTaskCreate(lcd_pairing_button_task, "lcd_pair_btn", LCD_PAIRING_BUTTON_STACK, NULL, 5, NULL);
     
