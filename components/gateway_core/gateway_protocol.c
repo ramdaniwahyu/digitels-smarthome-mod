@@ -529,7 +529,7 @@ void gw_protocol_broadcast_all_lamp_maps(void) {
 }
 
 // Phase 1-3: Broadcast channel change to all registered nodes
-// Retries 3 times to ensure all nodes receive the message
+// Retries 5 times with urgent priority to ensure all nodes receive the message
 static uint32_t s_last_channel_change_seq = 0;
 
 void gw_protocol_broadcast_channel_change(uint8_t new_channel) {
@@ -545,11 +545,12 @@ void gw_protocol_broadcast_channel_change(uint8_t new_channel) {
 
     if (!json_str) return;
 
-    // Broadcast 3 times with delay to ensure delivery (Phase 2: Retry)
-    for (int retry = 0; retry < 3; retry++) {
-        radio_link_send_direct(s_broadcast_mac, json_str);
-        if (retry < 2) {
-            vTaskDelay(pdMS_TO_TICKS(100));  // 100ms delay between retries
+    // Broadcast 5 times with short delay for reliable delivery
+    // Uses urgent queue for higher priority
+    for (int retry = 0; retry < 5; retry++) {
+        radio_link_send_urgent(s_broadcast_mac, json_str);
+        if (retry < 4) {
+            vTaskDelay(pdMS_TO_TICKS(50));  // 50ms delay between retries
         }
     }
 

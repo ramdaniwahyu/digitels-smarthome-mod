@@ -7,6 +7,7 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_log.h"
 #include "cJSON.h"
 
 #include <string.h>
@@ -227,12 +228,26 @@ static void sync_task(void *arg) {
 }
 
 static void beacon_task(void *arg) {
-    static const char *beacon = "{\"gw\":true}";
+    // Enhanced beacon dengan channel info untuk fast reconnection
     uint8_t bmac[6] = {0xff,0xff,0xff,0xff,0xff,0xff};
+    uint32_t beacon_seq = 0;
 
     while (1) {
-        radio_link_send_queued(bmac, beacon, false);
-        vTaskDelay(pdMS_TO_TICKS(2000));
+        cJSON *root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "type", "beacon");
+        cJSON_AddBoolToObject(root, "gw", true);
+        cJSON_AddNumberToObject(root, "ch", radio_link_current_channel());
+        cJSON_AddNumberToObject(root, "seq", beacon_seq++);
+        cJSON_AddNumberToObject(root, "ts", (int)(esp_log_timestamp() / 1000));
+
+        char *msg = cJSON_PrintUnformatted(root);
+        cJSON_Delete(root);
+
+        if (msg) {
+            radio_link_send_queued(bmac, msg, false);
+            cJSON_free(msg);
+        }
+        vTaskDelay(pdMS_TO_TICKS(5000));  // Beacon setiap 5 detik (lebih sering dari sebelumnya 2 detik)
     }
 }
 

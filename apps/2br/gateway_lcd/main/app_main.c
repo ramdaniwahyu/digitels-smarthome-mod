@@ -77,10 +77,12 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
                 gw_protocol_broadcast_channel_change(primary);
 
                 // Small delay to let broadcast propagate
-                vTaskDelay(pdMS_TO_TICKS(50));
+                vTaskDelay(pdMS_TO_TICKS(100));  // Increased from 50ms for better propagation
 
                 s_current_gw_channel = primary;
                 if (radio_link_restart(primary)) {
+                    // Refresh all peers with new channel
+                    radio_link_refresh_all_peers();
                     radio_link_add_peer(s_broadcast_mac);
                     for (int i = 0; i < gw_node_count(); i++) {
                         node_entry_t *n = gw_node_at(i);

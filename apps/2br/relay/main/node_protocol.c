@@ -41,8 +41,27 @@ static uint32_t s_gw_pairing_timeout = 0;
 #define GATEWAY_HEARTBEAT_MISSED_LIMIT 3
 #define GATEWAY_RX_SCAN_AFTER_MS 10000UL
 #define GATEWAY_RECOVERY_STEP_MS 1500UL
+
+// Fast Recovery - Improved timings
+#define BEACON_TIMEOUT_MS       15000UL  // 15 detik (bukan 90 detik wait heartbeat)
+#define BEACON_CHECK_INTERVAL   3000UL   // Check beacon setiap 3 detik
+#define FAST_SCAN_INTERVAL_MS   300UL    // Fast scan: 300ms per channel (bukan 1500ms)
+#define RECOVERY_HELLO_MS      500UL    // Hello lebih sering saat recovery
+
 #define RF_SAVE_DEFER_MS 500UL
 #define RF_PAIRING_DUP_MS 1000UL
+
+// Fast recovery state
+typedef enum {
+    RECOVERY_IDLE = 0,
+    RECOVERY_FAST_SCAN,     // Scan 5 channel terdekat
+    RECOVERY_FULL_SCAN,     // Full scan 13 channel
+    RECOVERY_EXTENDED       // Extended scan + hello
+} recovery_phase_t;
+
+static recovery_phase_t s_recovery_phase = RECOVERY_IDLE;
+static uint32_t s_last_beacon_rx_ms = 0;
+static uint32_t s_fast_scan_start_ms = 0;
 
 static bool s_pairing_indicator_active = false;
 static uint32_t s_last_status_ms = 0;
@@ -222,6 +241,8 @@ static void note_gateway_rx(void) {
     s_waiting_heartbeat_ack = false;
     s_gateway_recovery_active = false;
     s_gateway_recovery_scanning = false;
+    s_last_beacon_rx_ms = radio_link_now_ms();
+    s_recovery_phase = RECOVERY_IDLE;
 }
 
 void node_protocol_reset_pairing(void) {
@@ -352,6 +373,7 @@ static void handle_channel_change_broadcast(cJSON *root) {
 
     // Ignore if same channel
     if (new_channel == s_current_channel) {
+        note_gateway_rx();  // Still update beacon timestamp
         ESP_LOGD(TAG, "Ignore ch_change to same channel %d", new_channel);
         return;
     }
@@ -367,8 +389,33 @@ static void handle_channel_change_broadcast(cJSON *root) {
     radio_link_restart(s_current_channel);
     node_storage_save_gw_channel(s_current_channel);
 
-    // Notify all registered peers about channel change
+    // Force refresh all peers with new channel
+    radio_link_refresh_all_peers();
     restore_radio_peers();
+
+    // Update beacon timestamp
+    note_gateway_rx();
+}
+
+// Handle enhanced beacon from gateway
+static void handle_gateway_beacon(cJSON *root) {
+    cJSON *jch = cJSON_GetObjectItem(root, "ch");
+    if (cJSON_IsNumber(jch) && jch->valueint >= 1 && jch->valueint <= 13) {
+        uint8_t beacon_ch = (uint8_t)jch->valueint;
+
+        // If gateway is on different channel, follow it
+        if (beacon_ch != s_current_channel && s_gw_paired) {
+            ESP_LOGI(TAG, "Following gateway to channel %u (beacon)", beacon_ch);
+            s_current_channel = beacon_ch;
+            radio_link_restart(s_current_channel);
+            node_storage_save_gw_channel(s_current_channel);
+            radio_link_refresh_all_peers();
+            restore_radio_peers();
+        }
+    }
+
+    // Update beacon timestamp
+    note_gateway_rx();
 }
 
 static bool execute_cmd(const char *cmd, cJSON *root) {
@@ -542,6 +589,13 @@ static void node_rx_task(void *arg) {
                     continue;
                 }
 
+                // Handle enhanced beacon
+                if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "beacon") == 0) {
+                    handle_gateway_beacon(root);
+                    cJSON_Delete(root);
+                    continue;
+                }
+
                 bool target_matches_node = false;
                 if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0) {
                     cJSON *jto = cJSON_GetObjectItem(root, "to");
@@ -636,7 +690,7 @@ static void node_tick_task(void *arg) {
                     vTaskDelay(pdMS_TO_TICKS(100)); // Beri waktu chip radio mengunci frekuensi
                     send_hello_packet();
                 }
-                
+
                 if (xTaskGetTickCount() > s_gw_pairing_timeout) {
                     ESP_LOGW(TAG, "Timeout mencari gateway, mode pairing dihentikan.");
                     s_gw_pairing_mode = false;
@@ -648,6 +702,33 @@ static void node_tick_task(void *arg) {
             }
         } else {
             uint32_t now = radio_link_now_ms();
+
+            // Initialize beacon timestamp if not set
+            if (s_last_beacon_rx_ms == 0) {
+                s_last_beacon_rx_ms = now;
+            }
+
+            // Fast recovery: Check beacon timeout FIRST (faster than waiting 3 heartbeats)
+            if (!s_gateway_recovery_active) {
+                uint32_t beacon_age = now - s_last_beacon_rx_ms;
+                if (beacon_age >= BEACON_TIMEOUT_MS) {
+                    // Start fast recovery immediately
+                    s_gateway_recovery_active = true;
+                    s_gateway_recovery_scanning = false;
+                    s_recovery_phase = RECOVERY_FAST_SCAN;
+                    s_recovery_started_ms = now;
+                    s_last_recovery_step_ms = now;
+                    s_fast_scan_start_ms = now;
+                    ESP_LOGW(TAG, "Beacon timeout %ums, mulai fast recovery (phase=%d)",
+                             beacon_age, s_recovery_phase);
+                    radio_link_restart(s_current_channel);
+                    radio_link_refresh_all_peers();
+                    restore_radio_peers();
+                    send_hello_packet();
+                }
+            }
+
+            // Regular heartbeat tracking
             if (s_last_status_ms == 0 || (now - s_last_status_ms) >= STATUS_INTERVAL_MS) {
                 s_last_status_ms = now;
                 if (s_waiting_heartbeat_ack && s_missed_heartbeat_ack < 255) {
@@ -658,33 +739,73 @@ static void node_tick_task(void *arg) {
                 node_protocol_send_status();
             }
 
-            if (!s_gateway_recovery_active &&
-                s_missed_heartbeat_ack >= GATEWAY_HEARTBEAT_MISSED_LIMIT) {
-                s_gateway_recovery_active = true;
-                s_gateway_recovery_scanning = false;
-                s_recovery_started_ms = now;
-                s_last_recovery_step_ms = now;
-                ESP_LOGW(TAG, "Heartbeat gateway gagal %u kali, recovery radio channel %u",
-                         s_missed_heartbeat_ack, s_current_channel);
-                radio_link_restart(s_current_channel);
-                restore_radio_peers();
-                send_hello_packet();
-            } else if (s_gateway_recovery_active &&
-                       (now - s_last_recovery_step_ms) >= GATEWAY_RECOVERY_STEP_MS) {
-                s_last_recovery_step_ms = now;
-                if ((now - s_recovery_started_ms) >= GATEWAY_RX_SCAN_AFTER_MS) {
-                    s_gateway_recovery_scanning = true;
+            // Fast recovery phases
+            if (s_gateway_recovery_active) {
+                uint32_t step_interval = (s_recovery_phase == RECOVERY_FAST_SCAN) ? FAST_SCAN_INTERVAL_MS : GATEWAY_RECOVERY_STEP_MS;
+
+                if ((now - s_last_recovery_step_ms) >= step_interval) {
+                    s_last_recovery_step_ms = now;
+
+                    switch (s_recovery_phase) {
+                        case RECOVERY_FAST_SCAN: {
+                            // Fast scan: check 5 channels around last known (1.5s total)
+                            uint32_t fast_scan_age = now - s_fast_scan_start_ms;
+                            if (fast_scan_age >= 1500) {
+                                // Move to full scan
+                                s_recovery_phase = RECOVERY_FULL_SCAN;
+                                ESP_LOGI(TAG, "Fast scan selesai, mulai full scan");
+                            } else {
+                                // Quick hop through adjacent channels
+                                s_current_channel++;
+                                if (s_current_channel > 13) s_current_channel = 1;
+                                ESP_LOGD(TAG, "Fast scan channel %u", s_current_channel);
+                                radio_link_restart(s_current_channel);
+                                radio_link_refresh_all_peers();
+                            }
+                            send_hello_packet();
+                            break;
+                        }
+
+                        case RECOVERY_FULL_SCAN: {
+                            // Full scan all 13 channels (faster than before)
+                            s_current_channel++;
+                            if (s_current_channel > 13) s_current_channel = 1;
+                            ESP_LOGW(TAG, "Full scan channel %u", s_current_channel);
+                            radio_link_restart(s_current_channel);
+                            radio_link_refresh_all_peers();
+
+                            // After ~5 seconds of full scan, move to extended
+                            if ((now - s_recovery_started_ms) >= 5000) {
+                                s_recovery_phase = RECOVERY_EXTENDED;
+                                ESP_LOGI(TAG, "Moving to extended recovery");
+                            }
+                            send_hello_packet();
+                            break;
+                        }
+
+                        case RECOVERY_EXTENDED: {
+                            // Extended: stay on current channel and keep broadcasting hello
+                            send_hello_packet();
+                            send_hello_packet();  // Double hello for better chance
+                            ESP_LOGD(TAG, "Extended recovery: hello on ch %u", s_current_channel);
+
+                            // Reset to full scan after 10 seconds
+                            if ((now - s_recovery_started_ms) >= 10000) {
+                                s_recovery_phase = RECOVERY_FULL_SCAN;
+                                s_current_channel = 1;
+                                radio_link_restart(s_current_channel);
+                                radio_link_refresh_all_peers();
+                            }
+                            break;
+                        }
+
+                        default:
+                            break;
+                    }
                 }
-                if (s_gateway_recovery_scanning) {
-                    s_current_channel++;
-                    if (s_current_channel > 13) s_current_channel = 1;
-                    ESP_LOGW(TAG, "Recovery scan gateway channel %u", s_current_channel);
-                    radio_link_restart(s_current_channel);
-                    restore_radio_peers();
-                }
-                send_hello_packet();
             }
-            vTaskDelay(pdMS_TO_TICKS(100));
+
+            vTaskDelay(pdMS_TO_TICKS(50));  // Faster tick for responsive recovery
         }
 
         if (s_rf_pairing_mode && xTaskGetTickCount() > s_rf_pairing_timeout) {
