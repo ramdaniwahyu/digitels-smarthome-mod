@@ -4,6 +4,7 @@
 #include "dimmer_pwm.h"
 #include "node_storage.h"
 #include "node_protocol.h"
+#include "digitels_power.h"
 #include "driver/gpio.h"
 #include "esp_system.h"
 
@@ -18,10 +19,13 @@ static const char *TAG = "dimmer_logic";
 #define BUTTON_TASK_STACK_SIZE  4096
 #define BUTTON_TASK_PRIORITY   10      // Prioritas tinggi agar tidak miss click
 #define BUTTON_POLL_MS         5       // Polling cepat 5ms
-#define BUTTON_DEBOUNCE_MS    50      // Debounce hardware sudah ada di PCB
+#define BUTTON_DEBOUNCE_MS     50      // Debounce hardware sudah ada di PCB
 #define RF_CAPTURE_TASK_PRIORITY 8
 #define RF_PROCESS_TASK_PRIORITY 6
 #define RF_EVENT_QUEUE_LEN 16
+
+// RF pairing retry count for robust pairing
+#define RF_PAIRING_RETRY_COUNT 3
 
 typedef struct {
     uint32_t code;
@@ -94,80 +98,58 @@ static void button_task(void *arg) {
     int click_count = 0;
     bool is_pressed = false;
     bool long_press_handled = false;
-    uint32_t stable_press_start = 0;  // Untuk debounce
-    bool last_stable_state = true;    // Assume released (pull-up = high)
+    uint32_t stable_press_start = 0;
+    bool last_stable_state = true;
 
-    ESP_LOGI(TAG, "Button task started (priority %d), monitoring GPIO%d", BUTTON_TASK_PRIORITY, PAIRING_BUTTON_GPIO);
+    ESP_LOGI(TAG, "Button task started (GPIO%d)", PAIRING_BUTTON_GPIO);
 
     while (1) {
-        bool current_state = (gpio_get_level(PAIRING_BUTTON_GPIO) == 0); // Active low
+        bool current_state = (gpio_get_level(PAIRING_BUTTON_GPIO) == 0);
+        uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
 
-        // Simple debounce: state harus stabil selama BUTTON_DEBOUNCE_MS
+        // Debounce
         if (current_state != last_stable_state) {
-            stable_press_start = xTaskGetTickCount() * portTICK_PERIOD_MS;
+            stable_press_start = now;
             last_stable_state = current_state;
-        } else {
-            uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
-            if ((now - stable_press_start) >= BUTTON_DEBOUNCE_MS) {
-                // State stabil, proses perubahan
-                if (current_state && !is_pressed) {
-                    // Tombol baru saja ditekan
-                    is_pressed = true;
-                    press_start_tick = now;
-                    long_press_handled = false;
-                    click_count = 0;
-                } else if (!current_state && is_pressed) {
-                    // Tombol baru saja dilepas
-                    is_pressed = false;
-                    last_release_tick = now;
-
-                    uint32_t hold_duration = now - press_start_tick;
-                    if (hold_duration < 1000 && !long_press_handled) {
-                        // Termasuk ke dalam kriteria click (kurang dari 1 detik)
-                        click_count++;
-                    }
+        } else if ((now - stable_press_start) >= BUTTON_DEBOUNCE_MS) {
+            if (current_state && !is_pressed) {
+                is_pressed = true;
+                press_start_tick = now;
+                long_press_handled = false;
+            } else if (!current_state && is_pressed) {
+                is_pressed = false;
+                last_release_tick = now;
+                uint32_t hold_duration = now - press_start_tick;
+                if (hold_duration < 1000 && !long_press_handled) {
+                    click_count++;
                 }
             }
         }
 
-        // Penanganan tahan tombol (Long press 5 detik)
+        // Long press 5 detik - Reset gateway pairing
         if (is_pressed && !long_press_handled) {
-            uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
             uint32_t hold_duration = now - press_start_tick;
             if (hold_duration >= PAIRING_BUTTON_HOLD_MS) {
-                ESP_LOGI(TAG, "Tombol ditahan 5s: Mulai reset pairing gateway!");
+                ESP_LOGI(TAG, "Long press 5s: Reset gateway pairing");
                 node_protocol_reset_pairing();
                 long_press_handled = true;
-                click_count = 0; // Batalkan multi-click
-                // Tunggu tombol dilepas sebelum proses click lagi
+                click_count = 0;
                 while (gpio_get_level(PAIRING_BUTTON_GPIO) == 0) {
                     vTaskDelay(pdMS_TO_TICKS(50));
                 }
-                ESP_LOGI(TAG, "Tombol dilepas, kembali ke mode normal");
             }
         }
 
-        // Penanganan Multi-Click (Tekan Cepat)
+        // Evaluasi multi-click setelah 1500ms idle
         if (!is_pressed && click_count > 0) {
-            uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
-            if ((now - last_release_tick) > 500) {
-                // 4 klik = LCD pairing mode
-                if (click_count >= 4) {
-                    ESP_LOGI(TAG, "Klik %d kali: LCD Pairing mode aktif (60 detik)", click_count);
-                    node_protocol_start_lcd_pairing(60000);
-                    click_count = 0;
-                } else {
-                    // Evaluasi jumlah klik
-                    int channel = click_count - 1; // 1 klik = channel 0, 2 klik = channel 1, dst
-                    if (channel >= 0 && channel < DIMMER_CHANNELS) {
-                        ESP_LOGI(TAG, "Klik %d kali: RF Pairing channel %d", click_count, channel);
-                        node_protocol_start_rf_pairing(channel);
-                    } else {
-                        ESP_LOGW(TAG, "Klik %d kali di luar range (max %d)", click_count, DIMMER_CHANNELS);
-                    }
-                    click_count = 0;
+            if ((now - last_release_tick) > 1500) {
+                if (click_count == 1) {
+                    node_protocol_start_gw_pairing(60000);
+                } else if (click_count >= 2 && click_count <= 7) {
+                    int rf_channel = click_count - 2;
+                    node_protocol_start_rf_pairing_with_retry(rf_channel, RF_PAIRING_RETRY_COUNT);
                 }
-                press_start_tick = 0;
+                click_count = 0;
             }
         }
 
@@ -179,26 +161,21 @@ void dimmer_logic_init(void) {
     dimmer_pwm_init();
     node_storage_init();
     node_protocol_init();
+    digitels_power_watchdog_start();
 
     uint8_t start_channel = 1;
     node_storage_load_gw_channel(&start_channel);
-
     radio_link_init(start_channel, dimmer_on_recv);
+
     if (rf_receiver_init()) {
         s_dimmer_rf_queue = xQueueCreate(RF_EVENT_QUEUE_LEN, sizeof(dimmer_rf_event_t));
         if (s_dimmer_rf_queue) {
             xTaskCreate(dimmer_rf_task, "dimmer_rf", 4096, NULL, RF_CAPTURE_TASK_PRIORITY, NULL);
             xTaskCreate(dimmer_rf_process_task, "dimmer_rf_proc", 4096, NULL, RF_PROCESS_TASK_PRIORITY, NULL);
-        } else {
-            ESP_LOGE(TAG, "RF queue gagal dibuat, task RF dimmer tidak dibuat");
         }
-    } else {
-        ESP_LOGE(TAG, "RF receiver init gagal, task RF dimmer tidak dibuat");
     }
 
-    node_protocol_start(); // Mulai Task Heartbeat, Sync, dan Listener Queue
-    // Buat task untuk memonitor tombol pairing (prioritas tinggi)
+    node_protocol_start();
     xTaskCreate(button_task, "button_task", BUTTON_TASK_STACK_SIZE, NULL, BUTTON_TASK_PRIORITY, NULL);
-
-    ESP_LOGI(TAG, "dimmer logic initialized");
+    ESP_LOGI(TAG, "dimmer initialized");
 }

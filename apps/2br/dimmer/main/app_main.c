@@ -16,5 +16,4 @@ void app_main(void) {
     crypto_port_init(cfg.aes_key);
     dimmer_logic_init();
     digitels_config_console_start(DIGITELS_DEVICE_DIMMER);
-    ESP_LOGI("dimmer", "dimmer app_main started");
 }

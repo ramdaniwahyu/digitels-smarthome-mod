@@ -1478,11 +1478,8 @@ static bool send_group_value(int group_id, int value) {
 
     if (any) return true;
 
-    if (!s_integrated_gateway && send_control_to_gateway("group", group_id, value)) {
-        return true;
-    }
-
-    return any;
+    // LCD Pure: No gateway fallback - kontrol langsung ke node
+    return false;
 }
 
 static bool send_route_value(const lamp_route_t *route, int value) {
@@ -1522,13 +1519,10 @@ static bool send_lamp_value(int lamp_id, int value) {
     if (lamp_id < 0 || lamp_id >= MAX_LAMPS ||
         !lamp_catalog_is_active(lamp_id) || !s_routes[lamp_id].assigned) return false;
 
+    // LCD Pure: Kirim langsung ke node, tidak ada gateway fallback
     bool ok = send_route_value(&s_routes[lamp_id], value);
     if (ok) {
         set_route_state_local(lamp_id, value);
-        return true;
-    }
-
-    if (!s_integrated_gateway && send_control_to_gateway("lamp", lamp_id, value)) {
         return true;
     }
 
@@ -1594,11 +1588,7 @@ static bool send_group_value_stream(int group_id, int value) {
     if (any) set_group_state_local(group_id, value);
     if (any) return true;
 
-    if (send_control_to_gateway_stream("group", group_id, value)) {
-        set_group_state_local(group_id, value);
-        return true;
-    }
-
+    // LCD Pure: No gateway fallback - kontrol langsung ke node
     return false;
 }
 

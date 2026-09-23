@@ -16,5 +16,4 @@ void app_main(void) {
     crypto_port_init(cfg.aes_key);
     relay_logic_init();
     digitels_config_console_start(DIGITELS_DEVICE_RELAY);
-    ESP_LOGI("relay", "relay app_main started");
 }

@@ -39,6 +39,7 @@ static bool s_lcd_pairing_mode = false;
 static uint32_t s_lcd_pairing_timeout = 0;
 static bool s_gw_pairing_mode = false;
 static uint32_t s_gw_pairing_timeout = 0;
+static int s_rf_pairing_retry_count = 0;  // For robust RF pairing
 #define STATUS_INTERVAL_MS 30000UL
 #define GATEWAY_HEARTBEAT_MISSED_LIMIT 3
 #define GATEWAY_RX_SCAN_AFTER_MS 10000UL
@@ -186,10 +187,17 @@ static void send_to_lcd_allowlist(const char *msg, bool high_priority) {
     }
 }
 
-static void pairing_indicator_tick(bool active) {
-    if (s_pairing_indicator_active != active) {
-        s_pairing_indicator_active = active;
-        digitels_power_watchdog_set_pairing_indicator(active);
+static void update_pairing_led(void) {
+    // Update LED based on active pairing modes
+    // Priority: GW > RF > LCD > OFF
+    if (s_gw_pairing_mode) {
+        digitels_power_watchdog_set_pairing_indicator_mode(PAIRING_MODE_GW);
+    } else if (s_rf_pairing_mode) {
+        digitels_power_watchdog_set_pairing_indicator_mode(PAIRING_MODE_RF);
+    } else if (s_lcd_pairing_mode) {
+        digitels_power_watchdog_set_pairing_indicator_mode(PAIRING_MODE_GW);
+    } else {
+        digitels_power_watchdog_set_pairing_indicator(false);
     }
 }
 
@@ -276,12 +284,23 @@ void node_protocol_reset_pairing(void) {
     s_gw_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(120000); // 2 menit timeout
     ESP_LOGI(TAG, "Pairing di-reset secara halus. Masuk mode pairing gateway 2 menit...");
     send_hello_packet();
+    update_pairing_led(); // Langsung update LED indicator
+}
+
+void node_protocol_start_gw_pairing(uint32_t timeout_ms) {
+    s_gw_pairing_mode = true;
+    s_last_gateway_scan_ms = 0;
+    s_gw_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(timeout_ms);
+    ESP_LOGI(TAG, "Gateway Pairing mode aktif (%lu ms)", (unsigned long)timeout_ms);
+    send_hello_packet();
+    update_pairing_led(); // Langsung update LED
 }
 
 void node_protocol_start_lcd_pairing(uint32_t timeout_ms) {
     s_lcd_pairing_mode = true;
     s_lcd_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(timeout_ms);
     ESP_LOGI(TAG, "LCD pairing mode aktif (%lu ms)", (unsigned long)timeout_ms);
+    update_pairing_led(); // Langsung update LED indicator
 }
 
 void node_protocol_stop_lcd_pairing(void) {
@@ -710,6 +729,7 @@ static void node_rx_task(void *arg) {
                         node_storage_save_gw_channel(s_current_channel); // Kunci channel ini!
                         restore_radio_peers();
                         ESP_LOGI(TAG, "Berhasil Pairing ke Gateway di Channel %d!", s_current_channel);
+                        update_pairing_led(); // Matikan LED indicator
                     }
                 }
 
@@ -767,12 +787,13 @@ static void node_tick_task(void *arg) {
     uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
     while (1) {
         flush_rf_routes_if_due(radio_link_now_ms());
-        pairing_indicator_tick(s_gw_pairing_mode || s_rf_pairing_mode || s_lcd_pairing_mode);
+        update_pairing_led();
 
         // Check LCD pairing timeout
         if (s_lcd_pairing_mode && xTaskGetTickCount() > s_lcd_pairing_timeout) {
             s_lcd_pairing_mode = false;
             ESP_LOGI(TAG, "LCD pairing timeout, mode pairing dinonaktifkan");
+            update_pairing_led();
         }
 
         if (!s_gw_paired) {
@@ -792,6 +813,7 @@ static void node_tick_task(void *arg) {
                 if (xTaskGetTickCount() > s_gw_pairing_timeout) {
                     ESP_LOGW(TAG, "Timeout mencari gateway, mode pairing dihentikan.");
                     s_gw_pairing_mode = false;
+                    update_pairing_led();
                 }
                 vTaskDelay(pdMS_TO_TICKS(100));
             } else {
@@ -909,6 +931,7 @@ static void node_tick_task(void *arg) {
         if (s_rf_pairing_mode && xTaskGetTickCount() > s_rf_pairing_timeout) {
             s_rf_pairing_mode = false;
             ESP_LOGW(TAG, "Timeout Pairing RF");
+            update_pairing_led();
         }
     }
 }
@@ -981,13 +1004,12 @@ void node_protocol_process_rf(uint32_t code) {
             if (s_rf_routes[i].used && s_rf_routes[i].code == code) {
                 s_rf_routes[i].channel = s_rf_pairing_channel;
                 ESP_LOGI(TAG, "RF Code %lu diupdate ke channel %d", code, s_rf_pairing_channel);
-                s_rf_pairing_mode = false;
                 mark_rf_routes_dirty();
                 updated = true;
                 break;
             }
         }
-        
+
         // Jika belum ada, cari slot yang masih kosong
         if (!updated) {
             for (int i = 0; i < MAX_LOCAL_RF_ROUTES; i++) {
@@ -996,11 +1018,24 @@ void node_protocol_process_rf(uint32_t code) {
                     s_rf_routes[i].channel = s_rf_pairing_channel;
                     s_rf_routes[i].code = code;
                     ESP_LOGI(TAG, "RF Code %lu dipasangkan ke channel %d", code, s_rf_pairing_channel);
-                    s_rf_pairing_mode = false;
                     mark_rf_routes_dirty();
                     break;
                 }
             }
+        }
+
+        // Handle retry count for robust pairing
+        if (s_rf_pairing_retry_count > 1) {
+            s_rf_pairing_retry_count--;
+            ESP_LOGI(TAG, "RF pairing retry remaining: %d", s_rf_pairing_retry_count);
+            // Keep pairing mode active, reset duplicate detection for next code
+            s_last_rf_code = 0;
+            s_last_rf_ms = 0;
+        } else {
+            // All retries complete, exit pairing mode
+            s_rf_pairing_mode = false;
+            ESP_LOGI(TAG, "RF pairing channel %d selesai", s_rf_pairing_channel);
+            update_pairing_led(); // Matikan LED indicator
         }
         return; // Hentikan proses jika sedang mode pairing
     }
@@ -1036,8 +1071,21 @@ void node_protocol_process_rf(uint32_t code) {
 void node_protocol_start_rf_pairing(int channel) {
     s_rf_pairing_mode = true;
     s_rf_pairing_channel = channel;
+    s_rf_pairing_retry_count = 1;  // Default 1x
     s_last_rf_code = 0;
     s_last_rf_ms = 0;
     s_rf_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(60000);
     ESP_LOGI(TAG, "Mode Pairing RF Aktif untuk Channel %d (via Tombol)", channel);
+}
+
+void node_protocol_start_rf_pairing_with_retry(int channel, int retry_count) {
+    s_rf_pairing_mode = true;
+    s_rf_pairing_channel = channel;
+    s_rf_pairing_retry_count = (retry_count > 0) ? retry_count : 1;
+    s_last_rf_code = 0;
+    s_last_rf_ms = 0;
+    s_rf_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(60000);
+    ESP_LOGI(TAG, "Mode Pairing RF Channel %d, retry %dx (via Tombol)",
+             channel, s_rf_pairing_retry_count);
+    update_pairing_led(); // Langsung update LED
 }
