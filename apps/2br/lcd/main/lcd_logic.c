@@ -29,9 +29,9 @@
 #endif
 
 #define SLIDER_MIDDLE_VALUE 128
-#define LCD_ACK_TIMEOUT_MS 350
-#define LCD_ACK_RETRY_MAX 3
-#define LCD_SLIDER_THROTTLE_MS 120
+#define LCD_ACK_TIMEOUT_MS 150
+#define LCD_ACK_RETRY_MAX 2
+#define LCD_SLIDER_THROTTLE_MS 80
 #define LCD_GATEWAY_LINK_TIMEOUT_MS 6000UL
 #define LCD_STORE_SAVE_DEFER_MS 1500UL
 #define LCD_NODE_LIST_REQUEST_MIN_MS 10000UL
@@ -573,7 +573,8 @@ static void save_pending(uint16_t id, const uint8_t *mac, const char *msg, bool 
                 s_pending[i].coalesce_key[0] = '\0';
             }
             s_pending[i].last_send_ms = radio_link_now_ms();
-            s_pending[i].next_retry_ms = s_pending[i].last_send_ms + LCD_ACK_TIMEOUT_MS + (esp_random() % 101);
+            // Optimized: reduced jitter dengan reduced timeout
+            s_pending[i].next_retry_ms = s_pending[i].last_send_ms + LCD_ACK_TIMEOUT_MS + (esp_random() % 50);
             s_pending[i].retry = 0;
             s_pending[i].urgent = urgent;
             return;
@@ -824,12 +825,13 @@ static void retry_pending_tick(void) {
                     radio_link_send_queued(s_pending[i].mac, s_pending[i].msg, true));
             if (sent) {
                 s_pending[i].last_send_ms = now;
-                s_pending[i].next_retry_ms = now + LCD_ACK_TIMEOUT_MS + 20 + (esp_random() % 121);
+                // Optimized: reduce jitter dengan reduced timeout
+                s_pending[i].next_retry_ms = now + LCD_ACK_TIMEOUT_MS + 10 + (esp_random() % 50);
                 s_pending[i].retry++;
                 ESP_LOGW(TAG, "Retry command LCD id=%u percobaan=%u", s_pending[i].id, s_pending[i].retry);
                 lcd_packet_log("retry", s_pending[i].id, true, s_pending[i].retry, s_pending[i].coalesce_key);
             }
-            break;
+            // Lanjutkan ke pending berikutnya (hapus break untuk proses semua yang ready)
         }
     }
 }
@@ -1385,9 +1387,20 @@ static int slider_raw_to_mode(int raw) {
 static bool slider_group_tx_allowed(int group_id, int value, bool force) {
     if (group_id < 0 || group_id >= MAX_GROUPS) return false;
 
+    uint32_t now = radio_link_now_ms();
+
+    // THROTTLE CHECK: Jangan kirim jika terlalu cepat
+    if (!force && s_slider_last_sent_valid[group_id]) {
+        if ((now - s_slider_last_send_ms[group_id]) < LCD_SLIDER_THROTTLE_MS) {
+            return false;  // Throttled - jangan kirim
+        }
+    }
+
+    // Skip jika nilai sama dan bukan force (kecuali untuk slider END)
     if (!force && s_slider_last_sent_valid[group_id] && s_slider_last_value[group_id] == value) return false;
+
     s_slider_last_value[group_id] = value;
-    s_slider_last_send_ms[group_id] = radio_link_now_ms();
+    s_slider_last_send_ms[group_id] = now;
     s_slider_last_sent_valid[group_id] = true;
     return true;
 }

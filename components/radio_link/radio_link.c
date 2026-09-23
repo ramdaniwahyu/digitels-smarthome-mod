@@ -311,8 +311,13 @@ static void tx_task(void *arg) {
 
         s_ready_to_send = false;
         esp_err_t err = esp_now_send(item.mac, out, len);
+        ESP_LOGD(TAG, "ESP-NOW TX: %02X:%02X:%02X:%02X:%02X:%02X len=%d result=%d",
+                 item.mac[0], item.mac[1], item.mac[2], item.mac[3], item.mac[4], item.mac[5],
+                 len, err);
         if (err == ESP_ERR_ESPNOW_NOT_FOUND && ensure_peer_registered(item.mac)) {
             err = esp_now_send(item.mac, out, len);
+            ESP_LOGD(TAG, "ESP-NOW TX retry: %02X:%02X:%02X:%02X:%02X:%02X result=%d",
+                     item.mac[0], item.mac[1], item.mac[2], item.mac[3], item.mac[4], item.mac[5], err);
         }
         if (err != ESP_OK) {
             s_ready_to_send = true;
@@ -368,8 +373,15 @@ static void rx_task(void *arg) {
 }
 
 static void IRAM_ATTR on_send_cb(const esp_now_send_info_t *tx_info, esp_now_send_status_t status) {
-    (void)tx_info;
-    (void)status;
+    if (status == ESP_NOW_SEND_SUCCESS) {
+        ESP_LOGD(TAG, "ESP-NOW CB: SUCCESS %02X:%02X:%02X:%02X:%02X:%02X",
+                 tx_info->src_addr[0], tx_info->src_addr[1], tx_info->src_addr[2],
+                 tx_info->src_addr[3], tx_info->src_addr[4], tx_info->src_addr[5]);
+    } else {
+        ESP_LOGW(TAG, "ESP-NOW CB: FAIL %02X:%02X:%02X:%02X:%02X:%02X",
+                 tx_info->src_addr[0], tx_info->src_addr[1], tx_info->src_addr[2],
+                 tx_info->src_addr[3], tx_info->src_addr[4], tx_info->src_addr[5]);
+    }
     s_ready_to_send = true;
 }
 

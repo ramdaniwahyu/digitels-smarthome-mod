@@ -15,6 +15,9 @@ static const char *TAG = "relay_logic";
 #define PAIRING_BUTTON_GPIO     GPIO_NUM_0
 #define PAIRING_BUTTON_HOLD_MS  5000
 #define BUTTON_TASK_STACK_SIZE  4096
+#define BUTTON_TASK_PRIORITY   10      // Prioritas tinggi agar tidak miss click
+#define BUTTON_POLL_MS         5       // Polling cepat 5ms
+#define BUTTON_DEBOUNCE_MS     50      // Debounce hardware sudah ada di PCB
 
 static void relay_on_rf(uint32_t code) {
     node_protocol_process_rf(code);
@@ -59,49 +62,77 @@ static void button_task(void *arg) {
     int click_count = 0;
     bool is_pressed = false;
     bool long_press_handled = false;
+    uint32_t stable_press_start = 0;  // Untuk debounce
+    bool last_stable_state = true;    // Assume released (pull-up = high)
 
-    ESP_LOGI(TAG, "Button task started, monitoring GPIO%d for multi-click & long-press", PAIRING_BUTTON_GPIO);
+    ESP_LOGI(TAG, "Button task started (priority %d), monitoring GPIO%d", BUTTON_TASK_PRIORITY, PAIRING_BUTTON_GPIO);
 
     while (1) {
-        bool current_state = (gpio_get_level(PAIRING_BUTTON_GPIO) == 0); // Tombol ditekan (active low)
-        uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
+        bool current_state = (gpio_get_level(PAIRING_BUTTON_GPIO) == 0); // Active low
 
-        if (current_state && !is_pressed) {
-            is_pressed = true;
-            press_start_tick = now;
-            long_press_handled = false;
-        } else if (!current_state && is_pressed) {
-            is_pressed = false;
-            last_release_tick = now;
-            
-            uint32_t hold_duration = now - press_start_tick;
-            if (hold_duration < 1000 && !long_press_handled) {
-                click_count++;
+        // Simple debounce: state harus stabil selama BUTTON_DEBOUNCE_MS
+        if (current_state != last_stable_state) {
+            stable_press_start = xTaskGetTickCount() * portTICK_PERIOD_MS;
+            last_stable_state = current_state;
+        } else {
+            uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
+            if ((now - stable_press_start) >= BUTTON_DEBOUNCE_MS) {
+                // State stabil, proses perubahan
+                if (current_state && !is_pressed) {
+                    // Tombol baru saja ditekan
+                    is_pressed = true;
+                    press_start_tick = now;
+                    long_press_handled = false;
+                    click_count = 0;
+                } else if (!current_state && is_pressed) {
+                    // Tombol baru saja dilepas
+                    is_pressed = false;
+                    last_release_tick = now;
+
+                    uint32_t hold_duration = now - press_start_tick;
+                    if (hold_duration < 1000 && !long_press_handled) {
+                        click_count++;
+                    }
+                }
             }
         }
 
+        // Penanganan tahan tombol (Long press 5 detik)
         if (is_pressed && !long_press_handled) {
+            uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
             uint32_t hold_duration = now - press_start_tick;
             if (hold_duration >= PAIRING_BUTTON_HOLD_MS) {
-                ESP_LOGI(TAG, "Tombol ditahan 5s: Mulai pairing gateway/LCD. LED indikator berkedip.");
+                ESP_LOGI(TAG, "Tombol ditahan 5s: Mulai reset pairing gateway!");
                 node_protocol_reset_pairing();
                 long_press_handled = true;
+                click_count = 0; // Batalkan multi-click
+                // Tunggu tombol dilepas sebelum proses click lagi
+                while (gpio_get_level(PAIRING_BUTTON_GPIO) == 0) {
+                    vTaskDelay(pdMS_TO_TICKS(50));
+                }
+                ESP_LOGI(TAG, "Tombol dilepas, kembali ke mode normal");
+            }
+        }
+
+        // Penanganan Multi-Click (Tekan Cepat)
+        if (!is_pressed && click_count > 0) {
+            uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
+            if ((now - last_release_tick) > 500) {
+                // Evaluasi jumlah klik
+                int channel = click_count - 1; // 1 klik = channel 0, 2 klik = channel 1, dst
+                if (channel >= 0 && channel < RELAY_CHANNELS) {
+                    ESP_LOGI(TAG, "Klik %d kali: RF Pairing channel %d", click_count, channel);
+                    node_protocol_start_rf_pairing(channel);
+                } else {
+                    ESP_LOGW(TAG, "Klik %d kali di luar range (max %d)", click_count, RELAY_CHANNELS);
+                }
+
                 click_count = 0;
+                press_start_tick = 0;
             }
         }
 
-        if (!is_pressed && click_count > 0 && (now - last_release_tick > 500)) {
-            int channel = click_count - 1; // 1 klik = channel 0, 2 klik = channel 1
-            if (channel < RELAY_CHANNELS) {
-                ESP_LOGI(TAG, "Tombol ditekan cepat %d kali: Mulai RF Pairing untuk channel %d", click_count, channel);
-                node_protocol_start_rf_pairing(channel);
-            }
-            
-            click_count = 0;
-            press_start_tick = 0;
-        }
-
-        vTaskDelay(pdMS_TO_TICKS(20));
+        vTaskDelay(pdMS_TO_TICKS(BUTTON_POLL_MS));
     }
 }
 
@@ -119,7 +150,8 @@ void relay_logic_init(void) {
     }
 
     node_protocol_start();
-    xTaskCreate(button_task, "button_task", BUTTON_TASK_STACK_SIZE, NULL, 5, NULL);
+    // Buat task untuk memonitor tombol pairing (prioritas tinggi)
+    xTaskCreate(button_task, "button_task", BUTTON_TASK_STACK_SIZE, NULL, BUTTON_TASK_PRIORITY, NULL);
 
     ESP_LOGI(TAG, "relay logic initialized");
 }

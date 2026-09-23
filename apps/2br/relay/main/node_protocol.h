@@ -14,6 +14,8 @@ void node_protocol_send_status(void);
 void node_protocol_reset_pairing(void);
 void node_protocol_reset_all_rf(void);
 void node_protocol_start_rf_pairing(int channel);
+void node_protocol_start_lcd_pairing(uint32_t timeout_ms);
+void node_protocol_stop_lcd_pairing(void);
 
 #ifdef __cplusplus
 }

@@ -35,6 +35,8 @@ static bool s_rf_pairing_mode = false;
 static int s_rf_pairing_channel = -1;
 static uint32_t s_rf_pairing_timeout = 0;
 
+static bool s_lcd_pairing_mode = false;
+static uint32_t s_lcd_pairing_timeout = 0;
 static bool s_gw_pairing_mode = false;
 static uint32_t s_gw_pairing_timeout = 0;
 #define STATUS_INTERVAL_MS 30000UL
@@ -135,6 +137,26 @@ static bool is_lcd_allowed(const uint8_t *mac) {
         if (mac_equal(s_lcd_allowlist[i], mac)) return true;
     }
     return false;
+}
+
+static void add_lcd_to_allowlist(const uint8_t *mac) {
+    if (!mac) return;
+    if (is_lcd_allowed(mac)) return;  // Sudah ada, tidak perlu tambah lagi
+    if (s_lcd_allow_count >= DIGITELS_MAX_LCD_CONTROLLERS) {
+        ESP_LOGW(TAG, "LCD allowlist penuh, tidak bisa tambah MAC baru");
+        return;
+    }
+    // Jangan izinkan MAC gateway masuk ke LCD allowlist
+    if (s_gw_paired && mac_equal(s_gw_mac, mac)) {
+        ESP_LOGW(TAG, "MAC gateway tidak boleh masuk LCD allowlist");
+        return;
+    }
+    memcpy(s_lcd_allowlist[s_lcd_allow_count], mac, 6);
+    s_lcd_allow_count++;
+    node_storage_save_lcd_allowlist(s_lcd_allowlist, s_lcd_allow_count);
+    radio_link_add_peer(mac);
+    ESP_LOGI(TAG, "LCD ditambahkan ke allowlist: %02X:%02X:%02X:%02X:%02X:%02X (total: %d)",
+             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], s_lcd_allow_count);
 }
 
 static void mark_rf_routes_dirty(void) {
@@ -254,6 +276,17 @@ void node_protocol_reset_pairing(void) {
     s_gw_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(120000); // 2 menit timeout
     ESP_LOGI(TAG, "Pairing di-reset secara halus. Masuk mode pairing gateway 2 menit...");
     send_hello_packet();
+}
+
+void node_protocol_start_lcd_pairing(uint32_t timeout_ms) {
+    s_lcd_pairing_mode = true;
+    s_lcd_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(timeout_ms);
+    ESP_LOGI(TAG, "LCD pairing mode aktif (%lu ms)", (unsigned long)timeout_ms);
+}
+
+void node_protocol_stop_lcd_pairing(void) {
+    s_lcd_pairing_mode = false;
+    ESP_LOGI(TAG, "LCD pairing mode dinonaktifkan");
 }
 
 void node_protocol_reset_all_rf(void) {
@@ -510,10 +543,15 @@ static bool handle_compact_runtime_cmd(const uint8_t *mac, cJSON *root) {
         cJSON_IsNumber(jr) && jr->valueint == COMPACT_ROLE_RELAY &&
         (!cJSON_IsNumber(jn) || jn->valueint == node_id() || jn->valueint == 0);
 
-    bool direct_lcd_controller = req_from_lcd && target_matches_node && is_lcd_allowed(mac);
-    bool from_lcd = is_lcd_allowed(mac);
+    bool lcd_allowed = is_lcd_allowed(mac);
+    bool direct_lcd_controller = req_from_lcd && target_matches_node && lcd_allowed;
+    bool from_lcd = lcd_allowed;
     bool controller_can_execute = from_gateway || direct_lcd_controller;
     bool execute_packet = controller_can_execute;
+
+    ESP_LOGD(TAG, "Compact cmd: from_gw=%d from_lcd=%d lcd_allowed=%d req_lcd=%d req_gw=%d target=%d",
+             from_gateway, from_lcd, lcd_allowed, req_from_lcd, req_from_gw, target_matches_node);
+    ESP_LOGD(TAG, "  allow_count=%d", s_lcd_allow_count);
 
     if (from_gateway) {
         note_gateway_rx();
@@ -522,9 +560,14 @@ static bool handle_compact_runtime_cmd(const uint8_t *mac, cJSON *root) {
         if (from_gateway || from_lcd || (req_from_gw && from_gateway)) {
             execute_packet = controller_can_execute && remember_controller_cmd_id(mac, cmd_id);
             if (!execute_packet) {
+                ESP_LOGD(TAG, "  ACK dikirim (duplicate)");
                 send_ack_fast(mac, cmd_id);
+            } else {
+                ESP_LOGD(TAG, "  ACK akan dikirim setelah execute");
             }
         } else {
+            ESP_LOGW(TAG, "  ACK TIDAK dikirim - from_gw=%d from_lcd=%d req_gw=%d",
+                     from_gateway, from_lcd, req_from_gw);
             execute_packet = false;
         }
     }
@@ -533,6 +576,7 @@ static bool handle_compact_runtime_cmd(const uint8_t *mac, cJSON *root) {
         if (has_ack_id) s_last_executed_cmd_id = cmd_id;
         bool status_after_execute = execute_cmd("set", root);
         if (has_ack_id) {
+            ESP_LOGD(TAG, "  Execute OK, ACK dikirim");
             send_ack_fast(mac, cmd_id);
         }
         if (status_after_execute) {
@@ -547,8 +591,25 @@ static void node_rx_task(void *arg) {
     node_rx_item_t item;
     while (1) {
         if (xQueueReceive(s_node_rx_queue, &item, portMAX_DELAY) == pdPASS) {
+            ESP_LOGD(TAG, "RX: menerima pesan dari %02X:%02X:%02X:%02X:%02X:%02X",
+                     item.mac[0], item.mac[1], item.mac[2], item.mac[3], item.mac[4], item.mac[5]);
             cJSON *root = cJSON_Parse(item.json_str);
             if (root) {
+                cJSON *jt = cJSON_GetObjectItem(root, "t");
+                cJSON *jc = cJSON_GetObjectItem(root, "c");
+                cJSON *jf = cJSON_GetObjectItem(root, "f");
+                cJSON *jr = cJSON_GetObjectItem(root, "r");
+                cJSON *jn = cJSON_GetObjectItem(root, "n");
+                cJSON *jid_ack = cJSON_GetObjectItem(root, "id_ack");
+                if (cJSON_IsString(jt) && cJSON_IsString(jc)) {
+                    ESP_LOGD(TAG, "RX: t=%s c=%s f=%d r=%d n=%d id_ack=%d",
+                             jt->valuestring, jc->valuestring,
+                             cJSON_IsNumber(jf) ? jf->valueint : -1,
+                             cJSON_IsNumber(jr) ? jr->valueint : -1,
+                             cJSON_IsNumber(jn) ? jn->valueint : -1,
+                             cJSON_IsNumber(jid_ack) ? jid_ack->valueint : -1);
+                }
+
                 if (handle_compact_runtime_cmd(item.mac, root)) {
                     cJSON_Delete(root);
                     continue;
@@ -557,7 +618,6 @@ static void node_rx_task(void *arg) {
                 cJSON *jtype = cJSON_GetObjectItem(root, "type");
                 cJSON *jcmd = cJSON_GetObjectItem(root, "cmd");
                 cJSON *jfrom = cJSON_GetObjectItem(root, "from");
-                cJSON *jid_ack = cJSON_GetObjectItem(root, "id_ack");
                 bool has_ack_id = cJSON_IsNumber(jid_ack);
                 uint16_t cmd_id = has_ack_id ? (uint16_t)jid_ack->valueint : 0;
                 bool execute_packet = true;
@@ -592,6 +652,38 @@ static void node_rx_task(void *arg) {
                 // Handle enhanced beacon
                 if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "beacon") == 0) {
                     handle_gateway_beacon(root);
+                    cJSON_Delete(root);
+                    continue;
+                }
+
+                // Handle LCD hello packet - auto-add LCD pure ke allowlist saat mode pairing aktif
+                cJSON *jhello = cJSON_GetObjectItem(root, "hello");
+                cJSON *jrole = cJSON_GetObjectItem(root, "role");
+                if (cJSON_IsBool(jhello) && cJSON_IsTrue(jhello) &&
+                    cJSON_IsString(jrole) && strcmp(jrole->valuestring, "lcd") == 0) {
+                    if (s_lcd_pairing_mode) {
+                        add_lcd_to_allowlist(item.mac);
+                        ESP_LOGI(TAG, "LCD pairing sukses: %02X:%02X:%02X:%02X:%02X:%02X",
+                                 item.mac[0], item.mac[1], item.mac[2], item.mac[3], item.mac[4], item.mac[5]);
+                        // Kirim ack ke LCD agar tahu relay sudah menerima
+                        cJSON *jnode = cJSON_GetObjectItem(root, "node");
+                        if (cJSON_IsNumber(jnode)) {
+                            cJSON *ack_root = cJSON_CreateObject();
+                            cJSON_AddStringToObject(ack_root, "type", "cmd");
+                            cJSON_AddStringToObject(ack_root, "cmd", "ack");
+                            cJSON_AddStringToObject(ack_root, "from", "relay");
+                            cJSON_AddNumberToObject(ack_root, "id", jnode->valueint);
+                            cJSON_AddStringToObject(ack_root, "role", "relay");
+                            char *ack_msg = cJSON_PrintUnformatted(ack_root);
+                            cJSON_Delete(ack_root);
+                            if (ack_msg) {
+                                radio_link_send_queued(item.mac, ack_msg, true);
+                                free(ack_msg);
+                            }
+                        }
+                    } else {
+                        ESP_LOGD(TAG, "LCD hello ditolak - pairing mode tidak aktif");
+                    }
                     cJSON_Delete(root);
                     continue;
                 }
@@ -675,7 +767,13 @@ static void node_tick_task(void *arg) {
     uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
     while (1) {
         flush_rf_routes_if_due(radio_link_now_ms());
-        pairing_indicator_tick(s_gw_pairing_mode || s_rf_pairing_mode);
+        pairing_indicator_tick(s_gw_pairing_mode || s_rf_pairing_mode || s_lcd_pairing_mode);
+
+        // Check LCD pairing timeout
+        if (s_lcd_pairing_mode && xTaskGetTickCount() > s_lcd_pairing_timeout) {
+            s_lcd_pairing_mode = false;
+            ESP_LOGI(TAG, "LCD pairing timeout, mode pairing dinonaktifkan");
+        }
 
         if (!s_gw_paired) {
             if (s_gw_pairing_mode) {

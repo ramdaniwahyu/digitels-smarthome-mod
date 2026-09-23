@@ -119,7 +119,10 @@ bool nextion_init(int tx_pin, int rx_pin, nextion_touch_cb_t touch_cb, nextion_s
 
 void nextion_send_cmd(const char *cmd) {
     if (!cmd) return;
-    if (s_uart_mutex && xSemaphoreTake(s_uart_mutex, pdMS_TO_TICKS(1000)) != pdTRUE) return;
+    // Non-blocking: skip jika mutex busy, jangan block
+    if (s_uart_mutex && xSemaphoreTake(s_uart_mutex, pdMS_TO_TICKS(10)) != pdTRUE) {
+        return;
+    }
     
     int len = strlen(cmd);
     uint8_t *payload = malloc(len + 3);

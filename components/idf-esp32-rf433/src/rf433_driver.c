@@ -24,6 +24,8 @@ static size_t s_events_queue_size = 5;
 static QueueHandle_t s_events_queue = NULL;
 static UBaseType_t s_parser_task_priority = 10;
 static uint8_t s_events_mask = RF_EVENT_START | RF_EVENT_CONTINUE | RF_EVENT_STOP;
+// Ready flag - ISR tidak akan mengirim event sampai driver fully initialized
+static volatile bool s_driver_ready = false;
 
 #define RF_MAX_PARSERS 16
 
@@ -37,6 +39,11 @@ static int parsers_num = 0;
  *****************************************************************************/
 
 static void IRAM_ATTR rf_isr_handler(void *arg) {
+    // Jangan proses jika driver belum ready (race condition protection)
+    if (!s_driver_ready) {
+        return;
+    }
+
     static uint32_t last_edge_time = 0;
     static int last_level = -1;
     static uint32_t valid_pulse_start = 0;
@@ -160,6 +167,10 @@ static void add_nec_parser() {
 #endif
 
 static esp_err_t rf_driver_install_internal(int intr_alloc_flags, int custom_parsers_num, parser_t *custom_parsers[]) {
+    // Reset ready flag - ISR tidak boleh proses sampai fully initialized
+    s_driver_ready = false;
+    ESP_LOGI(TAG, "RF driver install started, ready flag cleared");
+    // Reset static variables di ISR untuk cold boot yang bersih
     RF_CHECK(s_events_queue == NULL, "driver already installed", ESP_ERR_INVALID_ARG);
 
     // create protocol parsers
@@ -227,9 +238,15 @@ static esp_err_t rf_driver_install_internal(int intr_alloc_flags, int custom_par
     // create events queue
     s_events_queue = xQueueCreate(s_events_queue_size, sizeof(rf_event_t));
 
-    // setup GPIO interrupt
+    // setup GPIO interrupt - ISR belum aktif sampai ready flag di-set
     ESP_ERROR_CHECK(gpio_install_isr_service(intr_alloc_flags));
     ESP_ERROR_CHECK(gpio_isr_handler_add(s_gpio_num, rf_isr_handler, NULL));
+
+    // MARK DRIVER AS READY - ISR sekarang boleh mengirim event
+    // Ini harus dilakukan SETELAH semua inisialisasi selesai
+    s_driver_ready = true;
+    ESP_LOGI(TAG, "RF driver READY, ISR now processing events");
+
     return ESP_OK;
 }
 
