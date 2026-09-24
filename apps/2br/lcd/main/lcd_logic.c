@@ -52,6 +52,7 @@
 #define HMI_CMD_ROOM_BED_TRACK 321
 #define HMI_CMD_ROOM_BED_WALL 322
 #define HMI_CMD_ROOM_BED_HEAD 323
+#define HMI_CMD_ROOM_BED_SYMPHONY 324
 #define HMI_CMD_SYNC 900
 #define HMI_CMD_CLEAR_ALL_MAPS 901
 #define HMI_CMD_REQUEST_GATEWAY_MAPS 902
@@ -334,13 +335,16 @@ static int room_group_id_from_hmi(int id) {
 }
 
 static int room_lamp_id_from_hmi(int id) {
-    if (id == HMI_CMD_ROOM_BATH_CEIL) return s_room_context_master ? 9 : 16;
-    if (id == HMI_CMD_ROOM_BATH_WALL) return s_room_context_master ? 10 : 17;
-    if (id == HMI_CMD_ROOM_BATH_BLUR) return s_room_context_master ? 11 : 18;
-    if (id == HMI_CMD_ROOM_BED_CEIL) return s_room_context_master ? 12 : 19;
-    if (id == HMI_CMD_ROOM_BED_TRACK) return s_room_context_master ? 13 : 20;
-    if (id == HMI_CMD_ROOM_BED_WALL) return s_room_context_master ? 14 : 21;
-    if (id == HMI_CMD_ROOM_BED_HEAD) return s_room_context_master ? 15 : 22;
+    // Bath (Master: 12-14, Guest: 20-22)
+    if (id == HMI_CMD_ROOM_BATH_CEIL) return s_room_context_master ? 12 : 20;
+    if (id == HMI_CMD_ROOM_BATH_WALL) return s_room_context_master ? 13 : 21;
+    if (id == HMI_CMD_ROOM_BATH_BLUR) return s_room_context_master ? 14 : 22;
+    // Bed (Master: 15-19, Guest: 23-27)
+    if (id == HMI_CMD_ROOM_BED_CEIL) return s_room_context_master ? 15 : 23;
+    if (id == HMI_CMD_ROOM_BED_TRACK) return s_room_context_master ? 16 : 24;
+    if (id == HMI_CMD_ROOM_BED_WALL) return s_room_context_master ? 17 : 25;
+    if (id == HMI_CMD_ROOM_BED_HEAD) return s_room_context_master ? 18 : 26;
+    if (id == HMI_CMD_ROOM_BED_SYMPHONY) return s_room_context_master ? 19 : 27;
     return -1;
 }
 
