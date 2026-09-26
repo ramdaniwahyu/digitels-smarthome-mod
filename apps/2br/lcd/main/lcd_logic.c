@@ -2823,9 +2823,25 @@ static void on_nextion_str(const char *str) {
             int value = slider_mode_to_value(mode);
             int sent_count = 0;
 
-            while (group_str) {
-                int group_id = parse_group_id(group_str);
-                if (group_id >= 0 && slider_group_tx_allowed(group_id, value, force)) {
+            // Tentukan grup berdasarkan s_lcd_zone, BUKAN dari vaRoom.val
+            // Master = groups 3,4 | Guest = groups 5,6
+            int groups_to_send[2];
+            int group_count = 0;
+
+            if (s_lcd_zone == DIGITELS_LCD_ZONE_GUEST) {
+                groups_to_send[0] = 5;
+                groups_to_send[1] = 6;
+                group_count = 2;
+            } else {
+                groups_to_send[0] = 3;
+                groups_to_send[1] = 4;
+                group_count = 2;
+            }
+
+            // Kirim ke semua grup yang relevan
+            for (int i = 0; i < group_count; i++) {
+                int group_id = groups_to_send[i];
+                if (slider_group_tx_allowed(group_id, value, force)) {
                     set_group_state_local_if_valid(group_id, value);
                     if (live) {
                         if (send_group_value_stream(group_id, value)) sent_count++;
@@ -2833,7 +2849,6 @@ static void on_nextion_str(const char *str) {
                         if (send_group_value(group_id, value)) sent_count++;
                     }
                 }
-                group_str = strtok(NULL, ":");
             }
 
             if (sent_count == 0) {

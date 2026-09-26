@@ -1,0 +1,104 @@
+// ============================================
+// PURE LCD SLIDER - Simplified Version
+// ESP32 handles group selection based on s_lcd_zone
+// No need to check vaRoom.val anymore
+// ============================================
+
+// ============================================
+// OPTION 1: Touch-based slider (on Touch Release event)
+// For component: hSlider
+// ============================================
+if(hSlider.val<25)
+{
+  if(hSlider.val!=0)
+  {
+    hSlider.val=0
+    prints "CMD:SLIDER:0:3:4",0
+    printh FF FF FF
+  }
+}else if(hSlider.val<=75)
+{
+  if(hSlider.val!=50)
+  {
+    hSlider.val=50
+    prints "CMD:SLIDER:1:3:4",0
+    printh FF FF FF
+  }
+}else
+{
+  if(hSlider.val!=100)
+  {
+    hSlider.val=100
+    prints "CMD:SLIDER:2:3:4",0
+    printh FF FF FF
+  }
+}
+
+// ============================================
+// OPTION 2: Continuous slider with Timer
+// Requires: Timer component "tmrSlider" with interval 100ms
+// Requires: Variable "bSliderTouch" = 1 when touching, 0 when released
+// ============================================
+///c
+// In Timer event (tmrSlider):
+// if(bSliderTouch.val==1)
+// {
+//   if(hSlider.val<25)
+//   {
+//     if(hSlider.val!=0)
+//     {
+//       hSlider.val=0
+//       prints "CMD:SLIDER:0:3:4",0
+//       printh FF FF FF
+//     }
+//   }else if(hSlider.val<=75)
+//   {
+//     if(hSlider.val!=50)
+//     {
+//       hSlider.val=50
+//       prints "CMD:SLIDER:1:3:4",0
+//       printh FF FF FF
+//     }
+//   }else
+//   {
+//     if(hSlider.val!=100)
+//     {
+//       hSlider.val=100
+//       prints "CMD:SLIDER:2:3:4",0
+//       printh FF FF FF
+//     }
+//   }
+// }
+///c
+
+// ============================================
+// SETUP: Add these in page initialize
+// ============================================
+// bSliderTouch.val=0
+// tmrSlider.en=1  // Enable timer for continuous slider
+
+// ============================================
+// TOUCH EVENTS for hSlider:
+// ============================================
+// On Press (or Touch Press):
+// bSliderTouch.val=1
+
+// On Release (or Touch Release):
+// bSliderTouch.val=0
+// // Trigger one final command
+// if(hSlider.val<25)
+// {
+//   hSlider.val=0
+//   prints "CMD:SLIDER:0:3:4",0
+//   printh FF FF FF
+// }else if(hSlider.val<=75)
+// {
+//   hSlider.val=50
+//   prints "CMD:SLIDER:1:3:4",0
+//   printh FF FF FF
+// }else
+// {
+//   hSlider.val=100
+//   prints "CMD:SLIDER:2:3:4",0
+//   printh FF FF FF
+// }
