@@ -558,6 +558,39 @@ void gw_protocol_broadcast_channel_change(uint8_t new_channel) {
     free(json_str);
 }
 
+// Kirim beacon extra di channel baru untuk membantu LCD menemukan gateway
+// Dipanggil setelah gateway switch ke channel baru
+void gw_protocol_send_channel_announce_beacon(uint8_t new_channel) {
+    uint8_t bmac[6] = {0xff,0xff,0xff,0xff,0xff,0xff};
+    static uint32_t announce_seq = 0;
+
+    // Kirim 10 beacon extra dengan interval 100ms
+    // Ini membantu LCD yang belum terima ch_change broadcast untuk menemukan gateway
+    for (int i = 0; i < 10; i++) {
+        cJSON *root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "type", "beacon");
+        cJSON_AddBoolToObject(root, "gw", true);
+        cJSON_AddNumberToObject(root, "ch", new_channel);
+        cJSON_AddNumberToObject(root, "seq", announce_seq++);
+        cJSON_AddNumberToObject(root, "ts", (int)(esp_log_timestamp() / 1000));
+        cJSON_AddBoolToObject(root, "announce", true);  // Flag untuk indicate ini beacon announce
+
+        char *msg = cJSON_PrintUnformatted(root);
+        cJSON_Delete(root);
+
+        if (msg) {
+            radio_link_send_urgent(bmac, msg);
+            free(msg);
+        }
+
+        if (i < 9) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
+    }
+
+    ESP_LOGI(TAG, "Channel announce beacons sent on ch=%d", new_channel);
+}
+
 static void broadcast_all_lamp_map_resp_to_lcds(const uint8_t *except_mac) {
     for (int order = 0; order < lamp_catalog_count(); order++) {
         int lamp = lamp_catalog_ordered_id(order);

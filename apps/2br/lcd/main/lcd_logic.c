@@ -29,9 +29,9 @@
 #endif
 
 #define SLIDER_MIDDLE_VALUE 128
-#define LCD_ACK_TIMEOUT_MS 150
-#define LCD_ACK_RETRY_MAX 2
-#define LCD_SLIDER_THROTTLE_MS 80
+#define LCD_ACK_TIMEOUT_MS 350
+#define LCD_ACK_RETRY_MAX 3
+#define LCD_SLIDER_THROTTLE_MS 0
 #define LCD_GATEWAY_LINK_TIMEOUT_MS 6000UL
 #define LCD_STORE_SAVE_DEFER_MS 1500UL
 #define LCD_NODE_LIST_REQUEST_MIN_MS 10000UL
@@ -97,6 +97,22 @@ static uint32_t s_routes_dirty_since_ms = 0;
 // Phase 1-3: Channel change tracking
 static uint32_t s_last_ch_change_seq = 0;
 
+// LCD Recovery - Auto scan when gateway beacon lost
+#define LCD_GW_BEACON_TIMEOUT_MS   20000UL  // 20 detik tanpa beacon = timeout
+#define LCD_RECOVERY_SCAN_INTERVAL 500UL    // Scan setiap 500ms per channel
+#define LCD_RECOVERY_BROADCAST_INTERVAL 300UL  // Hello broadcast interval saat scan
+
+typedef enum {
+    LCD_RECOVERY_IDLE = 0,
+    LCD_RECOVERY_SCAN,      // Scanning semua channel mencari gateway
+    LCD_RECOVERY_FOUND      // Gateway ditemukan, perlu re-pair
+} lcd_recovery_state_t;
+
+static lcd_recovery_state_t s_lcd_recovery_state = LCD_RECOVERY_IDLE;
+static uint32_t s_last_gw_beacon_ms = 0;
+static uint32_t s_recovery_scan_start_ms = 0;
+static uint8_t s_recovery_scan_channel = 1;
+
 typedef struct {
     char url[256];
     char type[16];
@@ -108,6 +124,8 @@ static int s_selected_map_lamp = 0;
 static uint32_t s_slider_last_send_ms[MAX_GROUPS];
 static int s_slider_last_value[MAX_GROUPS];
 static bool s_slider_last_sent_valid[MAX_GROUPS];
+static bool s_nextion_room_context_pending = true;  // True = belum kirim context ke Nextion
+static uint32_t s_nextion_context_pending_since_ms = 0;  // Tracking timeout
 
 typedef struct {
     bool used;
@@ -420,12 +438,38 @@ static void set_room_context(bool master) {
     s_room_context_master = s_lcd_zone != DIGITELS_LCD_ZONE_GUEST;
     update_room_context_display();
     sync_all_hmi_state();
+    ESP_LOGI(TAG, "Room context updated: %s (zone=%d)",
+             s_room_context_master ? "Master" : "Guest", s_lcd_zone);
+}
+
+// Kirim room context ke Nextion - dipanggil saat Nextion sudah siap
+static void send_room_context_to_nextion(void) {
+    if (!s_nextion_ready) return;
+
+    s_room_context_master = s_lcd_zone != DIGITELS_LCD_ZONE_GUEST;
+    update_room_context_display();
+    sync_all_hmi_state();
+    s_nextion_room_context_pending = false;
+    ESP_LOGI(TAG, "Room context sent to Nextion: %s (zone=%d)",
+             s_room_context_master ? "Master" : "Guest", s_lcd_zone);
+}
+
+// Request room context - bisa dipanggil untuk force refresh
+static void request_nextion_room_context(void) {
+    s_nextion_room_context_pending = true;
+    s_nextion_context_pending_since_ms = radio_link_now_ms();
+    // Jika Nextion sudah ready, kirim langsung
+    if (s_nextion_ready) {
+        send_room_context_to_nextion();
+    }
 }
 
 static void apply_room_context_from_config(void) {
     s_room_context_master = s_lcd_zone != DIGITELS_LCD_ZONE_GUEST;
     update_room_context_display();
     sync_all_hmi_state();
+    ESP_LOGI(TAG, "Room context from config: %s (zone=%d)",
+             s_room_context_master ? "Master" : "Guest", s_lcd_zone);
 }
 
 static bool mac_equal(const uint8_t *a, const uint8_t *b) {
@@ -1393,13 +1437,6 @@ static bool slider_group_tx_allowed(int group_id, int value, bool force) {
 
     uint32_t now = radio_link_now_ms();
 
-    // THROTTLE CHECK: Jangan kirim jika terlalu cepat
-    if (!force && s_slider_last_sent_valid[group_id]) {
-        if ((now - s_slider_last_send_ms[group_id]) < LCD_SLIDER_THROTTLE_MS) {
-            return false;  // Throttled - jangan kirim
-        }
-    }
-
     // Skip jika nilai sama dan bukan force (kecuali untuk slider END)
     if (!force && s_slider_last_sent_valid[group_id] && s_slider_last_value[group_id] == value) return false;
 
@@ -1851,6 +1888,18 @@ static void mark_gateway_link_seen(void) {
     s_last_gateway_rx_ms = radio_link_now_ms();
 }
 
+// Update beacon timestamp dari gateway - untuk recovery mechanism
+static void mark_gateway_beacon_seen(void) {
+    s_last_gateway_rx_ms = radio_link_now_ms();
+    s_last_gw_beacon_ms = radio_link_now_ms();
+
+    // Jika sedang dalam recovery scan, berarti gateway sudah ditemukan
+    if (s_lcd_recovery_state == LCD_RECOVERY_SCAN) {
+        ESP_LOGI(TAG, "Gateway ditemukan kembali saat recovery scan!");
+        s_lcd_recovery_state = LCD_RECOVERY_IDLE;
+    }
+}
+
 static bool gateway_link_is_connected(void) {
     uint32_t now = radio_link_now_ms();
     if (!s_gw_paired || s_last_gateway_rx_ms == 0) return false;
@@ -2206,6 +2255,46 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
         return;
     }
 
+    // Handle beacon dari gateway - untuk tracking dan recovery
+    if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "beacon") == 0) {
+        cJSON *jgw = cJSON_GetObjectItem(root, "gw");
+        cJSON *jch = cJSON_GetObjectItem(root, "ch");
+        cJSON *jannounce = cJSON_GetObjectItem(root, "announce");
+
+        // Update beacon timestamp
+        mark_gateway_beacon_seen();
+
+        // Jika beacon dari gateway dan ada info channel, ikut channel gateway
+        if (cJSON_IsTrue(jgw) && cJSON_IsNumber(jch)) {
+            uint8_t beacon_ch = (uint8_t)jch->valueint;
+
+            // Ikuti channel gateway jika berbeda
+            if (beacon_ch != s_current_channel) {
+                ESP_LOGI(TAG, "LCD: Following gateway to channel %u (beacon%s)",
+                         beacon_ch, cJSON_IsTrue(jannounce) ? ", announce" : "");
+                s_current_channel = beacon_ch;
+                radio_link_restart(s_current_channel);
+
+                // Re-add peers
+                uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
+                radio_link_add_peer(bcast);
+                if (s_gw_paired) {
+                    radio_link_add_peer(s_gw_mac);
+                }
+                restore_known_local_peers();
+
+                // Simpan channel
+                lcd_store_save_gw_channel(s_current_channel);
+
+                // Reset recovery state karena gateway sudah ditemukan
+                s_lcd_recovery_state = LCD_RECOVERY_IDLE;
+            }
+        }
+
+        cJSON_Delete(root);
+        return;
+    }
+
     cJSON *jcmd = cJSON_GetObjectItem(root, "cmd");
     cJSON *jfrom = cJSON_GetObjectItem(root, "from");
     cJSON *jid_ack = cJSON_GetObjectItem(root, "id_ack");
@@ -2336,6 +2425,7 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
         memcpy(s_gw_mac, mac, 6);
         s_gw_paired = true;
         s_gw_pairing_mode = false;
+        mark_gateway_beacon_seen();  // Initialize beacon timestamp
 
         // Simpan channel yang digunakan (dari gateway)
         uint8_t save_channel = gw_channel > 0 ? gw_channel : s_current_channel;
@@ -2571,6 +2661,13 @@ static void on_nextion_str(const char *str) {
         request_pairing_status_from_gateway();
         request_all_lamp_maps_from_gateway();
         nextion_log("Minta config GW...");
+    } else if (strcmp(token, "PAGE_READY") == 0 ||
+               strcmp(token, "NEXTION_READY") == 0 ||
+               strcmp(token, "READY") == 0) {
+        // Nextion sudah siap di main page - kirim room context
+        handled = true;
+        send_room_context_to_nextion();
+        ESP_LOGI(TAG, "Nextion ready, sending room context");
     } else if (strcmp(token, "CH") == 0 ||
                strcmp(token, "CHANNEL") == 0 ||
                strcmp(token, "CH_RADIO") == 0) {
@@ -2936,11 +3033,21 @@ static void on_nextion_str(const char *str) {
 static void lcd_tick_task(void *arg) {
     uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
     uint32_t last_local_time_ms = 0;
+    #define NEXTION_CONTEXT_TIMEOUT_MS 5000  // Fallback timeout jika PAGE_READY tidak pernah datang
 
     while (1) {
         retry_pending_tick();
         flush_persistent_cache_if_due(false);
         digitels_power_watchdog_set_pairing_indicator(s_gw_pairing_mode || s_node_pairing_mode);
+
+        // Fallback: jika PAGE_READY tidak pernah datang, kirim context setelah timeout
+        if (s_nextion_room_context_pending && s_nextion_ready) {
+            uint32_t now_ms = radio_link_now_ms();
+            if ((now_ms - s_nextion_context_pending_since_ms) >= NEXTION_CONTEXT_TIMEOUT_MS) {
+                ESP_LOGW(TAG, "PAGE_READY timeout, sending room context as fallback");
+                send_room_context_to_nextion();
+            }
+        }
 
         if (s_integrated_gateway) {
             uint32_t now_ms = radio_link_now_ms();
@@ -2984,6 +3091,55 @@ static void lcd_tick_task(void *arg) {
                 s_node_pairing_mode = false;
                 nextion_log("Pair node ditutup");
             }
+
+            // LCD Recovery: Auto scan jika gateway beacon timeout
+            if (s_lcd_recovery_state == LCD_RECOVERY_IDLE) {
+                // Cek apakah beacon dari gateway sudah timeout
+                if (s_last_gw_beacon_ms > 0 &&
+                    (now - s_last_gw_beacon_ms) > LCD_GW_BEACON_TIMEOUT_MS) {
+                    ESP_LOGW(TAG, "Gateway beacon timeout (%ums), memulai recovery scan...",
+                             (unsigned)(now - s_last_gw_beacon_ms));
+                    s_lcd_recovery_state = LCD_RECOVERY_SCAN;
+                    s_recovery_scan_start_ms = now;
+                    s_recovery_scan_channel = 1;
+                }
+            }
+
+            if (s_lcd_recovery_state == LCD_RECOVERY_SCAN) {
+                // Recovery scan: scan semua 13 channel
+                uint32_t scan_elapsed = now - s_recovery_scan_start_ms;
+
+                // Cek timeout total recovery (30 detik)
+                if (scan_elapsed > 30000) {
+                    ESP_LOGW(TAG, "Recovery scan timeout, kembali ke idle");
+                    s_lcd_recovery_state = LCD_RECOVERY_IDLE;
+                } else {
+                    // Scan channel dengan interval
+                    static uint32_t last_scan_ms = 0;
+                    if ((now - last_scan_ms) >= LCD_RECOVERY_SCAN_INTERVAL) {
+                        last_scan_ms = now;
+
+                        ESP_LOGI(TAG, "Recovery scan: channel %u", s_recovery_scan_channel);
+                        radio_link_restart(s_recovery_scan_channel);
+
+                        // Re-add broadcast peer
+                        uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
+                        radio_link_add_peer(bcast);
+                        if (s_gw_paired) {
+                            radio_link_add_peer(s_gw_mac);
+                        }
+
+                        // Kirim hello untuk tanya gateway ada di channel mana
+                        send_hello_packet();
+
+                        s_recovery_scan_channel++;
+                        if (s_recovery_scan_channel > 13) {
+                            s_recovery_scan_channel = 1;
+                        }
+                    }
+                }
+            }
+
             vTaskDelay(pdMS_TO_TICKS(50));
         }
     }
@@ -3031,6 +3187,17 @@ void lcd_logic_on_recv(const uint8_t *mac, const char *json_str) {
     lcd_on_recv(mac, json_str);
 }
 
+// Panggil fungsi ini saat zone LCD berubah (misalnya dari Master ke Guest)
+// Ini akan memastikan Nextion langsung update tanpa perlu reboot
+void lcd_logic_refresh_zone_context(void) {
+    const digitels_runtime_config_t *cfg = digitels_config_current();
+    s_lcd_zone = cfg->lcd_zone;
+    // Request refresh context ke Nextion
+    request_nextion_room_context();
+    ESP_LOGI(TAG, "Zone context refresh requested: zone=%d (%s)",
+             s_lcd_zone, s_lcd_zone == DIGITELS_LCD_ZONE_GUEST ? "Guest" : "Master");
+}
+
 void lcd_logic_init(bool integrated_gateway) {
     s_integrated_gateway = integrated_gateway;
     const digitels_runtime_config_t *cfg = digitels_config_current();
@@ -3065,6 +3232,7 @@ void lcd_logic_init(bool integrated_gateway) {
     } else if (lcd_store_load_gw_mac(s_gw_mac)) {
         s_gw_paired = true;
         radio_link_add_peer(s_gw_mac);
+        mark_gateway_beacon_seen();  // Initialize beacon timestamp
         ESP_LOGD(TAG, "Gateway MAC loaded dari NVS. Sudah terhubung.");
         send_hello_packet();
     } else {
@@ -3081,10 +3249,19 @@ void lcd_logic_init(bool integrated_gateway) {
     if (!s_nextion_ready) {
         ESP_LOGW(TAG, "Nextion UART belum siap, log HMI hanya tampil di serial");
     }
-    apply_room_context_from_config();
-    if (s_integrated_gateway) {
-        lcd_logic_show_time(gateway_link_is_connected());
-    }
+
+    // Tunggu Nextion selesai boot (biasanya 1-2 detik)
+    // Ini penting agar Nextion siap menerima PAGE_READY
+    vTaskDelay(pdMS_TO_TICKS(2000));
+
+    // Jangan kirim context langsung - tunggu PAGE_READY dari Nextion
+    // Ini memastikan Nextion sudah di main page sebelum context dikirim
+    s_nextion_room_context_pending = true;
+    s_nextion_context_pending_since_ms = radio_link_now_ms();
+    s_room_context_master = s_lcd_zone != DIGITELS_LCD_ZONE_GUEST;
+    ESP_LOGI(TAG, "Room context pending, menunggu PAGE_READY dari Nextion...");
+
+    // Tetap sync state HMI tapi belum kirim vaRoom.val
     sync_all_hmi_state();
 
     char room_name[64];

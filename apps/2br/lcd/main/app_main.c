@@ -6,6 +6,7 @@
 #include "nvs_flash.h"
 
 void lcd_logic_init(bool integrated_gateway);
+void lcd_logic_refresh_zone_context(void);
 
 void app_main(void) {
     digitels_runtime_config_t cfg;

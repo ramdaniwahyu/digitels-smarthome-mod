@@ -88,6 +88,9 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
                         node_entry_t *n = gw_node_at(i);
                         if (n && n->active) radio_link_add_peer(n->mac);
                     }
+
+                    // Kirim beacon extra di channel baru untuk bantu LCD menemukan gateway
+                    gw_protocol_send_channel_announce_beacon(primary);
                 }
             }
         }
