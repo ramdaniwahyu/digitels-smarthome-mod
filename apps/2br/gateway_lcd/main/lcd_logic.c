@@ -2220,6 +2220,11 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
         cJSON_IsString(jcmd) && strcmp(jcmd->valuestring, "req") == 0 &&
         cJSON_IsString(jfrom) && strcmp(jfrom->valuestring, "gw") == 0;
 
+    // Debug: log all messages from gateway
+    if (from_gateway && cJSON_IsString(jtype)) {
+        ESP_LOGI(TAG, "LCD RX from GW: type=%s", jtype->valuestring);
+    }
+
     if (cJSON_IsNumber(jid_ack) && (from_gateway || pairing_req_from_gateway)) {
         send_ack_fast(mac, (uint16_t)jid_ack->valueint);
     }
@@ -2373,6 +2378,26 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
                 nextion_log("Node Di-restart");
             } else if (strcmp(jresp->valuestring, "factory_reset_node") == 0) {
                 nextion_log("Node Di-reset");
+            }
+        }
+    }
+
+    // Handle lamp_state broadcast from gateway (real-time status update)
+    if (from_gateway &&
+        cJSON_IsString(jtype) && strcmp(jtype->valuestring, "lamp_state") == 0) {
+        cJSON *jlamp = cJSON_GetObjectItem(root, "lamp");
+        cJSON *jvalue = cJSON_GetObjectItem(root, "value");
+        ESP_LOGI(TAG, "LCD: received lamp_state from GW: from_gateway=%d", from_gateway);
+        if (cJSON_IsNumber(jlamp) && cJSON_IsNumber(jvalue)) {
+            int lamp_id = jlamp->valueint;
+            int value = jvalue->valueint;
+            ESP_LOGI(TAG, "LCD: lamp_state lamp=%d value=%d assigned=%d",
+                     lamp_id, value,
+                     (lamp_id >= 0 && lamp_id < MAX_LAMPS) ? s_routes[lamp_id].assigned : -1);
+            if (lamp_id >= 0 && lamp_id < MAX_LAMPS && s_routes[lamp_id].assigned) {
+                s_routes[lamp_id].last_state = value;
+                update_lamp_button_display(lamp_id, value > 0);
+                ESP_LOGI(TAG, "LCD: Lamp state update applied: lamp=%d value=%d", lamp_id, value);
             }
         }
     }
@@ -3046,4 +3071,56 @@ void lcd_logic_init(bool integrated_gateway) {
     xTaskCreate(lcd_pairing_button_task, "lcd_pair_btn", LCD_PAIRING_BUTTON_STACK, NULL, 5, NULL);
     
     ESP_LOGD(TAG, "lcd logic initialized");
+}
+
+// Check if all lamps in a group are ON (helper for group button update)
+static bool is_group_all_on(int group_id) {
+    for (int lamp = 0; lamp < MAX_LAMPS; lamp++) {
+        if (!lamp_catalog_is_active(lamp) ||
+            !s_routes[lamp].assigned ||
+            s_routes[lamp].group_id != group_id) continue;
+        if (s_routes[lamp].last_state <= 0) {
+            return false;  // At least one lamp is OFF
+        }
+    }
+    return true;  // All lamps are ON
+}
+
+// Update only the group button (lightweight, no room context buttons)
+static void update_group_button_only(int group_id, bool on) {
+    if (group_id < 0 || group_id >= MAX_GROUPS) return;
+
+    int val = on ? 1 : 0;
+    const button_alias_t *alias = find_alias_entry(
+        s_group_aliases,
+        sizeof(s_group_aliases) / sizeof(s_group_aliases[0]),
+        group_id
+    );
+
+    if (alias) {
+        send_hmi_button_value(alias->button, val);
+    } else {
+        char name_buf[32];
+        snprintf(name_buf, sizeof(name_buf), "btGroup%d", group_id);
+        send_hmi_button_value(name_buf, val);
+    }
+    s_group_display_state[group_id] = on;
+}
+
+// Callback for integrated gateway to receive lamp state updates directly
+// This is called synchronously from gateway_protocol.c when status updates are received
+void lcd_logic_on_gateway_lamp_state(int lamp_id, int value) {
+    if (lamp_id < 0 || lamp_id >= MAX_LAMPS) return;
+    if (!s_routes[lamp_id].assigned) return;
+    if (!lamp_catalog_is_active(lamp_id)) return;
+
+    s_routes[lamp_id].last_state = value;
+
+    // Update individual lamp button
+    update_lamp_button_display(lamp_id, value > 0);
+
+    // Update only the group button this lamp belongs to (lightweight)
+    int group_id = s_routes[lamp_id].group_id;
+    bool group_all_on = is_group_all_on(group_id);
+    update_group_button_only(group_id, group_all_on);
 }

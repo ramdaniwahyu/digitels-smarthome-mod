@@ -30,6 +30,9 @@
 
 static const char *TAG = "GW_PROTO";
 
+// Forward declaration for broadcast function
+static void broadcast_lamp_state_to_lcds(int lamp_id, int value);
+
 typedef struct {
     uint16_t id;
     uint8_t mac[6];
@@ -365,6 +368,8 @@ static void publish_status_updates(status_update_t *updates, int update_count) {
             s_lamp_state_cb(updates[i].lamp_id, updates[i].value);
         }
         gw_mqtt_publish_lamp_state(updates[i].lamp_id, updates[i].value);
+        // Broadcast to LCD nodes so Nextion display updates in real-time
+        broadcast_lamp_state_to_lcds(updates[i].lamp_id, updates[i].value);
     }
 }
 
@@ -513,6 +518,30 @@ static void broadcast_lamp_map_resp_to_lcds(int lamp_id, const uint8_t *except_m
         if (!n || !n->active || strcmp(n->role, "lcd") != 0) continue;
         if (except_mac && mac_equal(n->mac, except_mac)) continue;
         send_lamp_map_resp(n->mac, lamp_id);
+    }
+}
+
+// Broadcast lamp state update to all LCD nodes
+static void broadcast_lamp_state_to_lcds(int lamp_id, int value) {
+    if (lamp_id < 0 || lamp_id >= MAX_LAMPS) return;
+
+    for (int i = 0; i < gw_node_count(); i++) {
+        node_entry_t *n = gw_node_at(i);
+        if (!n || !n->active) continue;
+        if (strcmp(n->role, "lcd") != 0) continue;
+
+        cJSON *resp = cJSON_CreateObject();
+        cJSON_AddStringToObject(resp, "type", "lamp_state");
+        cJSON_AddNumberToObject(resp, "lamp", lamp_id);
+        cJSON_AddNumberToObject(resp, "value", value);
+
+        char *msg = proto_print_unformatted(resp);
+        cJSON_Delete(resp);
+
+        if (msg) {
+            radio_link_send_urgent(n->mac, msg);
+            free(msg);
+        }
     }
 }
 

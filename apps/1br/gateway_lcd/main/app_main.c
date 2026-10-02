@@ -25,6 +25,7 @@
 
 void lcd_logic_init(bool integrated_gateway);
 void lcd_logic_post_log(const char *msg);
+void lcd_logic_on_gateway_lamp_state(int lamp_id, int value);
 
 static const char *TAG = "1br_gateway_lcd";
 
@@ -119,6 +120,7 @@ static void gateway_capability_start(const digitels_runtime_config_t *cfg)
     gw_routes_load_from_store();
     gw_protocol_init();
     gw_protocol_set_hmi_log_callback(hmi_log_bridge);
+    gw_protocol_set_lamp_state_callback(lcd_logic_on_gateway_lamp_state);
     gw_sync_init();
     gw_mqtt_init();
 

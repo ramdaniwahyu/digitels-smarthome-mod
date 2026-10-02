@@ -3104,7 +3104,7 @@ function renderDashboard() {
             ${state.lamps
               .map(
                 (lamp) => `
-                <article class="lamp-status-box ${lamp.value > 0 ? "active" : ""}">
+                <article class="lamp-status-box ${lamp.value > 0 ? "active" : ""}" title="${lamp.name}">
                   <span class="lamp-dot"></span>
                   <div>
                     <h3>${lamp.name}</h3>
