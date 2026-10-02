@@ -150,6 +150,8 @@ static void save_compat_room_name(const char *value) {
     nvs_handle_t h;
     if (nvs_open("gw_cfg", NVS_READWRITE, &h) == ESP_OK) {
         nvs_set_str(h, "room_name", value);
+        // Clear base_topic so gateway regenerates it from new room_name
+        nvs_erase_key(h, "base_topic");
         nvs_commit(h);
         nvs_close(h);
     }

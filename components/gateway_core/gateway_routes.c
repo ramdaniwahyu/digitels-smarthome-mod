@@ -168,7 +168,10 @@ bool gw_control_lamp_virtual(int lamp_id, int value) {
     }
 
     if (value == 254) {
-        value = (s_routes[lamp_id].last_state > 0) ? 0 : 255;
+        // Note: We cannot determine toggle value without hardware feedback
+        // Return false to indicate this operation needs feedback
+        gw_routes_unlock();
+        return false;
     }
 
     strncpy(role, s_routes[lamp_id].role, sizeof(role) - 1);
@@ -181,13 +184,10 @@ bool gw_control_lamp_virtual(int lamp_id, int value) {
              lamp_id, role, node_id, pin, value, ok ? 1 : 0);
     if (!ok) gw_protocol_hmi_logf("Control lamp %d GAGAL", lamp_id);
 
-    if (ok) {
-        gw_routes_lock();
-        s_routes[lamp_id].last_state = value;
-        gw_routes_unlock();
-        return true;
-    }
-    return false;
+    // Do NOT update last_state optimistically here!
+    // The real state update will come from hardware feedback via publish_status_updates()
+    // This ensures MQTT publishes only when hardware confirms the change
+    return ok;
 }
 
 bool gw_control_group(int group_id, int value) {
@@ -201,17 +201,11 @@ bool gw_control_group(int group_id, int value) {
 
     gw_routes_lock();
     if (value == 254) {
-        bool any_on = false;
-        for (int i = 0; i < MAX_LAMPS; i++) {
-            if (!lamp_catalog_is_active(i)) continue;
-            if (s_routes[i].assigned &&
-                s_routes[i].group_id == group_id &&
-                s_routes[i].last_state > 0) {
-                any_on = true;
-                break;
-            }
-        }
-        resolved_value = any_on ? 0 : 255;
+        // For toggle, we need to determine state from hardware
+        // Since we can't know current state without feedback, return false
+        gw_routes_unlock();
+        ESP_LOGW(TAG, "Group %d toggle (254) not supported - need hardware feedback", group_id);
+        return false;
     }
 
     bool sent[MAX_LAMPS];
@@ -255,14 +249,8 @@ bool gw_control_group(int group_id, int value) {
         route_send_batch_t *batch = &batches[b];
         if (send_set_command_to_node(batch->role, batch->node_id, &batch_pins[batch->start], batch->pin_count, resolved_value)) {
             any_sent = true;
-            gw_routes_lock();
-            for (int k = 0; k < batch->pin_count; k++) {
-                int lamp_id = batch_lamp_ids[batch->start + k];
-                if (lamp_id >= 0 && lamp_id < MAX_LAMPS) {
-                    s_routes[lamp_id].last_state = resolved_value;
-                }
-            }
-            gw_routes_unlock();
+            // Do NOT update last_state optimistically here!
+            // Hardware feedback will update via apply_status_update() -> publish_status_updates()
         }
     }
 

@@ -143,6 +143,32 @@ const server = http.createServer(async (req, res) => {
     if (!user) return;
 
     if (url.pathname === "/api/auth/me") return sendJson(res, 200, { user: { id: user.uid, email: user.sub, role: user.role } });
+
+    // Room Database CRUD endpoints (requires auth)
+    if (url.pathname === "/api/rooms" && req.method === "GET") {
+      const rooms = await app.dbReadRooms();
+      return sendJson(res, 200, { rooms });
+    }
+    if (url.pathname === "/api/rooms" && req.method === "POST") {
+      if (!requireAdmin(user, res)) return;
+      return sendJson(res, 201, await app.dbCreateRoom(await readJson(req)));
+    }
+    if (url.pathname.startsWith("/api/rooms/") && req.method === "PUT") {
+      if (!requireAdmin(user, res)) return;
+      const roomName = decodeURIComponent(url.pathname.split("/")[3]);
+      return sendJson(res, 200, await app.dbUpdateRoom(roomName, await readJson(req)));
+    }
+    if (url.pathname.startsWith("/api/rooms/") && req.method === "DELETE") {
+      if (!requireAdmin(user, res)) return;
+      const roomName = decodeURIComponent(url.pathname.split("/")[3]);
+      return sendJson(res, 200, await app.dbDeleteRoom(roomName));
+    }
+    if (url.pathname.match(/^\/api\/rooms\/[^/]+\/regenerate-aes$/) && req.method === "POST") {
+      if (!requireAdmin(user, res)) return;
+      const roomName = decodeURIComponent(url.pathname.split("/")[3]);
+      return sendJson(res, 200, await app.dbRegenerateAesKey(roomName));
+    }
+
     if (url.pathname === "/api/users" && req.method === "GET") {
       if (!requireAdmin(user, res)) return;
       return sendJson(res, 200, { users: await listUsers() });
@@ -186,15 +212,6 @@ const server = http.createServer(async (req, res) => {
       const body = await readJson(req);
       return sendJson(res, 200, await app.selectRoom(body.room_id));
     }
-    if (url.pathname === "/api/provisioning/rooms" && req.method === "POST") return sendJson(res, 201, await app.createRoom(await readJson(req)));
-    if (url.pathname.startsWith("/api/provisioning/rooms/") && req.method === "DELETE") {
-      return sendJson(res, 200, await app.deleteRoom(decodeURIComponent(url.pathname.split("/").pop())));
-    }
-    if (url.pathname === "/api/provisioning/gateways" && req.method === "POST") return sendJson(res, 201, await app.registerGateway(await readJson(req)));
-    if (url.pathname.startsWith("/api/provisioning/gateways/") && req.method === "DELETE") {
-      return sendJson(res, 200, await app.deleteGateway(decodeURIComponent(url.pathname.split("/").pop())));
-    }
-    if (url.pathname === "/api/provisioning/assign" && req.method === "POST") return sendJson(res, 200, await app.assignGateway(await readJson(req)));
     if (url.pathname === "/api/firmwares/upload" && req.method === "POST") {
       if (!requireAdmin(user, res)) return;
       return sendJson(res, 201, await app.uploadFirmware(await readJson(req, { maxBytes: FIRMWARE_JSON_LIMIT })));

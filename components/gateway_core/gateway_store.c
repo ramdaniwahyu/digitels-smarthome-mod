@@ -200,6 +200,15 @@ void gw_store_save_base_topic(const char *topic) {
     nvs_close(h);
 }
 
+void gw_store_clear_base_topic(void) {
+    nvs_handle_t h;
+    if (nvs_open("gw_cfg", NVS_READWRITE, &h) != ESP_OK) return;
+
+    nvs_erase_key(h, "base_topic");
+    nvs_commit(h);
+    nvs_close(h);
+}
+
 void gw_store_save_pair_on_boot(bool enable) {
     nvs_handle_t h;
     if (nvs_open("gw_cfg", NVS_READWRITE, &h) != ESP_OK) return;

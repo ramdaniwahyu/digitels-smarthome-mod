@@ -11,14 +11,14 @@ import {
 } from "./features/electricity.js";
 
 const HAS_ENV_BROKER_URL = Boolean(process.env.MQTT_BROKER_URL);
-const DEFAULT_BROKER_URL = process.env.MQTT_BROKER_URL || "mqtt://3.238.99.3:1883";
-const DEFAULT_TOPIC_ROOT = "engineeringtus";
-const PROVISIONING_ROOT = `${DEFAULT_TOPIC_ROOT}/provisioning`;
+const DEFAULT_BROKER_URL = process.env.MQTT_BROKER_URL || "mqtt://engineering:engineering2026@172.16.0.75:1883";
+const DEFAULT_TOPIC_ROOT = "wrart";
 const GATEWAY_ONLINE_TTL_MS = 30000;
 const DATA_DIR = new URL("./data/", import.meta.url);
 const CONFIG_FILE = new URL("./data/settings.json", import.meta.url);
 const LANDING_FILE = new URL("./data/landing.json", import.meta.url);
 const ELECTRICITY_FILE = new URL("./data/electricity.json", import.meta.url);
+const ROOMS_FILE = new URL("./data/rooms.json", import.meta.url);
 const MAX_LANDING_IMAGE_CHARS = 1_500_000;
 function normalizePocketBaseUrl(value = "") {
   const trimmed = String(value || "").trim().replace(/\/+$/, "");
@@ -158,33 +158,46 @@ const DEFAULT_LANDING_CONTENT = {
 };
 
 export const LAMP_DEFINITIONS = [
-  { id: 0, name: "Living Track", group: 0, alias: "LivTrack" },
-  { id: 1, name: "Living Ceiling", group: 0, alias: "LivCeil" },
-  { id: 2, name: "Living Wall", group: 0, alias: "LivWall" },
-  { id: 24, name: "Entrance", group: 0, alias: "Entrance" },
-  { id: 25, name: "Symphony Living", group: 0, alias: "SymphonyLiving" },
-  { id: 3, name: "Living Dining", group: 1, alias: "LivDine" },
-  { id: 4, name: "Kitchen Pendant", group: 1, alias: "KitPend" },
-  { id: 5, name: "Kitchen Ceiling", group: 1, alias: "KitCeil" },
-  { id: 6, name: "Kitchen Wall", group: 1, alias: "KitWall" },
-  { id: 23, name: "Living Track Dining", group: 1, alias: "LivTrackDining" },
-  { id: 7, name: "Balkon Ceiling", group: 2, alias: "BalCeil" },
-  { id: 8, name: "Balkon Storage", group: 2, alias: "BalStor" },
-  { id: 9, name: "Master Bath Ceiling", group: 3, alias: "MBathCeil" },
-  { id: 10, name: "Master Bath Wall", group: 3, alias: "MBathWall" },
-  { id: 11, name: "Master Bath Blur", group: 3, alias: "MBathBlur" },
-  { id: 12, name: "Master Bedroom Ceiling", group: 4, alias: "MBedCeil" },
-  { id: 13, name: "Master Bedroom Track", group: 4, alias: "MBedTrack" },
-  { id: 14, name: "Master Bedroom Wall", group: 4, alias: "MBedWall" },
-  { id: 15, name: "Master Bedroom Head", group: 4, alias: "MBedHead" },
-  { id: 26, name: "Symphony Master Bedroom", group: 4, alias: "SymphonyMasterBedroom" },
-  { id: 16, name: "Guest Bath Ceiling", group: 5, alias: "GBathCeil" },
-  { id: 17, name: "Guest Bath Wall", group: 5, alias: "GBathWall" },
-  { id: 18, name: "Guest Bath Blur", group: 5, alias: "GBathBlur" },
-  { id: 19, name: "Guest Bedroom Ceiling", group: 6, alias: "GBedCeil" },
-  { id: 20, name: "Guest Bedroom Track", group: 6, alias: "GBedTrack" },
-  { id: 21, name: "Guest Bedroom Wall", group: 6, alias: "GBedWall" },
-  { id: 22, name: "Guest Bedroom Head", group: 6, alias: "GBedHead" },
+  // === LIVING (Group 0) ===
+  { id: 0, name: "Entrance",               group: 0, alias: "Entrance" },
+  { id: 1, name: "Living Track",           group: 0, alias: "LivTrack" },
+  { id: 2, name: "Living Ceiling",         group: 0, alias: "LivCeil" },
+  { id: 3, name: "Living Wall",            group: 0, alias: "LivWall" },
+  { id: 4, name: "Symphony Living",       group: 0, alias: "SymphonyLiving" },
+
+  // === KITCHEN / DINING (Group 1) ===
+  { id: 5, name: "Living Dining",          group: 1, alias: "LivDine" },
+  { id: 6, name: "Kitchen Track Dining",  group: 1, alias: "KitTrackDining" },
+  { id: 7, name: "Kitchen Pendant",        group: 1, alias: "KitPend" },
+  { id: 8, name: "Kitchen Ceiling",        group: 1, alias: "KitCeil" },
+  { id: 9, name: "Kitchen Wall",           group: 1, alias: "KitWall" },
+
+  // === BALKON (Group 2) ===
+  { id: 10, name: "Balkon Ceiling",       group: 2, alias: "BalCeil" },
+  { id: 11, name: "Balkon Storage",        group: 2, alias: "BalStor" },
+
+  // === MASTER BATH (Group 3) ===
+  { id: 12, name: "Master Bath Ceiling",   group: 3, alias: "MBathCeil" },
+  { id: 13, name: "Master Bath Wall",      group: 3, alias: "MBathWall" },
+  { id: 14, name: "Master Bath Blur",      group: 3, alias: "MBathBlur" },
+
+  // === MASTER BEDROOM (Group 4) ===
+  { id: 15, name: "Master Bedroom Ceiling", group: 4, alias: "MBedCeil" },
+  { id: 16, name: "Master Bedroom Track",   group: 4, alias: "MBedTrack" },
+  { id: 17, name: "Master Bedroom Wall",    group: 4, alias: "MBedWall" },
+  { id: 18, name: "Master Bedroom Head",    group: 4, alias: "MBedHead" },
+  { id: 19, name: "Symphony Master Bedroom", group: 4, alias: "SymphonyMasterBedroom" },
+
+  // === GUEST BATH (Group 5) ===
+  { id: 20, name: "Guest Bath Ceiling",    group: 5, alias: "GBathCeil" },
+  { id: 21, name: "Guest Bath Wall",       group: 5, alias: "GBathWall" },
+  { id: 22, name: "Guest Bath Blur",       group: 5, alias: "GBathBlur" },
+
+  // === GUEST BEDROOM (Group 6) ===
+  { id: 23, name: "Guest Bedroom Ceiling",  group: 6, alias: "GBedCeil" },
+  { id: 24, name: "Guest Bedroom Track",    group: 6, alias: "GBedTrack" },
+  { id: 25, name: "Guest Bedroom Wall",     group: 6, alias: "GBedWall" },
+  { id: 26, name: "Guest Bedroom Head",     group: 6, alias: "GBedHead" },
   { id: 27, name: "Symphony Guest Bedroom", group: 6, alias: "SymphonyGuestBedroom" },
 ];
 
@@ -203,11 +216,13 @@ function createDefaultLamps() {
 }
 
 function roomSlug(name) {
-  return String(name || "room")
+  const cleaned = String(name || "room")
     .toLowerCase()
+    .replace(/^room[-_]*/i, "")  // Strip "room-" or "room_" prefix
     .replace(/[\s_-]+/g, "-")
     .replace(/[^a-z0-9-]/g, "")
     .replace(/^-+|-+$/g, "") || "room";
+  return cleaned;
 }
 
 function topicToken(value, fallback = "default") {
@@ -215,12 +230,9 @@ function topicToken(value, fallback = "default") {
 }
 
 function roomBaseTopic(room) {
-  return [
-    DEFAULT_TOPIC_ROOT,
-    topicToken(room.site_id, "site"),
-    topicToken(room.floor_id, "floor"),
-    topicToken(room.room_id || room.room_slug || room.room_name, "room"),
-  ].join("/");
+  // Simple topic: wrart/<room_id>
+  const roomIdentifier = room.room_id || room.room_slug || room.room_name || "room";
+  return `${DEFAULT_TOPIC_ROOT}/${roomSlug(roomIdentifier)}`;
 }
 
 function normalizeBrokerUrl(url) {
@@ -343,15 +355,6 @@ function normalizeGatewayMac(value) {
     .replace(/[^a-f0-9]/g, "");
 }
 
-function gatewayMacFromProvisioningTopic(topicName = "") {
-  const prefix = `${PROVISIONING_ROOT}/`;
-  if (!topicName.startsWith(prefix)) return "";
-  const token = topicName.slice(prefix.length).split("/")[0];
-  if (token === "announce") return "";
-  const mac = normalizeGatewayMac(token);
-  return mac.length === 12 ? mac : "";
-}
-
 function gatewayAgeMs(gateway) {
   const seen = Date.parse(gateway?.last_seen_at || "");
   return Number.isFinite(seen) ? Date.now() - seen : Infinity;
@@ -404,6 +407,28 @@ function roomToRecord(room) {
 }
 
 function recordToRoom(record) {
+  // New simplified format from rooms.json
+  if (record.room_name && record.meter_id !== undefined) {
+    const slug = roomSlug(record.room_name);
+    return {
+      id: slug,
+      room_name: record.room_name,
+      room_short: record.room_short || "",
+      room_id: slug,
+      room_slug: slug,
+      meter_id: record.meter_id || "",
+      aes_key: record.aes_key || "",
+      base_topic: `${DEFAULT_TOPIC_ROOT}/${slug}`,
+      gateway_topic: `${DEFAULT_TOPIC_ROOT}/${slug}/cmd/gateway`,
+      broker_url: DEFAULT_BROKER_URL,
+      lamp_count: LAMP_DEFINITIONS.length,
+      group_count: groups.length,
+      site_id: "site-a",
+      floor_id: "floor-01",
+    };
+  }
+
+  // Legacy format (from PocketBase or settings)
   const localId = migratedRoomLocalId(record);
   return {
     id: localId || record.app_id || record.room_id || record.id,
@@ -517,6 +542,7 @@ export class SmartHomeBackend {
     this.lastOtaStatus = null;
     this.lastMappingResponse = null;
     this.roomPresence = {};
+    this.roomLampStates = {}; // Store lamp states per room: { roomId: { lampId: { value, name, alias } } }
     this.landing = normalizeLandingContent();
     this.electricityRooms = defaultElectricityRooms();
     this.connection = "offline";
@@ -531,14 +557,38 @@ export class SmartHomeBackend {
 
   async init() {
     await fs.mkdir(DATA_DIR, { recursive: true });
+
+    // Load rooms from rooms.json (single source of truth)
+    try {
+      const roomsData = JSON.parse(await fs.readFile(ROOMS_FILE, "utf8"));
+      if (Array.isArray(roomsData) && roomsData.length > 0) {
+        this.config.rooms = roomsData.map((room) => recordToRoom(room));
+        this.addLog("config", "Rooms loaded from database", `${this.config.rooms.length} rooms`);
+      }
+    } catch {
+      // Fallback to config file if rooms.json doesn't exist
+    }
+
+    // Also check config file for additional settings (not rooms anymore)
     try {
       const stored = JSON.parse(await fs.readFile(CONFIG_FILE, "utf8"));
-      this.config = { ...this.config, ...stored };
-      this.config.rooms = (this.config.rooms || []).map((room) => this.normalizeRoom(room));
-      this.config.gateways = mergeGatewayList(this.config.gateways || []).map((gateway) => this.normalizeGateway(gateway));
+      // Keep broker settings from config
+      this.config.brokerUrl = stored.brokerUrl || DEFAULT_BROKER_URL;
+      this.config.topicRoot = stored.topicRoot || DEFAULT_TOPIC_ROOT;
+      // Keep selectedRoomId if it exists
+      if (stored.selectedRoomId) {
+        this.config.selectedRoomId = stored.selectedRoomId;
+      }
+      // Normalize topicRoot to WRART format
+      const oldRoots = ["digitels", "engineeringtus", "TUS", "home"];
+      if (oldRoots.includes(this.config.topicRoot)) {
+        this.config.topicRoot = DEFAULT_TOPIC_ROOT;
+        this.addLog("config", "topicRoot updated", this.config.topicRoot);
+      }
     } catch {
-      await this.persistConfig();
+      // Config file doesn't exist, that's fine
     }
+
     await this.loadPocketBaseState();
     await this.loadLandingContent();
     await this.loadElectricityRooms();
@@ -861,22 +911,8 @@ export class SmartHomeBackend {
         this.pb.collection(POCKETBASE_ROOMS_COLLECTION).getFullList({ sort: "site_id,floor_id,room_id" }),
         this.pb.collection(POCKETBASE_GATEWAYS_COLLECTION).getFullList({ sort: "-last_seen_at" }),
       ]);
-      await Promise.all(roomRecords
-        .filter((record) => record.local_id && migratedRoomLocalId(record) !== record.local_id)
-        .map((record) => this.pb.collection(POCKETBASE_ROOMS_COLLECTION).update(record.id, { local_id: migratedRoomLocalId(record) })));
-      const normalizedRoomRecords = roomRecords.map((record) => ({ ...record, local_id: migratedRoomLocalId(record) }));
-      const pocketBaseRooms = normalizedRoomRecords.map((record) => this.normalizeRoom(recordToRoom(record)));
-      const pocketBaseRoomIds = new Set(pocketBaseRooms.map((room) => room.id));
-      const localOnlyRooms = (this.config.rooms || [])
-        .map((room) => this.normalizeRoom(room))
-        .filter((room) => room.id && !pocketBaseRoomIds.has(room.id));
-      const mergedRooms = [...pocketBaseRooms, ...localOnlyRooms];
-      if (mergedRooms.length) {
-        this.config.rooms = mergedRooms;
-        if (!this.config.rooms.some((room) => room.id === this.config.selectedRoomId)) {
-          this.config.selectedRoomId = this.config.rooms[0].id;
-        }
-      }
+      // Note: Rooms are now managed via rooms.json only, not merged from PocketBase
+      // This ensures only the 207 rooms from rooms.json are used
       this.config.gateways = mergeGatewayList(gatewayRecords.map(recordToGateway)).map((gateway) => this.normalizeGateway(gateway));
       this.config.brokerUrl = normalizeBrokerUrl(this.activeRoom()?.broker_url || this.config.brokerUrl);
       this.database.status = "synced";
@@ -935,20 +971,25 @@ export class SmartHomeBackend {
 
   normalizeRoom(room) {
     const roomName = room.room_name || room.name || "Room";
-    const slug = room.room_slug || roomSlug(roomName);
+    const rawRoomId = room.room_id || "";
+    const cleanedRoomId = rawRoomId ? roomSlug(rawRoomId) : "";
+    const slug = cleanedRoomId || roomSlug(roomName);
     const next = {
       ...room,
       id: room.id || slug,
+      room_id: cleanedRoomId || slug,  // Clean room_id (strip "room-" prefix)
+      room_slug: slug,
       site_id: room.site_id || "site-a",
       floor_id: room.floor_id || "floor-01",
-      room_id: room.room_id || slug,
       room_name: roomName,
-      room_slug: slug,
       broker_url: normalizeBrokerUrl(room.broker_url || this.config?.brokerUrl || DEFAULT_BROKER_URL),
       lamp_count: Number(room.lamp_count ?? LAMP_DEFINITIONS.length),
       group_count: Number(room.group_count ?? groups.length),
     };
-    next.base_topic = room.base_topic?.startsWith("digitels/") ? roomBaseTopic(next) : (room.base_topic || roomBaseTopic(next));
+    // Recalculate base_topic if it has old format (digitels, engineeringtus, TUS, home, etc.)
+    const oldPrefixes = ["digitels/", "engineeringtus/", "TUS/", "home/"];
+    const needsRecalc = !room.base_topic || oldPrefixes.some(p => room.base_topic.startsWith(p));
+    next.base_topic = needsRecalc ? roomBaseTopic(next) : room.base_topic;
     next.gateway_topic = `${next.base_topic}/cmd/gateway`;
     return next;
   }
@@ -1040,6 +1081,7 @@ export class SmartHomeBackend {
       lastOtaStatus: this.lastOtaStatus,
       lastMappingResponse: this.lastMappingResponse,
       roomPresence: this.roomPresence,
+      roomLampStates: this.roomLampStates,
       landing: this.landing,
       electricityRooms: this.electricityRooms,
       database: this.database,
@@ -1071,35 +1113,73 @@ export class SmartHomeBackend {
   }
 
   async createRoom(input) {
-    const roomName = input.room_name || input.room_id || "Room";
-    const slug = roomSlug(input.room_id || roomName);
-    const siteId = input.site_id || "site-a";
-    const floorId = input.floor_id || "floor-01";
-    const room = this.normalizeRoom({
-      id: input.id || `${topicToken(siteId)}-${topicToken(floorId)}-${slug}`,
-      site_id: siteId,
-      floor_id: floorId,
-      room_id: input.room_id || slug,
-      room_name: roomName,
-      room_slug: slug,
-      aes_key: input.aes_key || "",
-      broker_url: normalizeBrokerUrl(input.broker_url || this.config.brokerUrl),
-      lamp_count: input.lamp_count ?? LAMP_DEFINITIONS.length,
-      group_count: input.group_count ?? groups.length,
-    });
-    if (this.config.rooms.some((item) => item.id === room.id || item.base_topic === room.base_topic)) {
-      throw new Error("room sudah ada");
+    // With the new rooms.json format, rooms are managed from the database file
+    // This function is kept for backward compatibility but redirects to regenerate AES
+    const roomName = input.room_name || input.room_id;
+    if (!roomName) {
+      throw new Error("nama room wajib diisi");
     }
-    this.config.rooms.push(room);
-    await this.persistConfig();
-    this.addLog("room", "Room provisioning dibuat", room.base_topic);
-    return this.snapshot();
+
+    const slug = roomSlug(roomName);
+    const room = this.config.rooms.find(r => r.room_id === slug || r.room_name === roomName);
+
+    if (!room) {
+      throw new Error("room tidak ditemukan di database. Room dikelola dari database file.");
+    }
+
+    // Regenerate AES key
+    const crypto = await import('crypto');
+    const newAesKey = crypto.randomBytes(8).toString('hex').toUpperCase();
+
+    // Update rooms.json file directly
+    try {
+      const roomsData = JSON.parse(await fs.readFile(ROOMS_FILE, 'utf8'));
+      const roomIndex = roomsData.findIndex(r => r.room_name === room.room_name);
+      if (roomIndex !== -1) {
+        roomsData[roomIndex].aes_key = newAesKey;
+        await fs.writeFile(ROOMS_FILE, JSON.stringify(roomsData, null, 2));
+      }
+
+      // Update in-memory config
+      this.config.rooms = this.config.rooms.map(r =>
+        r.room_name === room.room_name ? { ...r, aes_key: newAesKey } : r
+      );
+
+      await this.persistConfig();
+      this.addLog("room", "AES key regenerated", `${room.room_name}: ${newAesKey}`);
+      return this.snapshot();
+    } catch (error) {
+      throw new Error("Gagal update AES key: " + error.message);
+    }
   }
 
   async selectRoom(roomId) {
     const room = this.config.rooms.find((item) => item.id === roomId || item.room_id === roomId);
     if (!room) throw new Error("room tidak ditemukan");
     this.config.selectedRoomId = room.id;
+
+    // Load stored lamp states for this room if available
+    const storedLampStates = this.roomLampStates[room.id];
+    if (storedLampStates) {
+      this.lamps = this.lamps.map((lamp) => {
+        const stored = storedLampStates[lamp.id];
+        if (stored) {
+          return {
+            ...lamp,
+            value: stored.value ?? lamp.value,
+            name: stored.name ?? lamp.name,
+            alias: stored.alias ?? lamp.alias,
+          };
+        }
+        // Also check for group state
+        const groupState = storedLampStates[`group_${lamp.group}`];
+        if (groupState) {
+          return { ...lamp, value: groupState.value };
+        }
+        return lamp;
+      });
+    }
+
     await this.persistConfig();
     this.addLog("room", "Room target mapping/publish diganti", room.base_topic);
     return this.snapshot();
@@ -1125,101 +1205,133 @@ export class SmartHomeBackend {
     return this.snapshot();
   }
 
-  async registerGateway(input) {
-    const mac = normalizeGatewayMac(input.mac || input.gateway_mac);
-    if (!mac) throw new Error("MAC gateway wajib diisi");
-    const now = new Date().toISOString();
-    this.config.gateways = mergeGatewayList(this.config.gateways || []);
-    const existing = this.config.gateways.find((gateway) => normalizeGatewayMac(gateway.mac) === mac);
-    const provisioningMode = gatewayProvisioningMode(input);
-    if (existing) {
-      Object.assign(existing, {
-        name: input.name || existing.name,
-        ip: input.ip || existing.ip,
-        firmware: input.firmware || existing.firmware,
-        detected_via: "provisioning",
-        assigned_room_id: provisioningMode ? "" : existing.assigned_room_id,
-        status: provisioningMode ? "unassigned" : (existing.assigned_room_id ? "assigned" : (input.status || "unassigned")),
-        last_seen_at: now,
-        online: true,
-      });
-    } else {
-      this.config.gateways.push({
-        id: mac,
-        mac,
-        name: input.name || `Gateway ${mac}`,
-        ip: input.ip || "",
-        firmware: input.firmware || "",
-        detected_via: "provisioning",
-        assigned_room_id: input.assigned_room_id || "",
-        status: input.assigned_room_id ? "assigned" : "unassigned",
-        online: true,
-        last_seen_at: now,
-        created_at: now,
-      });
+  // ========== CRUD Methods for rooms.json ==========
+
+  async dbReadRooms() {
+    // Read all rooms from rooms.json
+    try {
+      const data = JSON.parse(await fs.readFile(ROOMS_FILE, "utf8"));
+      return Array.isArray(data) ? data : [];
+    } catch {
+      return [];
     }
-    await this.persistConfig();
-    return this.snapshot();
   }
 
-  async deleteGateway(macInput) {
-    const mac = normalizeGatewayMac(macInput);
-    if (!mac) throw new Error("MAC gateway wajib diisi");
-    const before = this.config.gateways.length;
-    this.config.gateways = (this.config.gateways || []).filter((gateway) => normalizeGatewayMac(gateway.mac) !== mac);
-    if (this.config.gateways.length === before) throw new Error("gateway tidak ditemukan");
-    await this.persistConfig();
-    if (this.pb) await this.deletePocketBaseRecord(POCKETBASE_GATEWAYS_COLLECTION, mac);
-    this.addLog("provisioning", "Gateway dihapus", mac);
-    return this.snapshot();
-  }
+  async dbCreateRoom(input) {
+    const { room_name, room_short, meter_id } = input;
 
-  async assignGateway(input) {
-    const mac = normalizeGatewayMac(input.mac);
-    const roomId = input.room_id || input.assigned_room_id;
-    this.config.gateways = mergeGatewayList(this.config.gateways || []);
-    const gateway = this.config.gateways.find((item) => normalizeGatewayMac(item.mac) === mac);
-    const room = this.config.rooms.find((item) => item.id === roomId || item.room_id === roomId);
-    if (!gateway) throw new Error("gateway tidak ditemukan");
-    if (!room) throw new Error("room tidak ditemukan");
+    if (!room_name) throw new Error("room_name wajib diisi");
 
-    const payload = {
-      type: "provision_config",
-      gateway_mac: gateway.mac,
-      site_id: room.site_id,
-      floor_id: room.floor_id,
-      room_id: room.room_id,
-      room_name: room.room_name,
-      base_topic: room.base_topic,
-      broker_url: normalizeBrokerUrl(room.broker_url || this.config.brokerUrl),
+    // Check for duplicate room_name
+    const rooms = await this.dbReadRooms();
+    if (rooms.some(r => r.room_name.toLowerCase() === room_name.toLowerCase())) {
+      throw new Error(`Room "${room_name}" sudah ada di database`);
+    }
+
+    // Generate AES key (32 char hex = 16 bytes = 128-bit AES)
+    const { randomBytes } = await import('crypto');
+    const aes_key = randomBytes(16).toString('hex').toUpperCase();
+
+    const newRoom = {
+      room_name: room_name.trim(),
+      room_short: room_short?.trim() || "",
+      meter_id: meter_id?.trim() || "",
+      aes_key: aes_key,
     };
-    await this.publishProvisioningConfig(gateway.mac, payload);
 
-    gateway.assigned_room_id = room.id;
-    gateway.assigned_base_topic = room.base_topic;
-    gateway.status = "assigned";
-    gateway.assigned_at = new Date().toISOString();
-    await this.persistConfig();
+    rooms.push(newRoom);
+    await fs.writeFile(ROOMS_FILE, JSON.stringify(rooms, null, 2));
 
-    this.addLog("provisioning", "Gateway assigned ke room", `${gateway.mac} -> ${room.base_topic}`);
+    // Reload rooms in memory
+    this.config.rooms = rooms.map((room) => recordToRoom(room));
+
+    this.addLog("db-room", "Room dibuat", `${newRoom.room_name}`);
     return this.snapshot();
   }
 
-  async publishProvisioningConfig(mac, payload) {
-    const topicName = `${PROVISIONING_ROOT}/${normalizeGatewayMac(mac)}/cmd/config`;
-    if (this.client?.connected) {
-      this.client.publish(topicName, JSON.stringify(payload), { qos: 1 });
-      this.addLog("publish", topicName, payload);
-      return;
+  async dbUpdateRoom(roomName, input) {
+    const { room_name, room_short, meter_id, aes_key } = input;
+
+    if (!roomName) throw new Error("room_name wajib diisi");
+
+    const rooms = await this.dbReadRooms();
+    const index = rooms.findIndex(r => r.room_name.toLowerCase() === roomName.toLowerCase());
+
+    if (index === -1) throw new Error(`Room "${roomName}" tidak ditemukan`);
+
+    // Check if new room_name conflicts with existing (different room)
+    if (room_name && room_name.toLowerCase() !== roomName.toLowerCase()) {
+      if (rooms.some(r => r.room_name.toLowerCase() === room_name.toLowerCase())) {
+        throw new Error(`Room "${room_name}" sudah ada di database`);
+      }
     }
-    const client = mqtt.connect(this.config.brokerUrl || DEFAULT_BROKER_URL, { connectTimeout: 8000, reconnectPeriod: 0 });
-    await new Promise((resolve, reject) => {
-      client.once("connect", resolve);
-      client.once("error", reject);
-    });
-    client.publish(topicName, JSON.stringify(payload), { qos: 1 }, () => client.end(true));
-    this.addLog("publish", topicName, payload);
+
+    const updatedRoom = {
+      room_name: room_name?.trim() || rooms[index].room_name,
+      room_short: room_short !== undefined ? room_short?.trim() || "" : rooms[index].room_short,
+      meter_id: meter_id !== undefined ? meter_id?.trim() || "" : rooms[index].meter_id,
+      aes_key: aes_key !== undefined ? aes_key?.trim() || "" : rooms[index].aes_key,
+    };
+
+    rooms[index] = updatedRoom;
+    await fs.writeFile(ROOMS_FILE, JSON.stringify(rooms, null, 2));
+
+    // Reload rooms in memory
+    this.config.rooms = rooms.map((room) => recordToRoom(room));
+
+    this.addLog("db-room", "Room diupdate", `${updatedRoom.room_name}`);
+    return this.snapshot();
   }
+
+  async dbDeleteRoom(roomName) {
+    if (!roomName) throw new Error("room_name wajib diisi");
+
+    const rooms = await this.dbReadRooms();
+    const index = rooms.findIndex(r => r.room_name.toLowerCase() === roomName.toLowerCase());
+
+    if (index === -1) throw new Error(`Room "${roomName}" tidak ditemukan`);
+
+    if (rooms.length <= 1) throw new Error("minimal harus ada satu room di database");
+
+    const deletedRoom = rooms[index];
+    rooms.splice(index, 1);
+    await fs.writeFile(ROOMS_FILE, JSON.stringify(rooms, null, 2));
+
+    // Reload rooms in memory
+    this.config.rooms = rooms.map((room) => recordToRoom(room));
+
+    // Update selected room if needed
+    const currentSelected = this.config.rooms.find(r => r.id === this.config.selectedRoomId);
+    if (!currentSelected && this.config.rooms.length > 0) {
+      this.config.selectedRoomId = this.config.rooms[0].id;
+    }
+
+    this.addLog("db-room", "Room dihapus dari database", `${deletedRoom.room_name}`);
+    return this.snapshot();
+  }
+
+  async dbRegenerateAesKey(roomName) {
+    if (!roomName) throw new Error("room_name wajib diisi");
+
+    const rooms = await this.dbReadRooms();
+    const index = rooms.findIndex(r => r.room_name.toLowerCase() === roomName.toLowerCase());
+
+    if (index === -1) throw new Error(`Room "${roomName}" tidak ditemukan`);
+
+    const { randomBytes } = await import('crypto');
+    const aes_key = randomBytes(16).toString('hex').toUpperCase();
+
+    rooms[index].aes_key = aes_key;
+    await fs.writeFile(ROOMS_FILE, JSON.stringify(rooms, null, 2));
+
+    // Reload rooms in memory
+    this.config.rooms = rooms.map((room) => recordToRoom(room));
+
+    this.addLog("db-room", "AES key di-generate ulang", `${rooms[index].room_name}: ${aes_key}`);
+    return { aes_key, ...this.snapshot() };
+  }
+
+  // ========== End CRUD Methods ==========
 
   connectMqtt() {
     if (this.client) {
@@ -1259,29 +1371,6 @@ export class SmartHomeBackend {
     const ackMatch = topicName.match(/state\/ack\/([^/]+)$/);
     const topicRoom = this.roomFromTopic(topicName);
 
-    if (topicName.startsWith(`${PROVISIONING_ROOT}/`)) {
-      let data = {};
-      try {
-        data = JSON.parse(payload);
-      } catch {
-        data = {};
-      }
-      const topicMac = gatewayMacFromProvisioningTopic(topicName);
-      const payloadMac = normalizeGatewayMac(data.mac || data.gateway_mac);
-      const mac = payloadMac || topicMac;
-      if (mac) {
-        this.registerGateway({
-          mac,
-          name: data.name,
-          ip: data.ip,
-          firmware: data.firmware || data.fw,
-          status: data.status || "unassigned",
-          configured: data.configured,
-        }).catch((error) => this.addLog("error", "Provisioning announce gagal", error.message));
-      }
-      return;
-    }
-
     try {
       const data = JSON.parse(payload);
       if (topicRoom && topicName.endsWith("/state/gateway/heartbeat")) {
@@ -1305,26 +1394,81 @@ export class SmartHomeBackend {
         };
         return;
       }
-      if (topicRoom && topicRoom.id !== this.config.selectedRoomId) return;
+      // Only filter non-selected room for non-lamp messages (keep lamp updates from all rooms)
+      if (topicRoom && topicRoom.id !== this.config.selectedRoomId && !lampMatch && !groupMatch && !mapMatch) return;
+
       if (ackMatch && data.cmd_id) {
         this.commandAcks[data.cmd_id] = { ...(this.commandAcks[data.cmd_id] || {}), stage: data.stage, ok: Boolean(data.ok), message: data.message, at: Date.now() };
         return;
       }
       if (topicName.endsWith("/state/lamp/catalog") && Array.isArray(data.lamps)) {
         this.applyGatewayLampCatalog(data.lamps);
+        // Also store catalog per room for future use
+        if (topicRoom) {
+          this.roomLampStates[topicRoom.id] = this.roomLampStates[topicRoom.id] || {};
+          data.lamps.forEach(lamp => {
+            this.roomLampStates[topicRoom.id][lamp.id] = {
+              value: Number(lamp.value ?? 0),
+              name: lamp.name,
+              alias: lamp.alias,
+            };
+          });
+        }
         return;
       }
       if (lampMatch) {
         const id = Number(lampMatch[1]);
-        this.lamps = this.lamps.map((lamp) => (lamp.id === id ? { ...lamp, name: data.name ?? lamp.name, alias: data.alias ?? lamp.alias, value: Number(data.value ?? lamp.value) } : lamp));
+        const value = Number(data.value ?? 0);
+        const name = data.name;
+        const alias = data.alias;
+
+        // Store lamp state per room
+        if (topicRoom) {
+          this.roomLampStates[topicRoom.id] = this.roomLampStates[topicRoom.id] || {};
+          this.roomLampStates[topicRoom.id][id] = { value, name, alias, received_at: Date.now() };
+        }
+
+        // Update main lamps array only if this is from the selected room
+        if (topicRoom && topicRoom.id === this.config.selectedRoomId) {
+          this.lamps = this.lamps.map((lamp) => (lamp.id === id ? { ...lamp, name: name ?? lamp.name, alias: alias ?? lamp.alias, value } : lamp));
+        }
       }
       if (groupMatch) {
         const group = Number(groupMatch[1]);
-        this.lamps = this.lamps.map((lamp) => (lamp.group === group ? { ...lamp, value: Number(data.value ?? lamp.value) } : lamp));
+        const value = Number(data.value ?? 0);
+
+        // Store group state per room
+        if (topicRoom) {
+          this.roomLampStates[topicRoom.id] = this.roomLampStates[topicRoom.id] || {};
+          // Store group value with special key
+          this.roomLampStates[topicRoom.id][`group_${group}`] = { value, received_at: Date.now() };
+        }
+
+        // Update main lamps array only if this is from the selected room
+        if (topicRoom && topicRoom.id === this.config.selectedRoomId) {
+          this.lamps = this.lamps.map((lamp) => (lamp.group === group ? { ...lamp, value } : lamp));
+        }
       }
       if (mapMatch) {
         const id = Number(mapMatch[1]);
         const assigned = Boolean(data.assigned ?? data.mapped ?? data.role);
+        const value = Number(data.state ?? 0);
+
+        // Store map state per room
+        if (topicRoom) {
+          this.roomLampStates[topicRoom.id] = this.roomLampStates[topicRoom.id] || {};
+          this.roomLampStates[topicRoom.id][id] = {
+            ...this.roomLampStates[topicRoom.id][id],
+            assigned,
+            role: data.role,
+            node: Number(data.node),
+            pin: Number(data.pin),
+            group: Number(data.group),
+            value,
+            received_at: Date.now(),
+          };
+        }
+
         this.lastMappingResponse = {
           ...data,
           id,
@@ -1332,21 +1476,25 @@ export class SmartHomeBackend {
           received_at: Date.now(),
           topic: topicName,
         };
-        this.lamps = this.lamps.map((lamp) =>
-          lamp.id === id
-            ? {
-              ...lamp,
-              name: data.name ?? lamp.name,
-              alias: data.alias ?? lamp.alias,
-              assigned,
-              role: data.role ?? lamp.role,
-              node: Number(data.node ?? lamp.node),
-              pin: Number(data.pin ?? lamp.pin),
-              group: Number(data.group ?? lamp.group),
-              value: Number(data.state ?? lamp.value),
-            }
-            : lamp,
-        );
+
+        // Update main lamps array only if this is from the selected room
+        if (topicRoom && topicRoom.id === this.config.selectedRoomId) {
+          this.lamps = this.lamps.map((lamp) =>
+            lamp.id === id
+              ? {
+                ...lamp,
+                name: data.name ?? lamp.name,
+                alias: data.alias ?? lamp.alias,
+                assigned,
+                role: data.role ?? lamp.role,
+                node: Number(data.node ?? lamp.node),
+                pin: Number(data.pin ?? lamp.pin),
+                group: Number(data.group ?? lamp.group),
+                value,
+              }
+              : lamp,
+          );
+        }
       }
     } catch {
       // Plain MQTT diagnostics are kept in logs only.

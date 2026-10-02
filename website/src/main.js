@@ -14,7 +14,7 @@ const STORAGE_KEY = "engineeringTus.state.v1";
 const AUTH_STORAGE_KEY = "engineeringTus.authToken.v1";
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
 const MAX_LANDING_IMAGE_BYTES = 1024 * 1024;
-const DEFAULT_BROKER_URL = "mqtt://3.238.99.3:1883";
+const DEFAULT_BROKER_URL = "mqtt://engineering:engineering2026@172.16.0.75:1883";
 const LANDING_SLIDES = [
   {
     image: "https://images.unsplash.com/photo-1486406146926-c627a92ad1ab?auto=format&fit=crop&w=1800&q=82",
@@ -61,33 +61,46 @@ const DEFAULT_LANDING_CONTENT = {
 const groups = ["Living", "Kitchen", "Balkon", "M.Bath", "M.Bed", "G.Bath", "G.Bed"];
 const roles = ["dimmer", "relay", "lcd"];
 const LAMP_DEFINITIONS = [
-  { id: 0, name: "Living Track", group: 0, alias: "LivTrack" },
-  { id: 1, name: "Living Ceiling", group: 0, alias: "LivCeil" },
-  { id: 2, name: "Living Wall", group: 0, alias: "LivWall" },
-  { id: 24, name: "Entrance", group: 0, alias: "Entrance" },
-  { id: 25, name: "Symphony Living", group: 0, alias: "SymphonyLiving" },
-  { id: 3, name: "Living Dining", group: 1, alias: "LivDine" },
-  { id: 4, name: "Kitchen Pendant", group: 1, alias: "KitPend" },
-  { id: 5, name: "Kitchen Ceiling", group: 1, alias: "KitCeil" },
-  { id: 6, name: "Kitchen Wall", group: 1, alias: "KitWall" },
-  { id: 23, name: "Living Track Dining", group: 1, alias: "LivTrackDining" },
-  { id: 7, name: "Balkon Ceiling", group: 2, alias: "BalCeil" },
-  { id: 8, name: "Balkon Storage", group: 2, alias: "BalStor" },
-  { id: 9, name: "Master Bath Ceiling", group: 3, alias: "MBathCeil" },
-  { id: 10, name: "Master Bath Wall", group: 3, alias: "MBathWall" },
-  { id: 11, name: "Master Bath Blur", group: 3, alias: "MBathBlur" },
-  { id: 12, name: "Master Bedroom Ceiling", group: 4, alias: "MBedCeil" },
-  { id: 13, name: "Master Bedroom Track", group: 4, alias: "MBedTrack" },
-  { id: 14, name: "Master Bedroom Wall", group: 4, alias: "MBedWall" },
-  { id: 15, name: "Master Bedroom Head", group: 4, alias: "MBedHead" },
-  { id: 26, name: "Symphony Master Bedroom", group: 4, alias: "SymphonyMasterBedroom" },
-  { id: 16, name: "Guest Bath Ceiling", group: 5, alias: "GBathCeil" },
-  { id: 17, name: "Guest Bath Wall", group: 5, alias: "GBathWall" },
-  { id: 18, name: "Guest Bath Blur", group: 5, alias: "GBathBlur" },
-  { id: 19, name: "Guest Bedroom Ceiling", group: 6, alias: "GBedCeil" },
-  { id: 20, name: "Guest Bedroom Track", group: 6, alias: "GBedTrack" },
-  { id: 21, name: "Guest Bedroom Wall", group: 6, alias: "GBedWall" },
-  { id: 22, name: "Guest Bedroom Head", group: 6, alias: "GBedHead" },
+  // === LIVING (Group 0) ===
+  { id: 0, name: "Entrance",               group: 0, alias: "Entrance" },
+  { id: 1, name: "Living Track",           group: 0, alias: "LivTrack" },
+  { id: 2, name: "Living Ceiling",         group: 0, alias: "LivCeil" },
+  { id: 3, name: "Living Wall",            group: 0, alias: "LivWall" },
+  { id: 4, name: "Symphony Living",        group: 0, alias: "SymphonyLiving" },
+
+  // === KITCHEN / DINING (Group 1) ===
+  { id: 5, name: "Living Dining",          group: 1, alias: "LivDine" },
+  { id: 6, name: "Kitchen Track Dining",  group: 1, alias: "KitTrackDining" },
+  { id: 7, name: "Kitchen Pendant",        group: 1, alias: "KitPend" },
+  { id: 8, name: "Kitchen Ceiling",        group: 1, alias: "KitCeil" },
+  { id: 9, name: "Kitchen Wall",           group: 1, alias: "KitWall" },
+
+  // === BALKON (Group 2) ===
+  { id: 10, name: "Balkon Ceiling",       group: 2, alias: "BalCeil" },
+  { id: 11, name: "Balkon Storage",        group: 2, alias: "BalStor" },
+
+  // === MASTER BATH (Group 3) ===
+  { id: 12, name: "Master Bath Ceiling",  group: 3, alias: "MBathCeil" },
+  { id: 13, name: "Master Bath Wall",     group: 3, alias: "MBathWall" },
+  { id: 14, name: "Master Bath Blur",     group: 3, alias: "MBathBlur" },
+
+  // === MASTER BEDROOM (Group 4) ===
+  { id: 15, name: "Master Bedroom Ceiling",  group: 4, alias: "MBedCeil" },
+  { id: 16, name: "Master Bedroom Track",    group: 4, alias: "MBedTrack" },
+  { id: 17, name: "Master Bedroom Wall",     group: 4, alias: "MBedWall" },
+  { id: 18, name: "Master Bedroom Head",     group: 4, alias: "MBedHead" },
+  { id: 19, name: "Symphony Master Bedroom", group: 4, alias: "SymphonyMasterBedroom" },
+
+  // === GUEST BATH (Group 5) ===
+  { id: 20, name: "Guest Bath Ceiling",   group: 5, alias: "GBathCeil" },
+  { id: 21, name: "Guest Bath Wall",      group: 5, alias: "GBathWall" },
+  { id: 22, name: "Guest Bath Blur",      group: 5, alias: "GBathBlur" },
+
+  // === GUEST BEDROOM (Group 6) ===
+  { id: 23, name: "Guest Bedroom Ceiling", group: 6, alias: "GBedCeil" },
+  { id: 24, name: "Guest Bedroom Track",   group: 6, alias: "GBedTrack" },
+  { id: 25, name: "Guest Bedroom Wall",    group: 6, alias: "GBedWall" },
+  { id: 26, name: "Guest Bedroom Head",    group: 6, alias: "GBedHead" },
   { id: 27, name: "Symphony Guest Bedroom", group: 6, alias: "SymphonyGuestBedroom" },
 ];
 
@@ -100,6 +113,7 @@ const defaultState = {
   selectedRoomId: "",
   brokerUrl: DEFAULT_BROKER_URL,
   rooms: [],
+  dbRooms: [], // Local room database from rooms.json
   lamps: createDefaultLamps(),
   rf: Array.from({ length: 8 }, (_, slot) => ({
     slot,
@@ -134,6 +148,7 @@ const defaultState = {
     nextion_b: "",
   },
   roomPresence: {},
+  roomLampStates: {}, // Store lamp states per room: { roomId: { lampId: { value, name, alias } } }
   landingContent: DEFAULT_LANDING_CONTENT,
   electricityRooms: [],
   liveControl: {
@@ -162,6 +177,42 @@ let state = loadState();
 localStorage.removeItem(AUTH_STORAGE_KEY);
 let authToken = sessionStorage.getItem(AUTH_STORAGE_KEY) || "";
 let backendPollTimer = null;
+let heartbeatDisplayTimer = null;
+
+// Update heartbeat display - icon jantung berdenyut (room-specific)
+function updateHeartbeatDisplay() {
+  // Update header heartbeat icon
+  const headerHeartIcon = document.getElementById("header-heartbeat-icon");
+
+  if (headerHeartIcon) {
+    headerHeartIcon.classList.remove("heartbeat-alive", "heartbeat-pulse", "heartbeat-fresh", "heartbeat-normal", "heartbeat-medium", "heartbeat-old", "heartbeat-offline");
+
+    // Check room-specific online status
+    const room = activeRoom();
+    const roomPresence = state.roomPresence || {};
+    const selectedRoomPresence = roomPresence[room?.id];
+    const seenAt = selectedRoomPresence?.received_at || 0;
+    const GATEWAY_ONLINE_TTL_MS = 30000;
+    const isRoomOnline = room && (Date.now() - seenAt <= GATEWAY_ONLINE_TTL_MS);
+
+    if (!isRoomOnline) {
+      headerHeartIcon.classList.add("heartbeat-offline");
+    } else {
+      const age = Date.now() - seenAt;
+      const ageSec = Math.round(age / 1000);
+      headerHeartIcon.classList.add("heartbeat-alive");
+      if (ageSec > 30) {
+        headerHeartIcon.classList.add("heartbeat-old");
+      } else if (ageSec > 10) {
+        headerHeartIcon.classList.add("heartbeat-medium");
+      } else if (ageSec > 5) {
+        headerHeartIcon.classList.add("heartbeat-normal");
+      } else {
+        headerHeartIcon.classList.add("heartbeat-fresh");
+      }
+    }
+  }
+}
 
 if (authToken) {
   state.loggedIn = true;
@@ -202,7 +253,6 @@ function normalizeBrokerState(nextState) {
   const rooms = Array.isArray(nextState.rooms) ? nextState.rooms.filter((room) => !isLegacyDefaultRoom(room)) : [];
   return {
     ...nextState,
-    view: nextState.view === "mapping" ? "provisioning" : nextState.view,
     brokerUrl: normalizeBrokerUrl(nextState.brokerUrl),
     rooms: rooms.map((room) => ({
       ...room,
@@ -424,6 +474,28 @@ function mergeLampState(currentLamps = []) {
   }));
 }
 
+// Merge backend lamp state INTO existing state (preserves optimistic updates)
+function mergeBackendLampsIntoState(backendLamps = []) {
+  if (!backendLamps || !Array.isArray(backendLamps)) return;
+  const backendById = new Map(backendLamps.map((lamp) => [Number(lamp.id), lamp]));
+  state.lamps = state.lamps.map((lamp) => {
+    const backend = backendById.get(lamp.id);
+    if (!backend) return lamp;
+    return {
+      ...lamp,
+      name: backend.name ?? lamp.name,
+      alias: backend.alias ?? lamp.alias,
+      group: backend.group ?? lamp.group,
+      // Note: backend may send "state" (catalog) or "value" (individual update)
+      value: (backend.value ?? backend.state) ?? lamp.value,
+      assigned: backend.assigned ?? lamp.assigned,
+      role: backend.role ?? lamp.role,
+      node: backend.node ?? lamp.node,
+      pin: backend.pin ?? lamp.pin,
+    };
+  });
+}
+
 function applyGatewayLampCatalog(items = []) {
   const currentById = new Map(state.lamps.map((lamp) => [Number(lamp.id), lamp]));
   const nextLamps = items
@@ -494,11 +566,13 @@ function findLampByKey(value) {
 }
 
 function roomSlug(name) {
-  return name
+  const cleaned = (name || "room")
     .toLowerCase()
+    .replace(/^room[-_]*/i, "")  // Strip "room-" or "room_" prefix
     .replace(/[\s_-]+/g, "-")
     .replace(/[^a-z0-9-]/g, "")
-    .replace(/^-+|-+$/g, "");
+    .replace(/^-+|-+$/g, "") || "room";
+  return cleaned;
 }
 
 function activeRoom() {
@@ -547,6 +621,25 @@ function isSameLampKey(left, right) {
   return keys.includes(String(right ?? ""));
 }
 
+function updateLampStatusGrid() {
+  const grid = document.querySelector(".status-lamp-grid");
+  if (!grid) return;
+  state.lamps.forEach((lamp, index) => {
+    const box = grid.querySelectorAll(".lamp-status-box")[index];
+    if (!box) return;
+    const isActive = lamp.value > 0;
+    // Update active class
+    if (isActive) box.classList.add("active");
+    else box.classList.remove("active");
+    // Update chip text and style
+    const chip = box.querySelector(".chip");
+    if (chip) {
+      chip.textContent = isActive ? "ON" : "OFF";
+      chip.className = `chip ${isActive ? "chip-ok" : "chip-neutral"}`;
+    }
+  });
+}
+
 function applyBackendState(data = {}, options = {}) {
   if (data.connection) state.connection = data.connection;
   if (data.database) {
@@ -557,8 +650,15 @@ function applyBackendState(data = {}, options = {}) {
     if (Array.isArray(data.rooms)) state.rooms = data.rooms;
     if (data.selectedRoomId) state.selectedRoomId = data.selectedRoomId;
     if (data.brokerUrl) state.brokerUrl = normalizeBrokerUrl(data.brokerUrl);
-    if (Array.isArray(data.lamps)) state.lamps = mergeLampState(data.lamps);
     if (Array.isArray(data.rf)) state.rf = data.rf;
+  }
+  // Always update lamps from backend (both foreground and background sync)
+  // Use mergeBackendLampsIntoState to preserve optimistic updates
+  if (Array.isArray(data.lamps)) {
+    const hadLamps = state.lamps.length > 0;
+    mergeBackendLampsIntoState(data.lamps);
+    // Update UI immediately if lamps were updated
+    if (hadLamps) updateLampStatusGrid();
   }
   if (Array.isArray(data.gateways)) state.gateways = data.gateways;
   if (Array.isArray(data.logs)) state.logs = data.logs;
@@ -567,6 +667,7 @@ function applyBackendState(data = {}, options = {}) {
   if (data.lastOtaStatus) state.lastOtaStatus = data.lastOtaStatus;
   if (data.lastMappingResponse) applyMappingResponse(data.lastMappingResponse);
   if (data.roomPresence) state.roomPresence = data.roomPresence;
+  if (data.roomLampStates) state.roomLampStates = data.roomLampStates;
   if (data.landing) state.landingContent = normalizeLandingContent(data.landing);
   if (data.electricityRooms) state.electricityRooms = normalizeElectricityRooms(data.electricityRooms);
   saveState();
@@ -607,36 +708,6 @@ function gatewaySeenLabel(gateway) {
   const age = Math.max(0, Math.round((Date.now() - new Date(gateway.last_seen_at).getTime()) / 1000));
   if (!Number.isFinite(age)) return "belum pernah terlihat";
   return age < 60 ? `${age}s lalu` : `${Math.round(age / 60)}m lalu`;
-}
-
-function renderGatewayOptions() {
-  const options = state.gateways
-    .filter(gatewayIsProvisionable)
-    .map((gateway) => `<option value="${gateway.mac}">${gateway.name || gateway.mac} - ${gateway.status || "terdeteksi"}</option>`)
-    .join("");
-  return options || `<option value="">Belum ada gateway</option>`;
-}
-
-function renderGatewayStatusList() {
-  if (!state.gateways.length) {
-    return `<p class="helper-text">Gateway akan muncul otomatis dari provisioning announce, atau bisa didaftarkan manual.</p>`;
-  }
-  return state.gateways
-    .map((gateway) => `<div><strong>${gateway.name || gateway.mac}</strong><small>${gateway.mac} - ${gateway.status || "unassigned"} - ${gatewaySeenLabel(gateway)}</small><code>${gateway.assigned_room_id || "unassigned"}</code><button class="btn-secondary" type="button" data-delete-gateway="${gateway.mac}">${icon("delete")}Hapus</button></div>`)
-    .join("");
-}
-
-function updateProvisioningGatewayDom() {
-  if (state.view !== "provisioning") return;
-  const select = document.querySelector("[data-gateway-select]");
-  const list = document.querySelector("[data-gateway-list]");
-  if (select) select.innerHTML = renderGatewayOptions();
-  if (list) {
-    list.innerHTML = renderGatewayStatusList();
-    list.querySelectorAll("[data-delete-gateway]").forEach((button) => {
-      button.addEventListener("click", () => deleteProvisioningGateway(button.dataset.deleteGateway));
-    });
-  }
 }
 
 function isAdmin() {
@@ -866,7 +937,25 @@ async function saveLandingContentFromForm(form) {
 function startBackendPolling() {
   if (backendPollTimer || !authToken) return;
   // Background polling updates cached live state only. It must not recreate the UI.
-  backendPollTimer = setInterval(() => syncStateFromBackend({ background: true }), 5000);
+  // Reduced from 3000ms to 500ms for faster real-time updates
+  backendPollTimer = setInterval(() => syncStateFromBackend({ background: true }), 500);
+
+  // Also start heartbeat display timer for pulsing animation
+  if (!heartbeatDisplayTimer) {
+    updateHeartbeatDisplay();
+    heartbeatDisplayTimer = setInterval(updateHeartbeatDisplay, 100);
+  }
+}
+
+function stopBackendPolling() {
+  if (backendPollTimer) {
+    clearInterval(backendPollTimer);
+    backendPollTimer = null;
+  }
+  if (heartbeatDisplayTimer) {
+    clearInterval(heartbeatDisplayTimer);
+    heartbeatDisplayTimer = null;
+  }
 }
 
 async function publish(path, payload = "", options = {}) {
@@ -876,8 +965,18 @@ async function publish(path, payload = "", options = {}) {
       method: "POST",
       body: JSON.stringify({ path, payload, options }),
     });
-    applyBackendState(result.state ?? result);
-    render();
+    // Don't apply backend state here - optimistic update already set the correct state
+    // The real state update will come from polling when hardware sends feedback
+    // Only update logs and command acks that are not covered by optimistic updates
+    if (result.state) {
+      if (Array.isArray(result.state.logs)) {
+        state.logs = result.state.logs;
+      }
+      if (result.state.commandAcks) {
+        state.commandAcks = result.state.commandAcks;
+      }
+    }
+    saveState();
     return result.cmdId;
   } catch (error) {
     addLog("backend-error", "Command gagal dikirim", error.message);
@@ -890,11 +989,13 @@ function setLamp(id, value) {
   const selected = state.lamps.find((lamp) => lamp.id === id);
   const lampTopicKey = selected?.alias || selected?.name || String(id);
   state.lamps = state.lamps.map((lamp) => (lamp.id === id ? { ...lamp, value } : lamp));
+  updateLampStatusGrid();
   publish(`cmd/lamp/${lampTopicKey}/set`, { value });
 }
 
 function setGroup(groupId, value) {
   state.lamps = state.lamps.map((lamp) => (lamp.group === groupId ? { ...lamp, value } : lamp));
+  updateLampStatusGrid();
   publish(`cmd/group/${groupId}/set`, { value });
 }
 
@@ -922,14 +1023,12 @@ async function updateRoomFromForm() {
   const currentRoom = activeRoom();
   if (!currentRoom) return;
   const slug = roomSlug(data.room_name);
-  const siteId = data.site_id || currentRoom.site_id || "site-a";
-  const floorId = data.floor_id || currentRoom.floor_id || "floor-01";
   const roomId = data.room_id || currentRoom.room_id || slug;
-  const baseTopic = `engineeringtus/${roomSlug(siteId)}/${roomSlug(floorId)}/${roomSlug(roomId)}`;
+  const baseTopic = `wrart/${roomSlug(roomId)}`;
   const room = {
     ...currentRoom,
-    site_id: siteId,
-    floor_id: floorId,
+    site_id: "wrart",
+    floor_id: "wrart",
     room_id: roomId,
     room_name: data.room_name,
     room_slug: slug,
@@ -983,16 +1082,24 @@ async function saveRoomToPocketBase() {
 async function loadRoomsFromPocketBase() {
   try {
     state.pbStatus = "syncing";
-    render();
-    await syncStateFromBackend({ background: false });
+    dbRoomPage = 1;
+    dbRoomOriginal = [];
+    dbRoomSearchQuery = "";
+
+    // Only load local room database from rooms.json
+    const dbResult = await apiRequest("/rooms");
+    state.dbRooms = (dbResult.rooms || []).sort((a, b) =>
+      String(a.room_name || "").localeCompare(String(b.room_name || ""), undefined, { numeric: true })
+    );
+    dbRoomLoaded = true;
     state.pbStatus = "synced";
-    addLog("backend", "Rooms loaded from backend");
+    addLog("backend", `Room database loaded: ${state.dbRooms.length} rooms`);
+    render();
   } catch (error) {
     state.pbStatus = "local";
-    addLog("error", "Backend load failed", error.message);
+    addLog("error", "Failed to load room database", error.message);
+    render();
   }
-  saveState();
-  render();
 }
 
 async function loadUsers() {
@@ -1007,6 +1114,126 @@ async function loadUsers() {
     render();
   }
 }
+
+// ========== Room Database CRUD Functions ==========
+
+let pendingDeleteRoom = null;
+
+function openRoomModal(room = null) {
+  const modal = document.getElementById("room-modal");
+  const title = document.getElementById("room-modal-title");
+  const originalName = document.getElementById("room-original-name");
+  const nameInput = document.getElementById("room-name");
+  const shortInput = document.getElementById("room-short");
+  const meterIdInput = document.getElementById("room-meter-id");
+
+  if (room) {
+    title.textContent = "Edit Room";
+    originalName.value = room.room_name;
+    nameInput.value = room.room_name || "";
+    shortInput.value = room.room_short || "";
+    meterIdInput.value = room.meter_id || "";
+  } else {
+    title.textContent = "Tambah Room";
+    originalName.value = "";
+    nameInput.value = "";
+    shortInput.value = "";
+    meterIdInput.value = "";
+  }
+
+  modal.classList.remove("hidden");
+  nameInput.focus();
+}
+
+function openDeleteModal(roomName) {
+  pendingDeleteRoom = roomName;
+  document.getElementById("delete-room-name").textContent = roomName;
+  document.getElementById("delete-modal").classList.remove("hidden");
+}
+
+function closeModals() {
+  document.querySelectorAll(".modal").forEach(m => m.classList.add("hidden"));
+  pendingDeleteRoom = null;
+}
+
+async function saveRoomFromModal() {
+  const originalName = document.getElementById("room-original-name").value;
+  const roomName = document.getElementById("room-name").value.trim();
+  const roomShort = document.getElementById("room-short").value.trim();
+  const meterId = document.getElementById("room-meter-id").value.trim();
+
+  if (!roomName) {
+    addLog("error", "Nama room wajib diisi");
+    render();
+    return;
+  }
+
+  // For new room, AES is auto-generated
+  // For update, AES key is optional (leave empty to keep existing)
+  const payload = {
+    room_name: roomName,
+    room_short: roomShort,
+    meter_id: meterId,
+  };
+
+  try {
+    let url = "/rooms";
+    let method = "POST";
+
+    if (originalName) {
+      url = `/rooms/${encodeURIComponent(originalName)}`;
+      method = "PUT";
+    }
+
+    const result = await apiRequest(url, {
+      method,
+      body: JSON.stringify(payload),
+    });
+
+    applyBackendState(result);
+    addLog("room", originalName ? "Room diupdate" : "Room dibuat", roomName);
+    closeModals();
+    await loadRoomsFromPocketBase();
+  } catch (error) {
+    addLog("error", "Gagal menyimpan room", error.message);
+    render();
+  }
+}
+
+async function confirmDeleteRoom() {
+  if (!pendingDeleteRoom) return;
+
+  try {
+    applyBackendState(await apiRequest(`/rooms/${encodeURIComponent(pendingDeleteRoom)}`, {
+      method: "DELETE",
+    }));
+
+    addLog("room", "Room dihapus", pendingDeleteRoom);
+    closeModals();
+    await loadRoomsFromPocketBase();
+  } catch (error) {
+    addLog("error", "Gagal menghapus room", error.message);
+    render();
+  }
+}
+
+async function regenerateRoomAes(roomName) {
+  if (!roomName) return;
+
+  try {
+    const result = await apiRequest(`/rooms/${encodeURIComponent(roomName)}/regenerate-aes`, {
+      method: "POST",
+    });
+
+    addLog("room", "AES key di-generate ulang", `${roomName}: ${result.aes_key}`);
+    await loadRoomsFromPocketBase();
+  } catch (error) {
+    addLog("error", "Gagal generate AES", error.message);
+    render();
+  }
+}
+
+// ========== End Room CRUD Functions ==========
 
 async function saveUserFromForm(form) {
   const data = Object.fromEntries(new FormData(form));
@@ -1440,7 +1667,7 @@ async function deleteUserAccount(id) {
 async function createProvisioningRoom(form) {
   const data = Object.fromEntries(new FormData(form));
   try {
-    applyBackendState(await apiRequest("/provisioning/rooms", {
+    applyBackendState(await apiRequest("/rooms", {
       method: "POST",
       body: JSON.stringify(data),
     }));
@@ -1452,42 +1679,13 @@ async function createProvisioningRoom(form) {
   }
 }
 
-async function registerProvisioningGateway(form) {
-  const data = Object.fromEntries(new FormData(form));
-  try {
-    applyBackendState(await apiRequest("/provisioning/gateways", {
-      method: "POST",
-      body: JSON.stringify(data),
-    }));
-    addLog("provisioning", "Gateway didaftarkan", data.mac);
-    render();
-  } catch (error) {
-    addLog("provisioning-error", "Gateway gagal didaftarkan", error.message);
-    render();
-  }
-}
-
-async function assignProvisioningGateway(form) {
-  const data = Object.fromEntries(new FormData(form));
-  try {
-    applyBackendState(await apiRequest("/provisioning/assign", {
-      method: "POST",
-      body: JSON.stringify(data),
-    }));
-    addLog("provisioning", "Gateway assigned", `${data.mac} -> ${data.room_id}`);
-    render();
-  } catch (error) {
-    addLog("provisioning-error", "Assign gateway gagal", error.message);
-    render();
-  }
-}
-
 async function selectProvisioningRoom(roomId) {
   try {
-    applyBackendState(await apiRequest("/rooms/select", {
+    const result = await apiRequest("/rooms/select", {
       method: "POST",
       body: JSON.stringify({ room_id: roomId }),
-    }));
+    });
+    applyBackendState(result);
     addLog("room", "Room target mapping diganti", roomId);
     render();
   } catch (error) {
@@ -1499,23 +1697,11 @@ async function selectProvisioningRoom(roomId) {
 async function deleteProvisioningRoom(roomId) {
   if (!window.confirm("Hapus room ini dari database?")) return;
   try {
-    applyBackendState(await apiRequest(`/provisioning/rooms/${encodeURIComponent(roomId)}`, { method: "DELETE" }));
+    applyBackendState(await apiRequest(`/rooms/${encodeURIComponent(roomId)}`, { method: "DELETE" }));
     addLog("room-db", "Room dihapus", roomId);
     render();
   } catch (error) {
     addLog("room-db-error", "Hapus room gagal", error.message);
-    render();
-  }
-}
-
-async function deleteProvisioningGateway(mac) {
-  if (!window.confirm("Hapus gateway ini dari database?")) return;
-  try {
-    applyBackendState(await apiRequest(`/provisioning/gateways/${encodeURIComponent(mac)}`, { method: "DELETE" }));
-    addLog("provisioning", "Gateway dihapus", mac);
-    render();
-  } catch (error) {
-    addLog("provisioning-error", "Hapus gateway gagal", error.message);
     render();
   }
 }
@@ -1526,6 +1712,31 @@ function icon(name, fill = false) {
 
 function chip(label, tone = "neutral") {
   return `<span class="chip chip-${tone}">${label}</span>`;
+}
+
+function searchableRoomSelect(name, selectedId, rooms, extraClass = "") {
+  const selectedRoom = rooms.find(r => r.id === selectedId);
+  const displayName = selectedRoom ? selectedRoom.room_name : "Pilih Room...";
+  return `
+    <div class="searchable-select ${extraClass}" data-searchable-select>
+      <div class="searchable-select-trigger" data-trigger>
+        <span class="searchable-select-value" data-value>${displayName}</span>
+        <span class="searchable-select-arrow">${icon("expand_more")}</span>
+      </div>
+      <div class="searchable-select-dropdown" data-dropdown hidden>
+        <input type="text" class="searchable-select-search" placeholder="Cari room..." data-search>
+        <div class="searchable-select-list" data-list>
+          ${rooms.map(room => `
+            <div class="searchable-select-option ${room.id === selectedId ? 'selected' : ''}"
+                 data-id="${room.id}" data-name="${room.room_name}">
+              <span>${room.room_name}</span>
+              <span class="searchable-select-check">${icon("check")}</span>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    </div>
+  `;
 }
 
 function brandLogo(extraClass = "") {
@@ -2205,64 +2416,208 @@ function renderElectricityAdmin() {
   );
 }
 
+// Room database pagination state
+let dbRoomPage = 1;
+const dbRoomPageSize = 25;
+let dbRoomOriginal = []; // Store original rooms for search
+let dbRoomSearchQuery = "";
+let dbRoomLoaded = false;
+
+function updateRoomTable() {
+  const admin = isAdmin();
+  const totalPages = Math.ceil(state.dbRooms.length / dbRoomPageSize);
+  const startIdx = (dbRoomPage - 1) * dbRoomPageSize;
+  const paginatedRooms = state.dbRooms.slice(startIdx, startIdx + dbRoomPageSize);
+
+  // Update counter
+  const counter = document.querySelector(".panel-subtle");
+  if (counter) {
+    counter.textContent = `${state.dbRooms.length} rooms (${startIdx + 1}-${Math.min(startIdx + dbRoomPageSize, state.dbRooms.length)})`;
+  }
+
+  // Update table body
+  const tbody = document.querySelector(".room-table tbody");
+  if (tbody) {
+    if (paginatedRooms.length) {
+      tbody.innerHTML = paginatedRooms.map((room, idx) => `
+        <tr>
+          <td>${startIdx + idx + 1}</td>
+          <td class="room-name-cell"><strong>${room.room_name}</strong></td>
+          <td><code>${room.room_short || "-"}</code></td>
+          <td><code>${room.meter_id || "-"}</code></td>
+          <td><code class="aes-display">${room.aes_key || "-"}</code></td>
+          <td class="action-cell">
+            <button class="icon-btn small" type="button" data-action="copy-aes" data-aes="${room.aes_key || ""}" title="Copy AES">${icon("content_copy")}</button>
+            <button class="icon-btn small" type="button" data-action="regenerate-aes" data-room-name="${room.room_name}" title="Regen AES">${icon("refresh")}</button>
+            ${admin ? `<button class="icon-btn small" type="button" data-action="edit-room" data-room-name="${room.room_name}" data-room-short="${room.room_short || ""}" data-meter-id="${room.meter_id || ""}" data-aes-key="${room.aes_key || ""}" title="Edit">${icon("edit")}</button>` : ""}
+            ${admin ? `<button class="icon-btn small danger" type="button" data-action="delete-room" data-room-name="${room.room_name}" title="Hapus">${icon("delete")}</button>` : ""}
+          </td>
+        </tr>
+      `).join("");
+    } else {
+      tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">Tidak ada room.</td></tr>`;
+    }
+  }
+
+  // Update pagination
+  const pagination = document.querySelector(".pagination-bar");
+  if (pagination) {
+    if (totalPages > 1) {
+      pagination.innerHTML = `
+        <button class="btn-secondary small" type="button" data-action="dbroom-first" ${dbRoomPage <= 1 ? 'disabled' : ''}>${icon("first_page")}</button>
+        <button class="btn-secondary small" type="button" data-action="dbroom-prev" ${dbRoomPage <= 1 ? 'disabled' : ''}>${icon("chevron_left")}</button>
+        <span class="pagination-text">${dbRoomPage} / ${totalPages}</span>
+        <button class="btn-secondary small" type="button" data-action="dbroom-next" ${dbRoomPage >= totalPages ? 'disabled' : ''}>${icon("chevron_right")}</button>
+        <button class="btn-secondary small" type="button" data-action="dbroom-last" ${dbRoomPage >= totalPages ? 'disabled' : ''}>${icon("last_page")}</button>
+      `;
+    } else {
+      pagination.innerHTML = "";
+    }
+  }
+}
+
 function renderRoomDatabase() {
-  const sortedRooms = [...state.rooms].sort((a, b) => String(a.room_name || "").localeCompare(String(b.room_name || "")));
+  const admin = isAdmin();
+  const totalPages = Math.ceil(state.dbRooms.length / dbRoomPageSize);
+  const startIdx = (dbRoomPage - 1) * dbRoomPageSize;
+  const paginatedRooms = state.dbRooms.slice(startIdx, startIdx + dbRoomPageSize);
+
+  // Show loading state if not loaded
+  if (!dbRoomLoaded && state.dbRooms.length === 0) {
+    return renderShell(
+      `
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <p class="label">Database</p>
+            <h2>Daftar Room</h2>
+          </div>
+          <button class="btn-secondary" type="button" data-action="load-rooms">${icon("sync")}Muat Data</button>
+        </div>
+        <p class="text-muted" style="padding:2rem;text-align:center;">
+          Tekan tombol "Muat Data" untuk memuat database room.
+        </p>
+      </section>
+      `,
+      "Database Room",
+      "Database semua ruangan dengan meter ID dan AES key.",
+    );
+  }
+
   return renderShell(
     `
-      <section class="grid grid-cols-1 gap-6 xl:grid-cols-12">
-        <form class="panel xl:col-span-4" data-provision-room-form>
-          <div class="panel-head"><div><p class="label">Create</p><h2>Room Baru</h2></div></div>
-          <div class="space-y-4">
-            <label class="field-label">Site ID<input class="input" name="site_id" value="site-a" placeholder="hotel-a"></label>
-            <label class="field-label">Floor ID<input class="input" name="floor_id" value="floor-01" placeholder="floor-03"></label>
-            <label class="field-label">Room ID<input class="input" name="room_id" placeholder="room-301"></label>
-            <label class="field-label">Room Name<input class="input" name="room_name" placeholder="Room 301"></label>
-            <label class="field-label">Broker<input class="input" name="broker_url" value="${state.brokerUrl}"></label>
-            <button class="btn-primary w-full" type="submit">${icon("add_home")}Create Room</button>
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <p class="label">Database</p>
+            <h2>Daftar Room</h2>
+            <p class="panel-subtle">${state.dbRooms.length} rooms (${startIdx + 1}-${Math.min(startIdx + dbRoomPageSize, state.dbRooms.length)})</p>
           </div>
-        </form>
-        <section class="panel xl:col-span-8">
-          <div class="panel-head"><div><p class="label">Database</p><h2>Semua Room</h2></div><button class="btn-secondary" type="button" data-load-pb>${icon("cloud_download")}Refresh</button></div>
-          <div class="room-db-grid">
-            ${
-              sortedRooms.length
-                ? sortedRooms
-                    .map(
-                      (room) => `
-                        <article class="room-db-card ${room.online ? "online" : ""}">
-                          <div class="room-db-card-head">
-                            <div>
-                              <h3>${room.room_name}</h3>
-                              <p>${room.site_id || "-"} / ${room.floor_id || "-"} / ${room.room_id || "-"}</p>
-                            </div>
-                            <div class="flex flex-wrap justify-end gap-2">
-                              ${chip(room.online ? "online" : "offline", room.online ? "ok" : "neutral")}
-                              ${chip(room.aes_key ? "AES generated" : "AES kosong", room.aes_key ? "ok" : "warn")}
-                            </div>
-                          </div>
-                          <div class="room-db-meta">
-                            <span>Base Topic</span><code>${room.base_topic || "-"}</code>
-                            <span>Gateway Topic</span><code>${room.gateway_topic || "-"}</code>
-                            <span>AES Key</span><code>${room.aes_key || "Belum generate"}</code>
-                            <span>Last Seen</span><code>${room.last_seen_at || "Belum ada heartbeat"}</code>
-                            <span>Broker</span><code>${room.broker_url || "-"}</code>
-                          </div>
-                          <div class="form-actions">
-                            <button class="btn-secondary" type="button" data-edit-room="${room.id}">${icon("edit")}Edit</button>
-                            <button class="btn-secondary" type="button" data-delete-room="${room.id}">${icon("delete")}Delete</button>
-                          </div>
-                        </article>
-                      `,
-                    )
-                    .join("")
-                : `<div class="empty-state">${icon("meeting_room")}Belum ada room.</div>`
-            }
+          <div class="flex gap-2">
+            ${admin ? `<button class="btn-primary" type="button" data-action="add-room">${icon("add")}Tambah</button>` : ""}
+            <button class="btn-secondary" type="button" data-action="load-rooms">${icon("sync")}Refresh</button>
           </div>
-        </section>
+        </div>
+
+        <div class="room-list-toolbar">
+          <input class="input" type="text" id="room-search" placeholder="Cari room..." data-action="room-search" value="${dbRoomSearchQuery}">
+        </div>
+
+        <div class="room-table-container">
+          <table class="room-table">
+            <thead>
+              <tr>
+                <th>No</th>
+                <th>Room</th>
+                <th>Room Short</th>
+                <th>Meter ID</th>
+                <th>AES Key</th>
+                <th>Aksi</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${
+                paginatedRooms.length
+                  ? paginatedRooms.map((room, idx) => `
+                    <tr>
+                      <td>${startIdx + idx + 1}</td>
+                      <td class="room-name-cell"><strong>${room.room_name}</strong></td>
+                      <td><code>${room.room_short || "-"}</code></td>
+                      <td><code>${room.meter_id || "-"}</code></td>
+                      <td><code class="aes-display">${room.aes_key || "-"}</code></td>
+                      <td class="action-cell">
+                        <button class="icon-btn small" type="button" data-action="copy-aes" data-aes="${room.aes_key || ""}" title="Copy AES">${icon("content_copy")}</button>
+                        <button class="icon-btn small" type="button" data-action="regenerate-aes" data-room-name="${room.room_name}" title="Regen AES">${icon("refresh")}</button>
+                        ${admin ? `<button class="icon-btn small" type="button" data-action="edit-room" data-room-name="${room.room_name}" data-room-short="${room.room_short || ""}" data-meter-id="${room.meter_id || ""}" data-aes-key="${room.aes_key || ""}" title="Edit">${icon("edit")}</button>` : ""}
+                        ${admin ? `<button class="icon-btn small danger" type="button" data-action="delete-room" data-room-name="${room.room_name}" title="Hapus">${icon("delete")}</button>` : ""}
+                      </td>
+                    </tr>
+                  `).join("")
+                  : `<tr><td colspan="6" class="empty-cell">Tidak ada room.</td></tr>`
+              }
+            </tbody>
+          </table>
+        </div>
+
+        ${totalPages > 1 ? `
+        <div class="pagination-bar">
+          <button class="btn-secondary small" type="button" data-action="dbroom-first" ${dbRoomPage <= 1 ? 'disabled' : ''}>${icon("first_page")}</button>
+          <button class="btn-secondary small" type="button" data-action="dbroom-prev" ${dbRoomPage <= 1 ? 'disabled' : ''}>${icon("chevron_left")}</button>
+          <span class="pagination-text">${dbRoomPage} / ${totalPages}</span>
+          <button class="btn-secondary small" type="button" data-action="dbroom-next" ${dbRoomPage >= totalPages ? 'disabled' : ''}>${icon("chevron_right")}</button>
+          <button class="btn-secondary small" type="button" data-action="dbroom-last" ${dbRoomPage >= totalPages ? 'disabled' : ''}>${icon("last_page")}</button>
+        </div>
+        ` : ''}
       </section>
+
+      <!-- Modal Add/Edit Room -->
+      <div id="room-modal" class="modal hidden">
+        <div class="modal-backdrop" data-action="close-modal"></div>
+        <div class="modal-content">
+          <div class="modal-header">
+            <h3 id="room-modal-title">Tambah Room</h3>
+            <button class="icon-btn" type="button" data-action="close-modal">${icon("close")}</button>
+          </div>
+          <form class="modal-body" data-action="save-room">
+            <input type="hidden" id="room-original-name" value="">
+            <label class="field-label">Nama Room
+              <input class="input" type="text" id="room-name" placeholder="Contoh: A101" required>
+            </label>
+            <label class="field-label">Room Short
+              <input class="input" type="text" id="room-short" placeholder="Contoh: 1101">
+            </label>
+            <label class="field-label">Meter ID
+              <input class="input" type="text" id="room-meter-id" placeholder="Contoh: 86271241761">
+            </label>
+            <p class="helper-text">AES Key akan di-generate otomatis (32 karakter hex)</p>
+            <div class="modal-actions">
+              <button class="btn-secondary" type="button" data-action="close-modal">Batal</button>
+              <button class="btn-primary" type="submit">Simpan</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <!-- Modal Delete Confirmation -->
+      <div id="delete-modal" class="modal hidden">
+        <div class="modal-backdrop" data-action="close-modal"></div>
+        <div class="modal-content">
+          <div class="modal-header">
+            <h3>Hapus Room</h3>
+            <button class="icon-btn" type="button" data-action="close-modal">${icon("close")}</button>
+          </div>
+          <div class="modal-body">
+            <p>Yakin hapus room <strong id="delete-room-name"></strong>?</p>
+          </div>
+          <div class="modal-actions">
+            <button class="btn-secondary" type="button" data-action="close-modal">Batal</button>
+            <button class="btn-danger" type="button" data-action="confirm-delete-room">Hapus</button>
+          </div>
+        </div>
+      </div>
     `,
     "Database Room",
-    "Database semua ruangan, status AES, dan status online dari heartbeat topic engineeringtus.",
+    "Database semua ruangan dengan meter ID dan AES key.",
   );
 }
 
@@ -2286,88 +2641,6 @@ function renderRoomTargetSelector(label = "Pilih Room untuk Subscribe/Publish", 
       <label class="field-label">${label}
         <select class="input" ${dataAttr}>${roomOptions}</select>
       </label>
-    </div>
-  `;
-}
-
-function renderInitialMappingPanel() {
-  const selectedLamp = state.lamps.find((lamp) => (lamp.alias || lamp.name) === state.selectedMappingLamp) ?? state.lamps[0];
-  const mapping = { ...defaultState.mappingDraft, ...(state.mappingDraft ?? {}) };
-  return `
-    <div class="panel xl:col-span-12">
-      <div class="panel-head"><div><p class="label">Initial Room Config</p><h2>Virtual To Physical</h2></div></div>
-      <form class="grid grid-cols-1 gap-6" data-lamp-map-form>
-        <section class="control-form compact-form">
-          <label class="field-label">Nama Lampu
-            ${lampStepper("mapping", selectedLamp?.alias || selectedLamp?.name)}
-          </label>
-          <label class="field-label">Role Node<select class="input" name="role">${roles.map((role) => `<option ${mapping.role === role ? "selected" : ""}>${role}</option>`).join("")}</select></label>
-          ${numberStepper("ID Node", "node", mapping.node ?? 1, 0, 255)}
-          ${numberStepper("Channel Node", "pin", mapping.pin ?? 0, 0, 64)}
-          <label class="field-label">Group Lampu
-            <select class="input" name="group">
-              ${groups.map((group, id) => `<option value="${id}" ${Number(mapping.group ?? 0) === id ? "selected" : ""}>${group}</option>`).join("")}
-            </select>
-          </label>
-          <div class="form-actions">
-            <button class="btn-primary" type="submit">${icon("save")}Simpan Mapping</button>
-            <button class="btn-secondary" type="button" data-get-map>${icon("download")}Load Mapping</button>
-            <button class="btn-secondary" type="button" data-clear-map>${icon("delete")}Hapus Mapping</button>
-          </div>
-          <div class="physical-inline-control">
-            <div>
-              <p class="label">Physical Test</p>
-              <strong>Kontrol channel dari kolom di atas</strong>
-            </div>
-            <div class="mapping-control-strip">
-              <div class="multi-stepper compact-multi-stepper">
-                <button class="icon-btn" type="button" data-mapping-multi-remove>${icon("remove")}</button>
-                <input class="input" name="multiPins" value="${state.mappingMultiChannels || "0,1,2,3"}" readonly>
-                <button class="icon-btn primary" type="button" data-mapping-multi-add>${icon("add")}</button>
-              </div>
-              <button class="btn-primary" type="button" data-mapping-channel-on>${icon("toggle_on")}Ch ON</button>
-              <button class="btn-secondary" type="button" data-mapping-channel-off>${icon("toggle_off")}Ch OFF</button>
-              <button class="btn-primary" type="button" data-mapping-multi-on>${icon("select_all")}Multi ON</button>
-              <button class="btn-secondary" type="button" data-mapping-multi-off>${icon("deselect")}Multi OFF</button>
-              <button class="btn-secondary" type="button" data-pair-kinetic>${icon("settings_remote")}Pairing</button>
-            </div>
-          </div>
-        </section>
-      </form>
-    </div>
-  `;
-}
-
-function renderLiveControlPanel() {
-  const live = { ...defaultState.liveControl, ...(state.liveControl ?? {}) };
-  return `
-    <div class="panel xl:col-span-12">
-      <div class="panel-head"><div><p class="label">Channel Check</p><h2>Direct Node Channel</h2></div></div>
-      <form class="grid grid-cols-1 gap-6 xl:grid-cols-2" data-live-control-form>
-        <section class="control-form compact-form">
-          <label class="field-label">Node Role<select class="input" name="role" data-live-role>${roles.slice(0, 2).map((role) => `<option ${live.role === role ? "selected" : ""}>${role}</option>`).join("")}</select></label>
-          ${numberStepper("ID Node", "node", Number(live.node ?? 1), 0, 255)}
-          ${numberStepper("Channel Node", "channel", Number(live.channel ?? 0), 0, 64)}
-          <div class="form-actions">
-            <button class="btn-primary" type="button" data-channel-on>${icon("toggle_on")}Channel ON</button>
-            <button class="btn-secondary" type="button" data-channel-off>${icon("toggle_off")}Channel OFF</button>
-          </div>
-        </section>
-        <section class="control-form compact-form">
-          <label class="field-label">Multi Channel
-            <div class="multi-stepper">
-              <button class="icon-btn" type="button" data-multi-remove>${icon("remove")}</button>
-              <input class="input" name="multiChannels" value="${live.multiChannels || "0,2"}" readonly>
-              <button class="icon-btn primary" type="button" data-multi-add>${icon("add")}</button>
-            </div>
-          </label>
-          <div class="helper-text">Gunakan untuk cek beberapa channel pada room target tanpa masuk ke konfigurasi awal.</div>
-          <div class="form-actions">
-            <button class="btn-primary" type="button" data-multi-on>${icon("toggle_on")}Multi ON</button>
-            <button class="btn-secondary" type="button" data-multi-off>${icon("toggle_off")}Multi OFF</button>
-          </div>
-        </section>
-      </form>
     </div>
   `;
 }
@@ -2462,59 +2735,6 @@ function renderOtaUpdate() {
   );
 }
 
-function renderProvisioning() {
-  if (!state.rooms.length) {
-    return renderShell(
-      `<section class="panel"><div class="panel-head"><div><p class="label">Database Room</p><h2>Belum ada room</h2></div></div><p class="helper-text">Buat room terlebih dahulu. Room akan disimpan ke PocketBase collection rooms.</p><button class="btn-primary mt-4" type="button" data-view="room-database">${icon("add_home")}Buka Database Room</button></section>`,
-      "Provisioning",
-      "Assign gateway membutuhkan room dari database.",
-    );
-  }
-  const roomOptions = state.rooms
-    .map((room) => `<option value="${room.id}">${room.room_name} - ${room.base_topic}</option>`)
-    .join("");
-
-  return renderShell(
-    `
-      <section class="grid grid-cols-1 gap-6 xl:grid-cols-12">
-        ${renderRoomTargetSelector("Pilih Room untuk konfigurasi awal")}
-        <div class="panel xl:col-span-12">
-          <div class="panel-head"><div><p class="label">Petunjuk Teknisi</p><h2>Flow Provisioning MQTT</h2></div></div>
-          <div class="provision-steps">
-            <div><strong>1. Broker wajib online</strong><span>Backend otomatis subscribe <code>engineeringtus/#</code>.</span></div>
-            <div><strong>2. Gateway terdeteksi</strong><span>Gateway provisioning langsung muncul di pilihan gateway.</span></div>
-            <div><strong>3. Pilih room database</strong><span>Room dibuat dan dikelola dari halaman Database Room.</span></div>
-            <div><strong>4. Input serial</strong><span>Teknisi input <code>set aes ...</code> manual di semua ESP32 room tersebut.</span></div>
-            <div><strong>5. Kirim Config</strong><span>Backend publish topic room ke gateway tanpa mengirim AES.</span></div>
-          </div>
-        </div>
-        <form class="panel xl:col-span-7" data-provision-assign-form>
-          <div class="panel-head"><div><p class="label">Commissioning</p><h2>Assign Gateway</h2></div></div>
-          <div class="space-y-4">
-            <label class="field-label">Gateway<select class="input" name="mac" data-gateway-select>${renderGatewayOptions()}</select></label>
-            <label class="field-label">Room<select class="input" name="room_id">${roomOptions}</select></label>
-            <button class="btn-primary w-full" type="submit">${icon("conversion_path")}Kirim Config</button>
-          </div>
-        </form>
-        <section class="panel xl:col-span-5">
-          <div class="panel-head"><div><p class="label">Room Source</p><h2>Database Room</h2></div></div>
-          <p class="helper-text">Pembuatan dan penghapusan room sekarang dipusatkan di halaman Database Room. Provisioning hanya memilih room yang sudah ada lalu mengirim config gateway.</p>
-          <button class="btn-secondary mt-4" type="button" data-view="room-database">${icon("database")}Buka Database Room</button>
-        </section>
-        <section class="panel xl:col-span-12">
-          <div class="panel-head"><div><p class="label">Gateways</p><h2>Status Gateway</h2></div></div>
-          <div class="provision-list" data-gateway-list>
-            ${renderGatewayStatusList()}
-          </div>
-        </section>
-        ${renderInitialMappingPanel()}
-      </section>
-    `,
-    "Provisioning",
-    "Assign gateway, mapping awal lampu, dan pairing kinetik untuk konfigurasi awal room.",
-  );
-}
-
 function renderShell(content, title, subtitle) {
   const nav = [
     ["landing", "home", "Home"],
@@ -2522,12 +2742,18 @@ function renderShell(content, title, subtitle) {
     ["room-database", "database", "Database Room"],
     ["electricity-admin", "bolt", "Electricity DB"],
     ...(isAdmin() ? [["tus-admin", "edit_note", "Edit Database TUS"]] : []),
-    ["provisioning", "add_home", "Provisioning"],
-    ["settings", "settings", "Room Settings"],
     ["ota", "system_update_alt", "OTA Update"],
     ...(isAdmin() ? [["accounts", "manage_accounts", "Accounts"], ["landing-content", "web_asset", "Landing Content"]] : []),
     ["logs", "receipt_long", "Logs"],
   ];
+
+  const online = state.lamps.filter((lamp) => lamp.value > 0).length;
+  const assigned = state.lamps.filter((lamp) => lamp.assigned).length;
+  const room = activeRoom();
+
+  // Page-specific top bar content
+  const pageTopBar = getPageTopBar(state.view, { online, assigned, room });
+
   return `
     <main class="min-h-screen bg-surface text-on-surface font-body lg:flex">
       <aside class="sidebar-template">
@@ -2554,8 +2780,9 @@ function renderShell(content, title, subtitle) {
             <strong>Node API</strong>
             <code>/api/state</code>
             <small>${state.currentUser?.email || "not signed in"} · ${state.currentUser?.role || "guest"}</small>
-            <small title="${escapeHtml(state.pbMessage || "")}">${escapeHtml(state.pbMessage || "")}</small>
-            ${chip(state.pbStatus, state.pbStatus === "synced" ? "ok" : "warn")}
+            <div class="mt-2">
+              <span class="chip chip-${state.connection === "online" ? "ok" : state.connection === "error" ? "bad" : "warn"}">${state.connection}</span>
+            </div>
           </div>
           <button class="side-link mt-3" data-logout>${icon("logout")}<span>Logout</span></button>
         </div>
@@ -2585,23 +2812,253 @@ function renderShell(content, title, subtitle) {
             .join("")}
         </div>
       </nav>
-      <section class="min-w-0 flex-1 lg:ml-64">
-        <header class="sticky top-0 z-30 border-b border-outline-variant bg-surface-container-lowest px-6 py-5 lg:px-8">
-          <div class="mx-auto flex max-w-container-max flex-col gap-4 md:flex-row md:items-center md:justify-between">
-            <div>
-              <h1 class="font-display text-3xl font-semibold tracking-tight">${title}</h1>
-              <p class="text-on-surface-variant">${subtitle}</p>
-            </div>
-            <div class="flex flex-wrap items-center gap-3">
-              ${chip(`Broker ${state.connection}`, state.connection === "online" ? "ok" : state.connection === "error" ? "bad" : "warn")}
-              <button class="btn-secondary" data-load-pb>${icon("cloud_download")}Load Backend</button>
-            </div>
+
+      <!-- Main Content Area -->
+      <div class="main-content-wrapper lg:ml-64">
+        <!-- Page-Specific Top Bar - STICKY on ALL pages -->
+        <div class="page-top-bar-wrapper px-4 py-3 lg:px-6 lg:py-4">
+          <div class="page-top-bar mx-auto max-w-container-max">
+            ${pageTopBar}
           </div>
-        </header>
-        <div class="mx-auto max-w-container-max p-6 lg:p-8">${content}</div>
-      </section>
+        </div>
+
+        <!-- Page Content - with top padding for visual gap from sticky header -->
+        <section class="min-w-0 flex-1 pt-4">
+          <div class="mx-auto max-w-container-max px-4 pb-6 lg:px-8 lg:pb-8">${content}</div>
+        </section>
+      </div>
     </main>
   `;
+}
+
+// Generate page-specific top bar content based on current view
+function getPageTopBar(view, { online, assigned, room }) {
+  const connection = state.connection;
+
+  // Base elements
+  // Broker: simple dot - green for online, red for offline/error (NO animation)
+  const brokerDotColor = connection === "online" ? "bg-green-500" : connection === "error" ? "bg-red-500" : "bg-gray-400";
+  const badgeDot = `<span class="inline-block w-2.5 h-2.5 rounded-full ${brokerDotColor}"></span>`;
+
+  // Heartbeat: room-specific - check if selected room has recent heartbeat (within 30 seconds)
+  const GATEWAY_ONLINE_TTL_MS = 30000; // 30 seconds
+  const roomPresence = state.roomPresence || {};
+  const selectedRoomPresence = roomPresence[room?.id];
+  const seenAt = selectedRoomPresence?.received_at || 0;
+  const isRoomOnline = room && (Date.now() - seenAt <= GATEWAY_ONLINE_TTL_MS);
+  const heartbeatIconClass = isRoomOnline ? "heartbeat-alive" : "heartbeat-offline";
+  const heartbeatIcon = `<span class="heartbeat-icon ${heartbeatIconClass}" id="header-heartbeat-icon">❤</span>`;
+
+  switch(view) {
+    case "dashboard":
+      // Smart Home page - search input, room name large, uniform buttons, clean heartbeat
+      const searchResults = state.rooms.map(r => `
+        <div class="room-search-item px-3 py-2 cursor-pointer hover:bg-gray-100 text-sm ${r.id === room?.id ? 'bg-blue-50' : ''}" data-room-id="${r.id}">
+          <span class="font-medium">${r.room_name}</span>
+          <span class="text-gray-400 text-xs ml-2">${r.room_short || r.room_id || r.room_slug}</span>
+        </div>
+      `).join('');
+
+      return `
+        <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div class="flex items-center gap-3 flex-wrap">
+            <span class="text-2xl font-bold text-gray-800" id="selected-room-name">
+              ${room?.room_short ? `${room.room_short} - ` : ""}${room?.room_name || "Pilih Ruangan"}
+            </span>
+            <div class="relative">
+              <div class="flex items-center gap-3 bg-white border border-gray-200 rounded-lg px-4 py-2">
+                <span class="text-gray-500">${icon("search")}</span>
+                <input
+                  type="text"
+                  id="room-search-input"
+                  class="border-none outline-none bg-transparent w-32 lg:w-48 text-sm"
+                  placeholder="Cari ruangan..."
+                >
+              </div>
+              <div id="room-search-dropdown" class="absolute top-full left-0 right-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-lg max-h-60 overflow-y-auto z-50 hidden">
+                ${searchResults}
+              </div>
+            </div>
+            <div class="flex items-center gap-2">
+              <button class="btn-action" data-sync>${icon("sync")}<span>Sync</span></button>
+              ${room ? `<button class="btn-action" data-view="settings">${icon("settings")}<span>Settings</span></button>` : ""}
+            </div>
+          </div>
+          <div class="flex items-center gap-4 text-sm">
+            <div class="flex items-center gap-2">
+              <span>📡</span>
+              <span class="hidden lg:inline">Broker</span>
+              ${badgeDot}
+            </div>
+            <div class="hidden md:flex items-center gap-4">
+              <div class="flex items-center gap-1">
+                <span>💡</span>
+                <span class="font-semibold">${online}/${state.lamps.length}</span>
+              </div>
+              <div class="flex items-center gap-1">
+                <span>🔗</span>
+                <span class="font-semibold">${assigned}/${state.lamps.length}</span>
+              </div>
+            </div>
+            ${heartbeatIcon}
+          </div>
+        </div>
+      `;
+
+    case "settings":
+      // Room Settings page - only accessible from Dashboard
+      return `
+        <div class="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+          <div class="flex items-center gap-3">
+            <button class="btn-action" data-view="dashboard">${icon("arrow_back")}<span>Back</span></button>
+            <span class="text-xl">⚙️</span>
+            <div>
+              <h1 class="text-lg font-bold lg:text-xl">Room Settings</h1>
+              <p class="text-xs text-gray-500 hidden lg:block">Konfigurasi ${room?.room_name || "room"}</p>
+            </div>
+          </div>
+          <div class="flex items-center gap-4 text-sm">
+            <div class="flex items-center gap-2">
+              ${badgeDot}
+              <span class="hidden lg:inline">${connection}</span>
+            </div>
+            ${room ? `<span class="text-sm text-gray-600 font-medium">${room.room_name}</span>` : ""}
+          </div>
+        </div>
+      `;
+
+    case "room-database":
+      // Room Database page
+      return `
+        <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div class="flex items-center gap-3">
+            <span class="text-xl">🗄️</span>
+            <div>
+              <h1 class="text-lg font-bold lg:text-xl">Database Room</h1>
+              <p class="text-xs text-gray-500 hidden lg:block">${state.dbRooms.length} rooms terdaftar</p>
+            </div>
+          </div>
+          <div class="flex items-center gap-4 text-sm">
+            <div class="flex items-center gap-2">
+              ${badgeDot}
+              <span class="hidden lg:inline">${connection}</span>
+            </div>
+            ${isAdmin() ? `<span class="chip chip-ok">Admin</span>` : `<span class="chip chip-neutral">User</span>`}
+          </div>
+        </div>
+      `;
+
+    case "ota":
+      // OTA Update page
+      return `
+        <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div class="flex items-center gap-3">
+            <span class="text-xl">📦</span>
+            <div>
+              <h1 class="text-lg font-bold lg:text-xl">OTA Update</h1>
+              <p class="text-xs text-gray-500 hidden lg:block">Update firmware over-the-air</p>
+            </div>
+          </div>
+          <div class="flex items-center gap-4 text-sm">
+            ${badgeDot}
+            <span class="hidden lg:inline">${connection}</span>
+          </div>
+        </div>
+      `;
+
+    case "logs":
+      // Logs page
+      return `
+        <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div class="flex items-center gap-3">
+            <span class="text-xl">📋</span>
+            <div>
+              <h1 class="text-lg font-bold lg:text-xl">System Logs</h1>
+              <p class="text-xs text-gray-500 hidden lg:block">${state.logs.length} events</p>
+            </div>
+          </div>
+          <button class="btn-secondary btn-sm" data-clear-logs>${icon("delete")}Clear</button>
+        </div>
+      `;
+
+    case "electricity-admin":
+      // Electricity Admin page
+      return `
+        <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div class="flex items-center gap-3">
+            <span class="text-xl">⚡</span>
+            <div>
+              <h1 class="text-lg font-bold lg:text-xl">Electricity DB</h1>
+              <p class="text-xs text-gray-500 hidden lg:block">Kelola data electricity room</p>
+            </div>
+          </div>
+          <div class="flex items-center gap-4 text-sm">
+            ${badgeDot}
+            <span class="hidden lg:inline">${connection}</span>
+          </div>
+        </div>
+      `;
+
+    case "accounts":
+      // Accounts page
+      return `
+        <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div class="flex items-center gap-3">
+            <span class="text-xl">👥</span>
+            <div>
+              <h1 class="text-lg font-bold lg:text-xl">Accounts</h1>
+              <p class="text-xs text-gray-500 hidden lg:block">${state.users.length} users</p>
+            </div>
+          </div>
+          <span class="chip chip-ok">Admin</span>
+        </div>
+      `;
+
+    case "landing-content":
+      // Landing Content page
+      return `
+        <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div class="flex items-center gap-3">
+            <span class="text-xl">🌐</span>
+            <div>
+              <h1 class="text-lg font-bold lg:text-xl">Landing Content</h1>
+              <p class="text-xs text-gray-500 hidden lg:block">Edit halaman publik</p>
+            </div>
+          </div>
+          <span class="chip chip-ok">Admin</span>
+        </div>
+      `;
+
+    case "tus-admin":
+      // TUS Admin page
+      return `
+        <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div class="flex items-center gap-3">
+            <span class="text-xl">📝</span>
+            <div>
+              <h1 class="text-lg font-bold lg:text-xl">Edit Database TUS</h1>
+              <p class="text-xs text-gray-500 hidden lg:block">Kelola data TUS</p>
+            </div>
+          </div>
+          <span class="chip chip-ok">Admin</span>
+        </div>
+      `;
+
+    default:
+      // Default fallback for other pages
+      return `
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-3">
+            <span class="text-xl">📱</span>
+            <span class="text-lg font-bold">${title || "Dashboard"}</span>
+          </div>
+          <div class="flex items-center gap-3">
+            ${badgeDot}
+            <span class="text-sm">${connection}</span>
+          </div>
+        </div>
+      `;
+  }
 }
 
 function renderDashboard() {
@@ -2610,19 +3067,39 @@ function renderDashboard() {
   const online = state.lamps.filter((lamp) => lamp.value > 0).length;
   const assigned = state.lamps.filter((lamp) => lamp.assigned).length;
   const latestAck = Object.values(state.commandAcks ?? {}).sort((a, b) => (b.at ?? 0) - (a.at ?? 0))[0];
-  const heartbeatAge = state.lastHeartbeat?.received_at ? Math.round((Date.now() - state.lastHeartbeat.received_at) / 1000) : null;
+  const roomOptions = state.rooms
+    .map((item) => `<option value="${item.id}" ${item.id === room.id ? "selected" : ""}>${item.room_name}</option>`)
+    .join("");
+
+  const selectedLamp = state.lamps.find((lamp) => (lamp.alias || lamp.name) === state.selectedMappingLamp) ?? state.lamps[0];
+  const mapping = { ...defaultState.mappingDraft, ...(state.mappingDraft ?? {}) };
+
   return renderShell(
     `
-      <section class="mb-6 grid grid-cols-2 gap-3 md:gap-6 xl:grid-cols-4">
-        ${metricCard("Room", room.room_name, room.base_topic, "meeting_room")}
-        ${metricCard("Lamp Active", `${online}/${state.lamps.length}`, "Virtual lamp state", "lightbulb")}
-        ${metricCard("Mapped", `${assigned}/${state.lamps.length}`, "Gateway route map", "account_tree")}
-        ${metricCard("Broker", state.connection, room.broker_url, "settings_input_antenna")}
-      </section>
-      <section class="grid grid-cols-1 gap-6 xl:grid-cols-12">
-        ${renderRoomTargetSelector("Pilih Room yang akan dikontrol", "data-dashboard-room-select")}
-        <div class="panel xl:col-span-8">
-          <div class="panel-head"><div><p class="label">Status Lampu</p><h2>Live Lamp State</h2></div><button class="btn-secondary" data-sync>${icon("sync")}Sync Gateway</button></div>
+      <section class="grid grid-cols-1 gap-4 xl:grid-cols-4">
+        <!-- Live Lamp State + Quick Command in one box -->
+        <div class="panel xl:col-span-3">
+          <!-- Quick Command at top -->
+          <div class="quick-command-bar">
+            <span class="quick-command-label">Quick Command</span>
+            <form class="quick-command-form" data-lamp-command-form>
+              <label class="quick-select-label">
+                ${lampStepper("command", state.selectedCommandLamp)}
+              </label>
+              <label class="quick-range-label">
+                <span>Dim</span>
+                <input class="range" name="value" type="range" min="0" max="255" value="255">
+              </label>
+              <div class="quick-buttons">
+                <button class="btn-primary btn-sm" type="button" data-command-lamp-on>${icon("toggle_on")}ON</button>
+                <button class="btn-secondary btn-sm" type="button" data-command-lamp-off>${icon("toggle_off")}OFF</button>
+                <button class="btn-secondary btn-sm" type="button" data-command-lamp-dim>${icon("tune")}Dim</button>
+              </div>
+              ${latestAck ? `<span class="ack-inline">${latestAck.stage} ${latestAck.ok === false ? "✗" : "✓"}</span>` : ""}
+            </form>
+          </div>
+          <!-- Live Lamp State below -->
+          <div class="panel-head"><div><p class="label">Status Lampu</p><h2>Live Lamp State</h2></div></div>
           <div class="status-lamp-grid">
             ${state.lamps
               .map(
@@ -2639,60 +3116,71 @@ function renderDashboard() {
               .join("")}
           </div>
         </div>
-        <div class="panel xl:col-span-4">
-          <div class="panel-head"><div><p class="label">Perintah Lampu</p><h2>Command Box</h2></div></div>
-          <form class="control-form" data-lamp-command-form>
-            <label class="field-label">Pilih Lampu
-              ${lampStepper("command", state.selectedCommandLamp)}
+
+        <!-- Right column -->
+        <div class="right-column-stack">
+          <!-- Group Zones -->
+          <div class="panel">
+            <div class="panel-head"><div><p class="label">Group Zones</p><h2>Room Zones</h2></div></div>
+            <div class="space-y-2 text-sm">
+              ${groups
+                .map(
+                  (group, id) => `
+                  <div class="group-row">
+                    <div><strong>${group}</strong><span class="text-muted text-xs ml-2">${state.lamps.filter((lamp) => lamp.group === id).length}</span></div>
+                    <div class="flex gap-1">
+                      <button class="icon-btn" data-group-off="${id}">${icon("toggle_off")}</button>
+                      <button class="icon-btn primary" data-group-on="${id}">${icon("toggle_on")}</button>
+                    </div>
+                  </div>`,
+                )
+                .join("")}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Virtual To Physical - Full width, with margin top -->
+      <section class="panel mt-4">
+        <div class="panel-head"><div><p class="label">Initial Room Config</p><h2>Virtual To Physical</h2></div></div>
+        <form class="v2p-grid" data-lamp-map-form>
+          <div class="v2p-left">
+            <label class="field-label">Nama Lampu
+              ${lampStepper("mapping", selectedLamp?.alias || selectedLamp?.name)}
             </label>
-            <label class="field-label">Nilai Dimming
-              <input class="range" name="value" type="range" min="0" max="255" value="255">
+            <label class="field-label">Role Node<select class="input" name="role">${roles.map((role) => `<option ${mapping.role === role ? "selected" : ""}>${role}</option>`).join("")}</select></label>
+            ${numberStepper("ID Node", "node", mapping.node ?? 1, 0, 255)}
+            ${numberStepper("Channel Node", "pin", mapping.pin ?? 0, 0, 64)}
+            <label class="field-label">Group Lampu
+              <select class="input" name="group">
+                ${groups.map((group, id) => `<option value="${id}" ${Number(mapping.group ?? 0) === id ? "selected" : ""}>${group}</option>`).join("")}
+              </select>
             </label>
             <div class="form-actions">
-              <button class="btn-primary" type="button" data-command-lamp-on>${icon("toggle_on")}Hidupkan</button>
-              <button class="btn-secondary" type="button" data-command-lamp-off>${icon("toggle_off")}Matikan</button>
-              <button class="btn-secondary" type="button" data-command-lamp-dim>${icon("tune")}Set Dimming</button>
+              <button class="btn-primary" type="submit">${icon("save")}Simpan</button>
+              <button class="btn-secondary" type="button" data-get-map>${icon("download")}Load</button>
+              <button class="btn-secondary" type="button" data-clear-map>${icon("delete")}Clear</button>
             </div>
-            <div class="ack-box">
-              <strong>ACK</strong>
-              <span>${latestAck ? `${latestAck.stage} · ${latestAck.ok === false ? "failed" : "ok"}` : "belum ada command"}</span>
+          </div>
+          <div class="v2p-right">
+            <p class="label">Physical Test</p>
+            <div class="multi-stepper compact-multi-stepper">
+              <button class="icon-btn" type="button" data-mapping-multi-remove>${icon("remove")}</button>
+              <input class="input" name="multiPins" value="${state.mappingMultiChannels || "0,1,2,3"}" readonly>
+              <button class="icon-btn primary" type="button" data-mapping-multi-add>${icon("add")}</button>
             </div>
-          </form>
-        </div>
-        <div class="panel xl:col-span-5">
-          <div class="panel-head"><div><p class="label">Perintah Group</p><h2>Room Zones</h2></div></div>
-          <div class="space-y-3">
-            ${groups
-              .map(
-                (group, id) => `
-                <div class="group-row">
-                  <div><strong>${group}</strong><p>${state.lamps.filter((lamp) => lamp.group === id).length} lampu</p></div>
-                  <div class="flex gap-2">
-                    <button class="icon-btn" data-group-off="${id}">${icon("toggle_off")}</button>
-                    <button class="icon-btn primary" data-group-on="${id}">${icon("toggle_on")}</button>
-                  </div>
-                </div>`,
-              )
-              .join("")}
+            <div class="physical-test-actions">
+              <button class="btn-primary" type="button" data-mapping-channel-on>${icon("toggle_on")}Ch ON</button>
+              <button class="btn-secondary" type="button" data-mapping-channel-off>${icon("toggle_off")}Ch OFF</button>
+              <button class="btn-primary" type="button" data-mapping-multi-on>${icon("select_all")}Multi ON</button>
+              <button class="btn-secondary" type="button" data-mapping-multi-off>${icon("deselect")}Multi OFF</button>
+            </div>
           </div>
-        </div>
-        <div class="panel xl:col-span-3">
-          <div class="panel-head"><div><p class="label">Provisioning</p><h2>AES Registry</h2></div></div>
-          <div class="grid gap-3">
-            <button class="btn-primary justify-center" data-generate-aes>${icon("key")}Generate & Save AES</button>
-            <code class="text-xs break-all">set aes ${room.aes_key || "&lt;generate dulu&gt;"}</code>
-            <button class="btn-secondary justify-center" data-setup-room>${icon("home_work")}Setup Room dari TUS</button>
-          </div>
-        </div>
-        <div class="panel xl:col-span-7">
-          <div class="panel-head"><div><p class="label">MQTT Monitor</p><h2>Live Events</h2><p class="panel-subtle">Heartbeat: ${heartbeatAge == null ? "belum ada" : `${heartbeatAge}s lalu`}</p></div><button class="btn-secondary" data-clear-logs>Clear</button></div>
-          ${renderLogList(8)}
-        </div>
-        ${renderLiveControlPanel()}
+        </form>
       </section>
     `,
     "Smart Home",
-    "Dashboard kontrol lamp, group, provisioning, dan monitoring state dari room target.",
+    "Dashboard kontrol lamp, group, dan monitoring state dari room target.",
   );
 }
 
@@ -2709,7 +3197,7 @@ function renderSettings() {
           <div class="panel-head"><div><p class="label">Editor</p><h2>Room Target</h2><p class="panel-subtle">${room.base_topic}</p></div></div>
           <div class="grid grid-cols-1 gap-4 lg:grid-cols-3">
             <label class="field-label lg:col-span-2">Pilih Room dari Database
-              <select class="input" data-settings-room-select>${roomOptions}</select>
+              ${searchableRoomSelect("room", room.id, state.rooms)}
             </label>
             <div class="form-actions self-end">
               <button class="btn-secondary" type="button" data-view="room-database">${icon("database")}Database Room</button>
@@ -3026,9 +3514,9 @@ function renderLogList(limit) {
 
 function renderNoRoomState(title) {
   return renderShell(
-    `<section class="panel"><div class="panel-head"><div><p class="label">Database Room</p><h2>Belum ada room aktif</h2></div></div><p class="helper-text">Room tidak lagi di-hardcode. Buat room baru atau refresh dari PocketBase pada halaman Database Room.</p><div class="form-actions mt-4"><button class="btn-primary" type="button" data-view="room-database">${icon("database")}Database Room</button><button class="btn-secondary" type="button" data-load-pb>${icon("refresh")}Refresh PocketBase</button></div></section>`,
+    `<section class="panel"><div class="panel-head"><div><p class="label">Database Room</p><h2>Belum ada room aktif</h2></div></div><p class="helper-text">Pilih room terlebih dahulu di halaman Smart Home, kemudian akses Settings dari tombol yang tersedia.</p><div class="form-actions mt-4"><button class="btn-primary" type="button" data-view="dashboard">${icon("home")}Buka Smart Home</button><button class="btn-secondary" type="button" data-view="room-database">${icon("database")}Database Room</button></div></section>`,
     title,
-    "Room diambil dari PocketBase collection rooms.",
+    "Pilih room di Smart Home terlebih dahulu.",
   );
 }
 
@@ -3042,15 +3530,20 @@ function render() {
   else if (state.view === "tus-database") app.innerHTML = renderTusDatabase();
   else if (!state.loggedIn) app.innerHTML = renderLogin();
   else if (state.view === "tus-admin") app.innerHTML = renderTusAdmin();
-  else if (state.view === "room-database") app.innerHTML = renderRoomDatabase();
+  else if (state.view === "room-database") {
+    app.innerHTML = renderRoomDatabase();
+  }
   else if (state.view === "electricity-admin") app.innerHTML = renderElectricityAdmin();
-  else if (state.view === "provisioning") app.innerHTML = renderProvisioning();
   else if (state.view === "settings") app.innerHTML = renderSettings();
   else if (state.view === "ota") app.innerHTML = renderOtaUpdate();
   else if (state.view === "accounts") app.innerHTML = renderAccounts();
   else if (state.view === "landing-content") app.innerHTML = renderLandingContentAdmin();
   else if (state.view === "logs") app.innerHTML = renderLogsPage();
   else app.innerHTML = renderDashboard();
+
+  // Update heartbeat display after render
+  updateHeartbeatDisplay();
+
   bindEvents();
 }
 
@@ -3325,6 +3818,8 @@ function bindEvents() {
       sessionStorage.removeItem(AUTH_STORAGE_KEY);
       if (backendPollTimer) clearInterval(backendPollTimer);
       backendPollTimer = null;
+      if (heartbeatDisplayTimer) clearInterval(heartbeatDisplayTimer);
+      heartbeatDisplayTimer = null;
       state.loggedIn = false;
       state.currentUser = null;
       state.users = [];
@@ -3333,30 +3828,74 @@ function bindEvents() {
       render();
     });
   });
+  // Searchable Room Select - initialize all searchable selects
+  document.querySelectorAll("[data-searchable-select]").forEach((container) => {
+    const trigger = container.querySelector("[data-trigger]");
+    const dropdown = container.querySelector("[data-dropdown]");
+    const searchInput = container.querySelector("[data-search]");
+    const list = container.querySelector("[data-list]");
+
+    if (!trigger || !dropdown || !searchInput || !list) return;
+
+    // Toggle dropdown
+    trigger.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const isOpen = container.classList.contains("open");
+      // Close all other dropdowns
+      document.querySelectorAll("[data-searchable-select].open").forEach(el => {
+        if (el !== container) el.classList.remove("open");
+      });
+      container.classList.toggle("open");
+      if (!isOpen) {
+        dropdown.hidden = false;
+        searchInput.focus();
+      } else {
+        dropdown.hidden = true;
+      }
+    });
+
+    // Filter options on search
+    searchInput.addEventListener("input", () => {
+      const query = searchInput.value.toLowerCase();
+      list.querySelectorAll("[data-id]").forEach((option) => {
+        const name = option.dataset.name.toLowerCase();
+        option.style.display = name.includes(query) ? "" : "none";
+      });
+    });
+
+    // Select option
+    list.querySelectorAll("[data-id]").forEach((option) => {
+      option.addEventListener("click", () => {
+        const id = option.dataset.id;
+        const name = option.dataset.name;
+        const valueSpan = container.querySelector("[data-value]");
+        if (valueSpan) valueSpan.textContent = name;
+        dropdown.hidden = true;
+        container.classList.remove("open");
+        // Update selected state
+        list.querySelectorAll("[data-id]").forEach(el => el.classList.remove("selected"));
+        option.classList.add("selected");
+        // Trigger room change
+        selectProvisioningRoom(id);
+      });
+    });
+  });
+
+  // Close dropdowns when clicking outside
+  document.addEventListener("click", () => {
+    document.querySelectorAll("[data-searchable-select].open").forEach((container) => {
+      container.classList.remove("open");
+      const dropdown = container.querySelector("[data-dropdown]");
+      if (dropdown) dropdown.hidden = true;
+    });
+  });
+
   document.querySelector("[data-mapping-room-select]")?.addEventListener("change", (event) => {
-    selectProvisioningRoom(event.currentTarget.value);
-  });
-  document.querySelector("[data-dashboard-room-select]")?.addEventListener("change", (event) => {
-    selectProvisioningRoom(event.currentTarget.value);
-  });
-  document.querySelector("[data-ota-room-select]")?.addEventListener("change", (event) => {
     selectProvisioningRoom(event.currentTarget.value);
   });
   document.querySelector("[data-firmware-upload-form]")?.addEventListener("submit", (event) => {
     event.preventDefault();
     uploadFirmwareFromForm(event.currentTarget);
-  });
-  document.querySelector("[data-provision-room-form]")?.addEventListener("submit", (event) => {
-    event.preventDefault();
-    createProvisioningRoom(event.currentTarget);
-  });
-  document.querySelector("[data-provision-gateway-form]")?.addEventListener("submit", (event) => {
-    event.preventDefault();
-    registerProvisioningGateway(event.currentTarget);
-  });
-  document.querySelector("[data-provision-assign-form]")?.addEventListener("submit", (event) => {
-    event.preventDefault();
-    assignProvisioningGateway(event.currentTarget);
   });
   document.querySelectorAll("[data-select-room]").forEach((button) => {
     button.addEventListener("click", () => selectProvisioningRoom(button.dataset.selectRoom));
@@ -3375,12 +3914,132 @@ function bindEvents() {
   document.querySelectorAll("[data-delete-room]").forEach((button) => {
     button.addEventListener("click", () => deleteProvisioningRoom(button.dataset.deleteRoom));
   });
+  document.querySelectorAll("[data-copy-aes]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const aes = button.dataset.copyAes;
+      if (aes) {
+        navigator.clipboard.writeText(aes);
+        button.style.opacity = "0.5";
+        setTimeout(() => button.style.opacity = "", 500);
+      }
+    });
+  });
+  document.querySelectorAll("[data-select-room]").forEach((button) => {
+    button.addEventListener("click", () => {
+      selectProvisioningRoom(button.dataset.selectRoom);
+    });
+  });
+
+  // Room CRUD handlers
+  document.querySelectorAll("[data-action='add-room']").forEach((button) => {
+    button.addEventListener("click", () => openRoomModal());
+  });
+
+  document.querySelectorAll("[data-action='edit-room']").forEach((button) => {
+    button.addEventListener("click", () => {
+      openRoomModal({
+        room_name: button.dataset.roomName,
+        room_short: button.dataset.roomShort,
+        meter_id: button.dataset.meterId,
+        aes_key: button.dataset.aesKey,
+      });
+    });
+  });
+
+  document.querySelectorAll("[data-action='delete-room']").forEach((button) => {
+    button.addEventListener("click", () => openDeleteModal(button.dataset.roomName));
+  });
+
+  // Regenerate AES handler
+  document.querySelectorAll("[data-action='regenerate-aes']").forEach((button) => {
+    button.addEventListener("click", () => {
+      regenerateRoomAes(button.dataset.roomName);
+    });
+  });
+
+  // Room database search - filter directly without render
+  let roomSearchTimeout;
+  document.addEventListener("input", (e) => {
+    if (!e.target.matches("[data-action='room-search']")) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    clearTimeout(roomSearchTimeout);
+    roomSearchTimeout = setTimeout(() => {
+      const query = e.target.value.toLowerCase();
+      dbRoomPage = 1;
+      dbRoomSearchQuery = query;
+
+      if (query && dbRoomOriginal.length === 0) {
+        dbRoomOriginal = [...state.dbRooms];
+      }
+
+      if (query) {
+        state.dbRooms = dbRoomOriginal.filter(r =>
+          (r.room_name || "").toLowerCase().includes(query) ||
+          (r.room_short || "").toLowerCase().includes(query) ||
+          (r.meter_id || "").toLowerCase().includes(query)
+        );
+      } else {
+        state.dbRooms = dbRoomOriginal;
+        dbRoomOriginal = [];
+      }
+
+      // Update table directly without full render
+      updateRoomTable();
+    }, 300);
+  });
+
+  // Room pagination
+  document.querySelector("[data-action='dbroom-first']")?.addEventListener("click", () => {
+    dbRoomPage = 1;
+    render();
+  });
+  document.querySelector("[data-action='dbroom-prev']")?.addEventListener("click", () => {
+    if (dbRoomPage > 1) { dbRoomPage--; render(); }
+  });
+  document.querySelector("[data-action='dbroom-next']")?.addEventListener("click", () => {
+    const totalPages = Math.ceil(state.dbRooms.length / dbRoomPageSize);
+    if (dbRoomPage < totalPages) { dbRoomPage++; render(); }
+  });
+  document.querySelector("[data-action='dbroom-last']")?.addEventListener("click", () => {
+    dbRoomPage = Math.ceil(state.dbRooms.length / dbRoomPageSize);
+    render();
+  });
+
+  // Load rooms button
+  document.querySelector("[data-action='load-rooms']")?.addEventListener("click", () => {
+    loadRoomsFromPocketBase();
+  });
+
+  // Copy AES
+  document.querySelectorAll("[data-action='copy-aes']").forEach((button) => {
+    button.addEventListener("click", () => {
+      const aes = button.dataset.aes;
+      if (aes) {
+        navigator.clipboard.writeText(aes);
+        button.style.opacity = "0.5";
+        addLog("info", "AES copied to clipboard");
+        setTimeout(() => button.style.opacity = "", 500);
+      }
+    });
+  });
+
+  document.querySelectorAll("[data-action='close-modal']").forEach((button) => {
+    button.addEventListener("click", closeModals);
+  });
+
+  document.querySelector("[data-action='save-room']")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    await saveRoomFromModal();
+  });
+
+  document.querySelector("[data-action='confirm-delete-room']")?.addEventListener("click", async () => {
+    await confirmDeleteRoom();
+  });
   document.querySelector("[data-delete-active-room]")?.addEventListener("click", () => {
     const room = activeRoom();
     if (room) deleteProvisioningRoom(room.id);
-  });
-  document.querySelectorAll("[data-delete-gateway]").forEach((button) => {
-    button.addEventListener("click", () => deleteProvisioningGateway(button.dataset.deleteGateway));
   });
   document.querySelector("[data-load-users]")?.addEventListener("click", loadUsers);
   document.querySelectorAll("[data-user-form]").forEach((form) => {
@@ -3434,6 +4093,88 @@ function bindEvents() {
   document.querySelector("[data-sync]")?.addEventListener("click", () => {
     publish("cmd/gateway/lamp_catalog/get");
     state.lamps.forEach((lamp) => publish(`cmd/map/lamp/${lamp.alias || lamp.name || lamp.id}/get`));
+  });
+
+  // Room search input handler
+  const roomSearchInput = document.getElementById("room-search-input");
+  const roomSearchDropdown = document.getElementById("room-search-dropdown");
+  if (roomSearchInput && roomSearchDropdown) {
+    // Show dropdown on focus
+    roomSearchInput.addEventListener("focus", () => {
+      roomSearchDropdown.classList.remove("hidden");
+    });
+
+    // Filter dropdown items on input
+    roomSearchInput.addEventListener("input", (e) => {
+      const query = e.target.value.toLowerCase();
+      const items = roomSearchDropdown.querySelectorAll(".room-search-item");
+      items.forEach((item) => {
+        const roomName = item.querySelector("span:first-child")?.textContent.toLowerCase() || "";
+        const roomId = item.querySelector("span:last-child")?.textContent.toLowerCase() || "";
+        const matches = roomName.includes(query) || roomId.includes(query);
+        item.style.display = matches ? "block" : "none";
+      });
+      roomSearchDropdown.classList.remove("hidden");
+    });
+
+    // Hide dropdown when clicking outside
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest("#room-search-input") && !e.target.closest("#room-search-dropdown")) {
+        roomSearchDropdown.classList.add("hidden");
+      }
+    });
+
+    // Handle dropdown item click
+    roomSearchDropdown.addEventListener("click", async (e) => {
+      const item = e.target.closest(".room-search-item");
+      if (item) {
+        const roomId = item.dataset.roomId;
+        roomSearchDropdown.classList.add("hidden");
+        try {
+          applyBackendState(await apiRequest("/rooms/select", {
+            method: "POST",
+            body: JSON.stringify({ room_id: roomId }),
+          }));
+          addLog("room", "Room target diganti", roomId);
+        } catch (error) {
+          addLog("room-error", "Gagal mengganti room target", error.message);
+        }
+        render();
+      }
+    });
+
+    // Select room on Enter key
+    roomSearchInput.addEventListener("keydown", async (e) => {
+      if (e.key === "Enter") {
+        const query = e.target.value.toLowerCase();
+        const matchedRoom = state.rooms.find(room =>
+          room.room_name?.toLowerCase().includes(query) ||
+          room.room_short?.toLowerCase().includes(query) ||
+          room.room_id?.toLowerCase().includes(query)
+        );
+        if (matchedRoom) {
+          roomSearchDropdown.classList.add("hidden");
+          try {
+            applyBackendState(await apiRequest("/rooms/select", {
+              method: "POST",
+              body: JSON.stringify({ room_id: matchedRoom.id }),
+            }));
+            addLog("room", "Room target diganti", matchedRoom.id);
+          } catch (error) {
+            addLog("room-error", "Gagal mengganti room target", error.message);
+          }
+          render();
+        }
+      }
+      // Close dropdown on Escape
+      if (e.key === "Escape") {
+        roomSearchDropdown.classList.add("hidden");
+      }
+    });
+  }
+
+  document.querySelector("[data-dashboard-room-select]")?.addEventListener("change", (event) => {
+    selectProvisioningRoom(event.currentTarget.value);
   });
   document.querySelector("[data-command-lamp-on]")?.addEventListener("click", () => publishLampCommandFromForm(255));
   document.querySelector("[data-command-lamp-off]")?.addEventListener("click", () => publishLampCommandFromForm(0));
