@@ -582,43 +582,46 @@ function renderMappingSummaryTable(mappings = [], rooms = []) {
     return `<p class="text-muted text-sm p-4 text-center">Belum ada data mapping.<br>Klik "Sync dari Gateway" untuk mengambil data.</p>`;
   }
 
-  // Group mappings by room
-  const byRoom = {};
-  for (const m of mappings) {
-    const roomName = m.room_name || "Unknown Room";
-    if (!byRoom[roomName]) byRoom[roomName] = [];
-    byRoom[roomName].push(m);
-  }
+  // Sort mappings by lamp_id
+  const sortedMappings = [...mappings].sort((a, b) => (a.lamp_id || 0) - (b.lamp_id || 0));
 
-  return Object.entries(byRoom).map(([roomName, roomMappings]) => `
-    <div class="mapping-room-group">
-      <div class="mapping-room-header">${escapeHtml(roomName)} (${roomMappings.length} lampu)</div>
-      <div class="mapping-table-wrapper">
-        <table class="mapping-table">
-          <thead>
-            <tr>
-              <th>Lampu</th>
-              <th>Role</th>
-              <th>Node</th>
-              <th>Pin</th>
-              <th>Group</th>
+  return `
+    <div class="mapping-table-wrapper">
+      <table class="mapping-table compact-mapping-table">
+        <thead>
+          <tr>
+            <th>Lamp</th>
+            <th>Role</th>
+            <th>Node</th>
+            <th>Pin</th>
+            <th>Group</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${sortedMappings.map(m => `
+            <tr data-mapping-id="${escapeHtml(m.id)}">
+              <td class="mapping-lamp-cell"><span class="mapping-lamp-name">${escapeHtml(m.lamp_alias || m.lamp_name || `L${m.lamp_id}`)}</span></td>
+              <td>${escapeHtml(m.role || "-")}</td>
+              <td><span class="mapping-node-id" style="--node-color: ${getNodeColor(m.node_id)}">N${m.node_id}</span></td>
+              <td>${m.pin ?? "-"}</td>
+              <td><span class="mapping-group-id" style="--group-color: ${getGroupColor(m.group_id)}">${groups[m.group_id] || `G${m.group_id}`}</span></td>
             </tr>
-          </thead>
-          <tbody>
-            ${roomMappings.map(m => `
-              <tr data-mapping-id="${escapeHtml(m.id)}">
-                <td><strong>${escapeHtml(m.lamp_alias || m.lamp_name || `Lamp ${m.lamp_id}`)}</strong></td>
-                <td><span class="chip chip-${m.role === 'dimmer' ? 'ok' : 'neutral'}">${escapeHtml(m.role)}</span></td>
-                <td>${m.node_id}</td>
-                <td>${m.pin}</td>
-                <td>${groups[m.group_id] || m.group_id}</td>
-              </tr>
-            `).join("")}
-          </tbody>
-        </table>
-      </div>
+          `).join("")}
+        </tbody>
+      </table>
     </div>
-  `).join("");
+  `;
+}
+
+// Color functions for mapping table
+function getNodeColor(nodeId) {
+  const colors = ["#6366f1", "#8b5cf6", "#ec4899", "#f43f5e", "#f97316", "#eab308", "#22c55e", "#14b8a6", "#06b6d4", "#3b82f6"];
+  return colors[(Number(nodeId) || 0) % colors.length];
+}
+
+function getGroupColor(groupId) {
+  const colors = ["#64748b", "#ef4444", "#f97316", "#eab308", "#22c55e", "#14b8a6", "#3b82f6", "#8b5cf6", "#ec4899"];
+  return colors[(Number(groupId) || 0) % colors.length];
 }
 
 function activeRoom() {
