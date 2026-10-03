@@ -129,7 +129,7 @@ const LAMP_MAPPINGS_COLLECTION_FIELDS = [
   ["node_id", "number"],
   ["pin", "number"],
   ["group_id", "number"],
-  ["assigned", "boolean"],
+  ["assigned", "bool"],
 ];
 
 export const groups = ["Living", "Kitchen", "Balkon", "M.Bath", "M.Bed", "G.Bath", "G.Bed"];
