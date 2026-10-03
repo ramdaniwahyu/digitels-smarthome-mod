@@ -3503,7 +3503,7 @@ button:disabled {
 /* ========== Mapping Panels Grid ========== */
 .mapping-panels-grid {
   display: grid;
-  grid-template-columns: 1fr 1.5fr;
+  grid-template-columns: 1fr 1fr;
   gap: 1rem;
 }
 
@@ -3515,15 +3515,13 @@ button:disabled {
 
 /* ========== Mapping Summary Table ========== */
 .mapping-summary-list {
-  max-height: 500px;
+  max-height: 420px;
   overflow-y: auto;
 }
 
 /* ========== Mapping Summary Table (Compact) ========== */
 .mapping-table-wrapper {
   overflow-x: auto;
-  max-height: 320px;
-  overflow-y: auto;
 }
 
 .mapping-table {
@@ -3536,27 +3534,30 @@ button:disabled {
   font-size: 0.6875rem;
 }
 
-.mapping-table.compact-mapping-table th,
-.mapping-table.compact-mapping-table td {
-  padding: 0.25rem 0.5rem;
-}
-
 .mapping-table th,
 .mapping-table td {
-  padding: 0.5rem 0.75rem;
+  padding: 0.375rem 0.5rem;
   text-align: left;
-  border-bottom: 1px solid var(--border-color);
 }
 
 .mapping-table th {
   font-weight: 600;
-  font-size: 0.6875rem;
+  font-size: 0.625rem;
   color: var(--text-secondary);
   background: var(--bg-secondary);
   position: sticky;
   top: 0;
   text-transform: uppercase;
   letter-spacing: 0.03em;
+  border-bottom: 2px solid var(--border-color);
+}
+
+.mapping-table tbody tr {
+  border-bottom: 1px solid var(--border-color);
+}
+
+.mapping-table tbody tr:last-child {
+  border-bottom: none;
 }
 
 .mapping-table tbody tr:hover {
@@ -3569,7 +3570,7 @@ button:disabled {
 
 /* Compact lamp cell */
 .mapping-lamp-cell {
-  min-width: 80px;
+  min-width: 60px;
 }
 
 .mapping-lamp-name {
@@ -3578,20 +3579,23 @@ button:disabled {
   color: var(--text-primary);
 }
 
-/* Colored badges for Node ID and Group */
+/* Colored badges for Node ID and Group (muted theme colors) */
 .mapping-node-id,
 .mapping-group-id {
   display: inline-block;
   padding: 0.125rem 0.375rem;
-  border-radius: 4px;
-  font-weight: 600;
-  font-size: 0.625rem;
-  color: white;
-  background: var(--node-color, #64748b);
+  border-radius: 3px;
+  font-weight: 700;
+  font-size: 0.5625rem;
+  background: var(--node-color, rgba(115, 92, 0, 0.15));
+  color: var(--node-text, #5a4600);
+  letter-spacing: 0.02em;
 }
 
 .mapping-group-id {
-  background: var(--group-color, #64748b);
+  background: var(--group-color, rgba(77, 70, 53, 0.12));
+  color: var(--group-text, #3d3a35);
+}
 }
 
 /* ========== Modal Large ========== */

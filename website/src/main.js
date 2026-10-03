@@ -602,9 +602,9 @@ function renderMappingSummaryTable(mappings = [], rooms = []) {
             <tr data-mapping-id="${escapeHtml(m.id)}">
               <td class="mapping-lamp-cell"><span class="mapping-lamp-name">${escapeHtml(m.lamp_alias || m.lamp_name || `L${m.lamp_id}`)}</span></td>
               <td>${escapeHtml(m.role || "-")}</td>
-              <td><span class="mapping-node-id" style="--node-color: ${getNodeColor(m.node_id)}">N${m.node_id}</span></td>
+              <td><span class="mapping-node-id" style="--node-color: ${getNodeColor(m.node_id)}; --node-text: ${getNodeTextColor(m.node_id)}">N${m.node_id}</span></td>
               <td>${m.pin ?? "-"}</td>
-              <td><span class="mapping-group-id" style="--group-color: ${getGroupColor(m.group_id)}">${groups[m.group_id] || `G${m.group_id}`}</span></td>
+              <td><span class="mapping-group-id" style="--group-color: ${getGroupColor(m.group_id)}; --group-text: ${getGroupTextColor(m.group_id)}">${groups[m.group_id] || `G${m.group_id}`}</span></td>
             </tr>
           `).join("")}
         </tbody>
@@ -613,14 +613,69 @@ function renderMappingSummaryTable(mappings = [], rooms = []) {
   `;
 }
 
-// Color functions for mapping table
+// Color functions for mapping table (muted, theme-compatible colors)
 function getNodeColor(nodeId) {
-  const colors = ["#6366f1", "#8b5cf6", "#ec4899", "#f43f5e", "#f97316", "#eab308", "#22c55e", "#14b8a6", "#06b6d4", "#3b82f6"];
+  // Muted amber/earth tones matching the theme
+  const colors = [
+    "rgba(115, 92, 0, 0.15)",   // N0 - muted amber
+    "rgba(115, 92, 0, 0.25)",   // N1
+    "rgba(115, 92, 0, 0.35)",   // N2
+    "rgba(115, 92, 0, 0.45)",   // N3
+    "rgba(115, 92, 0, 0.55)",   // N4
+    "rgba(115, 92, 0, 0.65)",   // N5
+    "rgba(115, 92, 0, 0.75)",   // N6
+    "rgba(115, 92, 0, 0.85)",   // N7
+    "rgba(115, 92, 0, 0.90)",   // N8
+    "rgba(115, 92, 0, 0.95)",   // N9
+  ];
+  return colors[(Number(nodeId) || 0) % colors.length];
+}
+
+function getNodeTextColor(nodeId) {
+  // Darker text for lighter backgrounds
+  const colors = [
+    "#5a4600",  // N0
+    "#6b5400",  // N1
+    "#7c6200",  // N2
+    "#8d7000",  // N3
+    "#9e7e00",  // N4
+    "#af8c00",  // N5
+    "#c09a00",  // N6
+    "#d1a800",  // N7
+    "#e2b600",  // N8
+    "#f3c400",  // N9
+  ];
   return colors[(Number(nodeId) || 0) % colors.length];
 }
 
 function getGroupColor(groupId) {
-  const colors = ["#64748b", "#ef4444", "#f97316", "#eab308", "#22c55e", "#14b8a6", "#3b82f6", "#8b5cf6", "#ec4899"];
+  // Muted blue/gray tones
+  const colors = [
+    "rgba(77, 70, 53, 0.12)",   // G0 - muted brown
+    "rgba(100, 116, 139, 0.20)", // G1 - slate
+    "rgba(100, 116, 139, 0.30)", // G2
+    "rgba(100, 116, 139, 0.40)", // G3
+    "rgba(100, 116, 139, 0.50)", // G4
+    "rgba(100, 116, 139, 0.60)", // G5
+    "rgba(100, 116, 139, 0.70)", // G6
+    "rgba(100, 116, 139, 0.80)", // G7
+    "rgba(100, 116, 139, 0.90)", // G8
+  ];
+  return colors[(Number(groupId) || 0) % colors.length];
+}
+
+function getGroupTextColor(groupId) {
+  const colors = [
+    "#3d3a35",  // G0
+    "#475569",  // G1
+    "#526279",  // G2
+    "#5d6f8c",  // G3
+    "#687c9f",  // G4
+    "#7389b2",  // G5
+    "#7e96c5",  // G6
+    "#89a3d8",  // G7
+    "#94b0eb",  // G8
+  ];
   return colors[(Number(groupId) || 0) % colors.length];
 }
 
