@@ -982,11 +982,13 @@ static void process_mqtt_command(const char *topic, const char *payload) {
         return;
     }
 
-    // Handle request for all lamp mappings at once
+    // Handle request for all lamp mappings at once - MUST be before "map/lamp/" check
+    // because strncmp would incorrectly match "map/lamp/all" as a lamp ID
     if (strcmp(suffix, "map/lamp/all/get") == 0 ||
         strcmp(suffix, "map/lamp/all") == 0) {
         gw_mqtt_publish_all_lamp_map_state();
         mqtt_publish_command_ack(cmd_id, "executed", true, "semua mapping lamp dikirim");
+        ESP_LOGI(TAG, "Published all lamp mappings (count=%d)", lamp_catalog_count());
         return;
     }
 

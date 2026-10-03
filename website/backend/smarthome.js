@@ -1781,6 +1781,10 @@ export class SmartHomeBackend {
     this.addLog("lamp-mapping", "Meminta semua mapping dari gateway", "Mohon tunggu...");
 
     // Request all lamp mappings in one message (new efficient method)
+    const room = this.activeRoom();
+    const topicName = room ? `${room.base_topic}/cmd/map/lamp/all/get` : "unknown";
+    this.addLog("lamp-mapping", "Publish command ke", topicName);
+
     await this.publish("cmd/map/lamp/all/get", {}, { ack: false });
 
     this.addLog("lamp-mapping", "Request mapping dikirim", "Menunggu response dari gateway...");
