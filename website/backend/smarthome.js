@@ -1520,6 +1520,7 @@ export class SmartHomeBackend {
     const lampMatch = topicName.match(/state\/lamp\/(\d+)/);
     const groupMatch = topicName.match(/state\/group\/(\d+)/);
     const mapMatch = topicName.match(/state\/map\/lamp\/(\d+)/);
+    const mapAllMatch = topicName.match(/state\/map\/lamp\/all/);
     const ackMatch = topicName.match(/state\/ack\/([^/]+)$/);
     const topicRoom = this.roomFromTopic(topicName);
 
@@ -1688,6 +1689,58 @@ export class SmartHomeBackend {
           );
         }
       }
+      // Handle full mapping catalog response (all lamps in one message)
+      if (mapAllMatch && Array.isArray(data.mappings)) {
+        const roomName = topicRoom?.room_name || "gateway";
+        let updated = 0;
+        let newMappings = [...this.lampMappings];
+
+        data.mappings.forEach((item) => {
+          const lampId = Number(item.lamp ?? item.id);
+          const assigned = Boolean(item.assigned ?? item.role);
+          const role = item.role || "dimmer";
+          const node_id = Number(item.node ?? 1);
+          const pin = Number(item.pin ?? 0);
+          const group_id = Number(item.group ?? 0);
+          const lamp_name = item.name || "";
+          const lamp_alias = item.alias || "";
+
+          if (assigned && role) {
+            const mappingId = `${roomName}_${lampId}`;
+            const existingIndex = newMappings.findIndex((m) => m.id === mappingId);
+            const newMapping = {
+              id: mappingId,
+              room_name: roomName,
+              lamp_id: lampId,
+              lamp_name: lamp_name,
+              lamp_alias: lamp_alias,
+              role: role,
+              node_id: node_id,
+              pin: pin,
+              group_id: group_id,
+              assigned: true,
+            };
+
+            if (existingIndex >= 0) {
+              newMappings[existingIndex] = newMapping;
+            } else {
+              newMappings.push(newMapping);
+            }
+            updated++;
+          }
+        });
+
+        // Sort by room name and lamp id
+        newMappings.sort((a, b) => {
+          const roomCompare = String(a.room_name || "").localeCompare(String(b.room_name || ""), undefined, { numeric: true });
+          if (roomCompare !== 0) return roomCompare;
+          return (a.lamp_id || 0) - (b.lamp_id || 0);
+        });
+
+        this.lampMappings = newMappings;
+        this.persistLampMappings();
+        this.addLog("lamp-mapping", "Full mapping catalog sync", `${updated} mappings updated dari ${data.mappings.length} lampu`);
+      }
     } catch {
       // Plain MQTT diagnostics are kept in logs only.
     }
@@ -1727,15 +1780,8 @@ export class SmartHomeBackend {
     // This sends a command to gateway to broadcast all mapping states
     this.addLog("lamp-mapping", "Meminta semua mapping dari gateway", "Mohon tunggu...");
 
-    // First, request the lamp catalog which includes mapping info
-    await this.publish("cmd/lamp/catalog/get", {}, { ack: false });
-
-    // Request all individual lamp mapping states (0-27)
-    for (let lampId = 0; lampId < 28; lampId++) {
-      await this.publish(`cmd/map/lamp/${lampId}/get`, {}, { ack: false });
-      // Small delay to prevent flooding
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
+    // Request all lamp mappings in one message (new efficient method)
+    await this.publish("cmd/map/lamp/all/get", {}, { ack: false });
 
     this.addLog("lamp-mapping", "Request mapping dikirim", "Menunggu response dari gateway...");
   }

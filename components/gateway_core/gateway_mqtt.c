@@ -315,6 +315,39 @@ void gw_mqtt_publish_lamp_map_state(int lamp_id) {
     cJSON_Delete(root);
 }
 
+void gw_mqtt_publish_all_lamp_map_state(void) {
+    lamp_route_t *routes = gw_lamp_routes();
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "type", "mapping_catalog");
+    cJSON_AddNumberToObject(root, "count", lamp_catalog_count());
+
+    cJSON *mappings = cJSON_AddArrayToObject(root, "mappings");
+    gw_routes_lock();
+    for (int order = 0; order < lamp_catalog_count(); order++) {
+        int lamp_id = lamp_catalog_ordered_id(order);
+        if (lamp_id < 0 || lamp_id >= MAX_LAMPS) continue;
+
+        cJSON *item = cJSON_CreateObject();
+        cJSON_AddNumberToObject(item, "lamp", lamp_id);
+        cJSON_AddStringToObject(item, "name", lamp_catalog_name(lamp_id));
+        cJSON_AddStringToObject(item, "alias", lamp_catalog_alias(lamp_id));
+        cJSON_AddBoolToObject(item, "assigned", routes[lamp_id].assigned ? 1 : 0);
+        cJSON_AddStringToObject(item, "role", routes[lamp_id].role);
+        cJSON_AddNumberToObject(item, "node", routes[lamp_id].node_id);
+        cJSON_AddNumberToObject(item, "pin", routes[lamp_id].pin);
+        cJSON_AddNumberToObject(item, "group", routes[lamp_id].assigned ? routes[lamp_id].group_id : lamp_catalog_group(lamp_id));
+        cJSON_AddNumberToObject(item, "state", routes[lamp_id].last_state);
+        cJSON_AddItemToArray(mappings, item);
+    }
+    gw_routes_unlock();
+
+    char topic[192];
+    mqtt_topic(topic, sizeof(topic), "state/map/lamp/all");
+    mqtt_publish_json(topic, root);
+    cJSON_Delete(root);
+    ESP_LOGI(TAG, "Published all lamp mappings: %d lamps", lamp_catalog_count());
+}
+
 static void gw_mqtt_publish_lamp_catalog(void) {
     cJSON *root = cJSON_CreateObject();
     cJSON_AddNumberToObject(root, "count", lamp_catalog_count());
@@ -946,6 +979,14 @@ static void process_mqtt_command(const char *topic, const char *payload) {
             bool ok = gw_control_group(group_id, value);
             mqtt_publish_command_ack(cmd_id, "executed", ok, ok ? "group command terkirim" : "group command gagal");
         }
+        return;
+    }
+
+    // Handle request for all lamp mappings at once
+    if (strcmp(suffix, "map/lamp/all/get") == 0 ||
+        strcmp(suffix, "map/lamp/all") == 0) {
+        gw_mqtt_publish_all_lamp_map_state();
+        mqtt_publish_command_ack(cmd_id, "executed", true, "semua mapping lamp dikirim");
         return;
     }
 

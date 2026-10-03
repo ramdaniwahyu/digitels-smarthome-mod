@@ -807,7 +807,7 @@ async function syncStateFromBackend(options = {}) {
   try {
     const backendState = await apiRequest("/state");
     applyBackendState(backendState, { liveOnly: background });
-    if (background) updateProvisioningGatewayDom();
+    if (background && typeof updateProvisioningGatewayDom === "function") updateProvisioningGatewayDom();
   } catch (error) {
     if (error.message === "unauthorized") {
       authToken = "";
