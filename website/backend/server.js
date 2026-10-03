@@ -193,6 +193,24 @@ const server = http.createServer(async (req, res) => {
       if (!requireAdmin(user, res)) return;
       return sendJson(res, 200, await app.deleteElectricityRoom(decodeURIComponent(url.pathname.split("/").pop())));
     }
+
+    // Lamp Mappings CRUD endpoints
+    if (url.pathname === "/api/lamp-mappings" && req.method === "GET") {
+      return sendJson(res, 200, { lampMappings: app.lampMappings });
+    }
+    if (url.pathname === "/api/lamp-mappings" && req.method === "POST") {
+      if (!requireAdmin(user, res)) return;
+      return sendJson(res, 201, await app.saveLampMapping(await readJson(req)));
+    }
+    if (url.pathname.startsWith("/api/lamp-mappings/") && req.method === "DELETE") {
+      if (!requireAdmin(user, res)) return;
+      return sendJson(res, 200, await app.deleteLampMapping(decodeURIComponent(url.pathname.split("/").pop())));
+    }
+    if (url.pathname === "/api/lamp-mappings" && req.method === "PUT") {
+      if (!requireAdmin(user, res)) return;
+      return sendJson(res, 200, await app.saveLampMapping(await readJson(req)));
+    }
+
     if (url.pathname === "/api/users" && req.method === "POST") {
       if (!requireAdmin(user, res)) return;
       return sendJson(res, 201, { user: await createUser(await readJson(req)) });

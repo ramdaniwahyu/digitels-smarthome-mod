@@ -19,6 +19,7 @@ const CONFIG_FILE = new URL("./data/settings.json", import.meta.url);
 const LANDING_FILE = new URL("./data/landing.json", import.meta.url);
 const ELECTRICITY_FILE = new URL("./data/electricity.json", import.meta.url);
 const ROOMS_FILE = new URL("./data/rooms.json", import.meta.url);
+const LAMP_MAPPINGS_FILE = new URL("./data/lamp-mappings.json", import.meta.url);
 const MAX_LANDING_IMAGE_CHARS = 1_500_000;
 function normalizePocketBaseUrl(value = "") {
   const trimmed = String(value || "").trim().replace(/\/+$/, "");
@@ -45,6 +46,7 @@ const POCKETBASE_FIRMWARES_COLLECTION = process.env.POCKETBASE_FIRMWARES_COLLECT
 const POCKETBASE_LANDING_COLLECTION = process.env.POCKETBASE_LANDING_COLLECTION || "landing_content";
 const POCKETBASE_LANDING_ASSETS_COLLECTION = process.env.POCKETBASE_LANDING_ASSETS_COLLECTION || "landing_assets";
 const POCKETBASE_ELECTRICITY_COLLECTION = process.env.POCKETBASE_ELECTRICITY_COLLECTION || "electricity_rooms";
+const POCKETBASE_LAMP_MAPPINGS_COLLECTION = process.env.POCKETBASE_LAMP_MAPPINGS_COLLECTION || "lamp_mappings";
 
 const ROOM_COLLECTION_FIELDS = [
   ["local_id", "text"],
@@ -116,6 +118,19 @@ const ELECTRICITY_COLLECTION_FIELDS = [
   ["ats_location", "text"],
   ["remaining_kwh", "text"],
   ["condition", "text"],
+];
+
+const LAMP_MAPPINGS_COLLECTION_FIELDS = [
+  ["local_id", "text"],
+  ["room_name", "text"],
+  ["lamp_id", "number"],
+  ["lamp_name", "text"],
+  ["lamp_alias", "text"],
+  ["role", "text"],
+  ["node_id", "number"],
+  ["pin", "number"],
+  ["group_id", "number"],
+  ["assigned", "boolean"],
 ];
 
 export const groups = ["Living", "Kitchen", "Balkon", "M.Bath", "M.Bed", "G.Bath", "G.Bed"];
@@ -545,6 +560,7 @@ export class SmartHomeBackend {
     this.roomLampStates = {}; // Store lamp states per room: { roomId: { lampId: { value, name, alias } } }
     this.landing = normalizeLandingContent();
     this.electricityRooms = defaultElectricityRooms();
+    this.lampMappings = []; // Store lamp mappings for all rooms
     this.connection = "offline";
     this.client = null;
     this.pb = POCKETBASE_URL ? new PocketBase(POCKETBASE_URL) : null;
@@ -592,6 +608,7 @@ export class SmartHomeBackend {
     await this.loadPocketBaseState();
     await this.loadLandingContent();
     await this.loadElectricityRooms();
+    await this.loadLampMappings();
     this.applyRuntimeBroker();
     this.connectMqtt();
   }
@@ -788,6 +805,139 @@ export class SmartHomeBackend {
     return this.snapshot();
   }
 
+  // ========== Lamp Mappings CRUD ==========
+
+  async loadLampMappings() {
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    if (this.pb) {
+      try {
+        await this.ensurePocketBaseAuth();
+        await this.ensurePocketBaseCollections();
+        const records = await this.pb.collection(POCKETBASE_LAMP_MAPPINGS_COLLECTION).getFullList({ sort: "room_name,lamp_id" });
+        const pocketBaseMappings = records.map(this.recordToLampMapping);
+        const pocketBaseIds = new Set(pocketBaseMappings.map((m) => m.id));
+        const localMappings = await this.readLampMappingsFile();
+        const localOnlyMappings = localMappings.filter((m) => m.id && !pocketBaseIds.has(m.id));
+        this.lampMappings = [...pocketBaseMappings, ...localOnlyMappings]
+          .sort((a, b) => {
+            const roomCompare = String(a.room_name || "").localeCompare(String(b.room_name || ""), undefined, { numeric: true });
+            if (roomCompare !== 0) return roomCompare;
+            return (a.lamp_id || 0) - (b.lamp_id || 0);
+          });
+        if (localOnlyMappings.length) {
+          await Promise.all(localOnlyMappings.map((mapping) =>
+            this.upsertPocketBaseRecord(POCKETBASE_LAMP_MAPPINGS_COLLECTION, mapping.id, this.lampMappingToRecord(mapping))
+          ));
+          this.addLog("database", "PocketBase lamp mappings diseed dari cache lokal", `${localOnlyMappings.length} mapping`);
+        }
+        await this.persistLampMappings();
+        return;
+      } catch (error) {
+        this.database.status = "error";
+        this.database.message = error.message;
+        this.addLog("database-error", "PocketBase lamp mappings gagal, memakai cache lokal", error.message);
+      }
+    }
+
+    try {
+      const stored = await this.readLampMappingsFile();
+      this.lampMappings = stored;
+    } catch {
+      this.lampMappings = [];
+      await this.persistLampMappings();
+    }
+  }
+
+  async readLampMappingsFile() {
+    try {
+      const stored = JSON.parse(await fs.readFile(LAMP_MAPPINGS_FILE, "utf8"));
+      return Array.isArray(stored) ? stored : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async persistLampMappings() {
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    await fs.writeFile(LAMP_MAPPINGS_FILE, JSON.stringify(this.lampMappings, null, 2));
+  }
+
+  recordToLampMapping(record) {
+    return {
+      id: record.local_id || `${record.room_name}_${record.lamp_id}`,
+      room_name: record.room_name || "",
+      lamp_id: Number(record.lamp_id ?? 0),
+      lamp_name: record.lamp_name || "",
+      lamp_alias: record.lamp_alias || "",
+      role: record.role || "dimmer",
+      node_id: Number(record.node_id ?? 1),
+      pin: Number(record.pin ?? 0),
+      group_id: Number(record.group_id ?? 0),
+      assigned: Boolean(record.assigned ?? false),
+    };
+  }
+
+  lampMappingToRecord(mapping) {
+    return {
+      local_id: mapping.id,
+      room_name: mapping.room_name || "",
+      lamp_id: mapping.lamp_id ?? 0,
+      lamp_name: mapping.lamp_name || "",
+      lamp_alias: mapping.lamp_alias || "",
+      role: mapping.role || "dimmer",
+      node_id: mapping.node_id ?? 1,
+      pin: mapping.pin ?? 0,
+      group_id: mapping.group_id ?? 0,
+      assigned: mapping.assigned ?? false,
+    };
+  }
+
+  async saveLampMapping(input) {
+    const mapping = {
+      id: input.id || `${input.room_name}_${input.lamp_id}`,
+      room_name: input.room_name || "",
+      lamp_id: Number(input.lamp_id ?? 0),
+      lamp_name: input.lamp_name || "",
+      lamp_alias: input.lamp_alias || "",
+      role: input.role || "dimmer",
+      node_id: Number(input.node_id ?? 1),
+      pin: Number(input.pin ?? 0),
+      group_id: Number(input.group_id ?? 0),
+      assigned: Boolean(input.assigned ?? true),
+    };
+
+    this.lampMappings = [
+      ...this.lampMappings.filter((item) => item.id !== mapping.id),
+      mapping,
+    ].sort((a, b) => {
+      const roomCompare = String(a.room_name || "").localeCompare(String(b.room_name || ""), undefined, { numeric: true });
+      if (roomCompare !== 0) return roomCompare;
+      return (a.lamp_id || 0) - (b.lamp_id || 0);
+    });
+
+    await this.persistLampMappings();
+    if (this.pb) {
+      await this.upsertPocketBaseRecord(POCKETBASE_LAMP_MAPPINGS_COLLECTION, mapping.id, this.lampMappingToRecord(mapping));
+      this.database.status = "synced";
+      this.database.message = `PocketBase ${POCKETBASE_URL}`;
+    }
+    this.addLog("lamp-mapping", "Lamp mapping disimpan", `${mapping.room_name} / ${mapping.lamp_name} -> ${mapping.role}:${mapping.node_id}:${mapping.pin}`);
+    return this.snapshot();
+  }
+
+  async deleteLampMapping(id) {
+    const mapping = this.lampMappings.find((item) => item.id === id);
+    if (!mapping) throw new Error("lamp mapping tidak ditemukan");
+
+    this.lampMappings = this.lampMappings.filter((item) => item.id !== id);
+    await this.persistLampMappings();
+    if (this.pb) await this.deletePocketBaseRecord(POCKETBASE_LAMP_MAPPINGS_COLLECTION, id);
+    this.addLog("lamp-mapping", "Lamp mapping dihapus", `${mapping.room_name} / ${mapping.lamp_name}`);
+    return this.snapshot();
+  }
+
+  // ========== End Lamp Mappings CRUD ==========
+
   applyRuntimeBroker() {
     this.config.brokerUrl = runtimeBrokerUrl(this.config.brokerUrl);
     this.config.rooms = (this.config.rooms || []).map((room) => ({
@@ -861,6 +1011,7 @@ export class SmartHomeBackend {
       this.ensurePocketBaseCollection(POCKETBASE_LANDING_COLLECTION, LANDING_COLLECTION_FIELDS, { listRule: "", viewRule: "" }),
       this.ensurePocketBaseCollection(POCKETBASE_LANDING_ASSETS_COLLECTION, LANDING_ASSET_COLLECTION_FIELDS, { listRule: "", viewRule: "" }),
       this.ensurePocketBaseCollection(POCKETBASE_ELECTRICITY_COLLECTION, ELECTRICITY_COLLECTION_FIELDS, { listRule: "", viewRule: "" }),
+      this.ensurePocketBaseCollection(POCKETBASE_LAMP_MAPPINGS_COLLECTION, LAMP_MAPPINGS_COLLECTION_FIELDS, { listRule: "", viewRule: "" }),
     ]);
   }
 
@@ -1084,6 +1235,7 @@ export class SmartHomeBackend {
       roomLampStates: this.roomLampStates,
       landing: this.landing,
       electricityRooms: this.electricityRooms,
+      lampMappings: this.lampMappings,
       database: this.database,
     };
   }

@@ -151,6 +151,7 @@ const defaultState = {
   roomLampStates: {}, // Store lamp states per room: { roomId: { lampId: { value, name, alias } } }
   landingContent: DEFAULT_LANDING_CONTENT,
   electricityRooms: [],
+  lampMappings: [], // Store lamp mappings for all rooms
   liveControl: {
     role: "dimmer",
     node: 1,
@@ -279,6 +280,7 @@ function normalizeBrokerState(nextState) {
     roomPresence: nextState.roomPresence ?? {},
     landingContent: normalizeLandingContent(nextState.landingContent),
     electricityRooms: normalizeElectricityRooms(nextState.electricityRooms),
+    lampMappings: Array.isArray(nextState.lampMappings) ? nextState.lampMappings : [],
     currentUser: nextState.currentUser ?? null,
     users: nextState.users ?? [],
     gateways: nextState.gateways ?? [],
@@ -575,6 +577,57 @@ function roomSlug(name) {
   return cleaned;
 }
 
+function renderMappingSummaryTable(mappings = [], rooms = []) {
+  if (!mappings.length) {
+    return `<p class="text-muted text-sm p-4 text-center">Belum ada data mapping. Klik "Tambah" untuk menambahkan.</p>`;
+  }
+
+  // Group mappings by room
+  const byRoom = {};
+  for (const m of mappings) {
+    const roomName = m.room_name || "Unknown Room";
+    if (!byRoom[roomName]) byRoom[roomName] = [];
+    byRoom[roomName].push(m);
+  }
+
+  return Object.entries(byRoom).map(([roomName, roomMappings]) => `
+    <div class="mapping-room-group">
+      <div class="mapping-room-header">${escapeHtml(roomName)} (${roomMappings.length})</div>
+      <div class="mapping-table-wrapper">
+        <table class="mapping-table">
+          <thead>
+            <tr>
+              <th>Lampu</th>
+              <th>Role</th>
+              <th>Node</th>
+              <th>Pin</th>
+              <th>Group</th>
+              <th>Aksi</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${roomMappings.map(m => `
+              <tr data-mapping-id="${escapeHtml(m.id)}">
+                <td><strong>${escapeHtml(m.lamp_alias || m.lamp_name || `Lamp ${m.lamp_id}`)}</strong></td>
+                <td><span class="chip chip-${m.role === 'dimmer' ? 'ok' : 'neutral'}">${escapeHtml(m.role)}</span></td>
+                <td>${m.node_id}</td>
+                <td>${m.pin}</td>
+                <td>${groups[m.group_id] || m.group_id}</td>
+                <td>
+                  <div class="flex gap-1">
+                    <button class="icon-btn small" type="button" data-edit-mapping="${escapeHtml(m.id)}" title="Edit">${icon("edit")}</button>
+                    <button class="icon-btn small" type="button" data-delete-mapping="${escapeHtml(m.id)}" title="Hapus">${icon("delete")}</button>
+                  </div>
+                </td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `).join("");
+}
+
 function activeRoom() {
   return state.rooms.find((room) => room.id === state.selectedRoomId) ?? state.rooms[0] ?? null;
 }
@@ -670,6 +723,7 @@ function applyBackendState(data = {}, options = {}) {
   if (data.roomLampStates) state.roomLampStates = data.roomLampStates;
   if (data.landing) state.landingContent = normalizeLandingContent(data.landing);
   if (data.electricityRooms) state.electricityRooms = normalizeElectricityRooms(data.electricityRooms);
+  if (Array.isArray(data.lampMappings)) state.lampMappings = data.lampMappings;
   saveState();
 }
 
@@ -814,6 +868,60 @@ async function loadElectricityRooms() {
     return state.electricityRooms;
   }
 }
+
+// ========== Lamp Mappings CRUD ==========
+
+async function loadLampMappings() {
+  try {
+    const result = await apiRequest(`/lamp-mappings?t=${Date.now()}`, { auth: false, cache: "no-store" });
+    if (Array.isArray(result.lampMappings)) {
+      state.lampMappings = result.lampMappings;
+      saveState();
+    }
+    return state.lampMappings;
+  } catch (error) {
+    addLog("lamp-mapping-error", "Gagal memuat lamp mappings", error.message);
+    return state.lampMappings;
+  }
+}
+
+async function saveLampMapping(mapping) {
+  if (!isAdmin()) return;
+  try {
+    const result = await apiRequest("/lamp-mappings", {
+      method: "POST",
+      body: JSON.stringify(mapping),
+    });
+    if (Array.isArray(result.lampMappings)) {
+      state.lampMappings = result.lampMappings;
+    }
+    addLog("lamp-mapping", "Lamp mapping disimpan", `${mapping.room_name} / ${mapping.lamp_name}`);
+    saveState();
+    return true;
+  } catch (error) {
+    addLog("lamp-mapping-error", "Simpan lamp mapping gagal", error.message);
+    return false;
+  }
+}
+
+async function deleteLampMapping(id) {
+  if (!isAdmin()) return;
+  if (!window.confirm("Hapus mapping ini?")) return;
+  try {
+    const result = await apiRequest(`/lamp-mappings/${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (Array.isArray(result.lampMappings)) {
+      state.lampMappings = result.lampMappings;
+    }
+    addLog("lamp-mapping", "Lamp mapping dihapus", id);
+    saveState();
+    return true;
+  } catch (error) {
+    addLog("lamp-mapping-error", "Hapus lamp mapping gagal", error.message);
+    return false;
+  }
+}
+
+// ========== End Lamp Mappings CRUD ==========
 
 async function loadTusDatabase() {
   try {
@@ -1157,6 +1265,98 @@ function openDeleteModal(roomName) {
 function closeModals() {
   document.querySelectorAll(".modal").forEach(m => m.classList.add("hidden"));
   pendingDeleteRoom = null;
+}
+
+function openMappingModal(editId = null) {
+  const modal = document.getElementById("mapping-modal");
+  const title = document.getElementById("mapping-modal-title");
+  const editIdInput = document.getElementById("mapping-edit-id");
+  const roomSelect = document.getElementById("mapping-room-name");
+  const lampNameInput = document.getElementById("mapping-lamp-name");
+  const lampAliasInput = document.getElementById("mapping-lamp-alias");
+  const lampIdInput = document.getElementById("mapping-lamp-id");
+  const roleSelect = document.getElementById("mapping-role");
+  const nodeIdInput = document.getElementById("mapping-node-id");
+  const pinInput = document.getElementById("mapping-pin");
+  const groupIdSelect = document.getElementById("mapping-group-id");
+
+  // Reset form
+  editIdInput.value = "";
+  roomSelect.value = activeRoom()?.room_name || "";
+  lampNameInput.value = "";
+  lampAliasInput.value = "";
+  lampIdInput.value = "0";
+  roleSelect.value = "dimmer";
+  nodeIdInput.value = "1";
+  pinInput.value = "0";
+  groupIdSelect.value = "0";
+
+  if (editId) {
+    // Edit mode - populate form
+    const mapping = state.lampMappings.find(m => m.id === editId);
+    if (mapping) {
+      title.textContent = "Edit Mapping";
+      editIdInput.value = mapping.id;
+      roomSelect.value = mapping.room_name || "";
+      lampNameInput.value = mapping.lamp_name || "";
+      lampAliasInput.value = mapping.lamp_alias || "";
+      lampIdInput.value = mapping.lamp_id ?? 0;
+      roleSelect.value = mapping.role || "dimmer";
+      nodeIdInput.value = mapping.node_id ?? 1;
+      pinInput.value = mapping.pin ?? 0;
+      groupIdSelect.value = mapping.group_id ?? 0;
+    }
+  } else {
+    title.textContent = "Tambah Mapping";
+  }
+
+  modal.classList.remove("hidden");
+  lampNameInput.focus();
+}
+
+async function saveMappingFromModal() {
+  const editIdInput = document.getElementById("mapping-edit-id");
+  const roomSelect = document.getElementById("mapping-room-name");
+  const lampNameInput = document.getElementById("mapping-lamp-name");
+  const lampAliasInput = document.getElementById("mapping-lamp-alias");
+  const lampIdInput = document.getElementById("mapping-lamp-id");
+  const roleSelect = document.getElementById("mapping-role");
+  const nodeIdInput = document.getElementById("mapping-node-id");
+  const pinInput = document.getElementById("mapping-pin");
+  const groupIdSelect = document.getElementById("mapping-group-id");
+
+  const roomName = roomSelect.value.trim();
+  const lampName = lampNameInput.value.trim();
+  const lampAlias = lampAliasInput.value.trim();
+  const lampId = parseInt(lampIdInput.value, 10) || 0;
+  const role = roleSelect.value;
+  const nodeId = parseInt(nodeIdInput.value, 10) || 1;
+  const pin = parseInt(pinInput.value, 10) || 0;
+  const groupId = parseInt(groupIdSelect.value, 10) || 0;
+
+  if (!roomName || !lampName) {
+    window.alert("Room dan Nama Lampu wajib diisi!");
+    return;
+  }
+
+  const mapping = {
+    id: editIdInput.value || `${roomName}_${lampId}`,
+    room_name: roomName,
+    lamp_id: lampId,
+    lamp_name: lampName,
+    lamp_alias: lampAlias,
+    role: role,
+    node_id: nodeId,
+    pin: pin,
+    group_id: groupId,
+    assigned: true,
+  };
+
+  const success = await saveLampMapping(mapping);
+  if (success) {
+    closeModals();
+    render();
+  }
 }
 
 async function saveRoomFromModal() {
@@ -2618,6 +2818,59 @@ function renderRoomDatabase() {
           </div>
         </div>
       </div>
+
+      <!-- Modal Lamp Mapping Editor -->
+      <div id="mapping-modal" class="modal hidden">
+        <div class="modal-backdrop" data-action="close-modal"></div>
+        <div class="modal-content modal-lg">
+          <div class="modal-header">
+            <h3 id="mapping-modal-title">Tambah Mapping</h3>
+            <button class="icon-btn" type="button" data-action="close-modal">${icon("close")}</button>
+          </div>
+          <form id="mapping-form" class="modal-body">
+            <input type="hidden" id="mapping-edit-id" value="">
+            <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <label class="field-label">Room
+                <select class="input" id="mapping-room-name" required>
+                  <option value="">-- Pilih Room --</option>
+                  ${state.rooms.map(r => `<option value="${escapeHtml(r.room_name)}">${escapeHtml(r.room_name)}</option>`).join("")}
+                </select>
+              </label>
+              <label class="field-label">Nama Lampu
+                <input class="input" type="text" id="mapping-lamp-name" placeholder="Contoh: Living Track" required>
+              </label>
+              <label class="field-label">Alias Lampu
+                <input class="input" type="text" id="mapping-lamp-alias" placeholder="Contoh: LivTrack">
+              </label>
+              <label class="field-label">Lamp ID
+                <input class="input" type="number" id="mapping-lamp-id" value="0" min="0" max="255" required>
+              </label>
+              <label class="field-label">Role
+                <select class="input" id="mapping-role">
+                  <option value="dimmer">Dimmer</option>
+                  <option value="relay">Relay</option>
+                  <option value="lcd">LCD</option>
+                </select>
+              </label>
+              <label class="field-label">Node ID
+                <input class="input" type="number" id="mapping-node-id" value="1" min="0" max="255" required>
+              </label>
+              <label class="field-label">Pin/Channel
+                <input class="input" type="number" id="mapping-pin" value="0" min="0" max="64" required>
+              </label>
+              <label class="field-label">Group
+                <select class="input" id="mapping-group-id">
+                  ${groups.map((g, i) => `<option value="${i}">${g}</option>`).join("")}
+                </select>
+              </label>
+            </div>
+            <div class="modal-actions mt-4">
+              <button class="btn-secondary" type="button" data-action="close-modal">Batal</button>
+              <button class="btn-primary" type="submit">Simpan Mapping</button>
+            </div>
+          </form>
+        </div>
+      </div>
     `,
     "Database Room",
     "Database semua ruangan dengan meter ID dan AES key.",
@@ -3143,44 +3396,57 @@ function renderDashboard() {
         </div>
       </section>
 
-      <!-- Virtual To Physical - Full width, with margin top -->
-      <section class="panel mt-4">
-        <div class="panel-head"><div><p class="label">Initial Room Config</p><h2>Virtual To Physical</h2></div></div>
-        <form class="v2p-grid" data-lamp-map-form>
-          <div class="v2p-left">
-            <label class="field-label">Nama Lampu
-              ${lampStepper("mapping", selectedLamp?.alias || selectedLamp?.name)}
-            </label>
-            <label class="field-label">Role Node<select class="input" name="role">${roles.map((role) => `<option ${mapping.role === role ? "selected" : ""}>${role}</option>`).join("")}</select></label>
-            ${numberStepper("ID Node", "node", mapping.node ?? 1, 0, 255)}
-            ${numberStepper("Channel Node", "pin", mapping.pin ?? 0, 0, 64)}
-            <label class="field-label">Group Lampu
-              <select class="input" name="group">
-                ${groups.map((group, id) => `<option value="${id}" ${Number(mapping.group ?? 0) === id ? "selected" : ""}>${group}</option>`).join("")}
-              </select>
-            </label>
-            <div class="form-actions">
-              <button class="btn-primary" type="submit" data-mapping-save>${icon("settings_input_hdmi")}MAPPING</button>
-              <button class="btn-secondary" type="button" data-get-map>${icon("download")}Load</button>
-              <button class="btn-secondary" type="button" data-clear-map>${icon("delete")}Clear</button>
+      <!-- Mapping Summary & Initial Room Config - Side by side -->
+      <div class="mapping-panels-grid mt-4">
+        <!-- Left: Initial Room Config -->
+        <section class="panel">
+          <div class="panel-head"><div><p class="label">Initial Room Config</p><h2>Virtual To Physical</h2></div></div>
+          <form class="v2p-grid" data-lamp-map-form>
+            <div class="v2p-left">
+              <label class="field-label">Nama Lampu
+                ${lampStepper("mapping", selectedLamp?.alias || selectedLamp?.name)}
+              </label>
+              <label class="field-label">Role Node<select class="input" name="role">${roles.map((role) => `<option ${mapping.role === role ? "selected" : ""}>${role}</option>`).join("")}</select></label>
+              ${numberStepper("ID Node", "node", mapping.node ?? 1, 0, 255)}
+              ${numberStepper("Channel Node", "pin", mapping.pin ?? 0, 0, 64)}
+              <label class="field-label">Group Lampu
+                <select class="input" name="group">
+                  ${groups.map((group, id) => `<option value="${id}" ${Number(mapping.group ?? 0) === id ? "selected" : ""}>${group}</option>`).join("")}
+                </select>
+              </label>
+              <div class="form-actions">
+                <button class="btn-primary" type="submit" data-mapping-save>${icon("settings_input_hdmi")}MAPPING</button>
+                <button class="btn-secondary" type="button" data-get-map>${icon("download")}Load</button>
+                <button class="btn-secondary" type="button" data-clear-map>${icon("delete")}Clear</button>
+              </div>
             </div>
+            <div class="v2p-right">
+              <p class="label">Physical Test</p>
+              <div class="multi-stepper compact-multi-stepper">
+                <button class="icon-btn" type="button" data-mapping-multi-remove>${icon("remove")}</button>
+                <input class="input" name="multiPins" value="${state.mappingMultiChannels || "0,1,2,3"}" readonly>
+                <button class="icon-btn primary" type="button" data-mapping-multi-add>${icon("add")}</button>
+              </div>
+              <div class="physical-test-actions">
+                <button class="btn-primary" type="button" data-mapping-channel-on>${icon("toggle_on")}Ch ON</button>
+                <button class="btn-secondary" type="button" data-mapping-channel-off>${icon("toggle_off")}Ch OFF</button>
+                <button class="btn-primary" type="button" data-mapping-multi-on>${icon("select_all")}Multi ON</button>
+                <button class="btn-secondary" type="button" data-mapping-multi-off>${icon("deselect")}Multi OFF</button>
+              </div>
+            </div>
+          </form>
+        </section>
+
+        <!-- Right: Mapping Summary Database -->
+        <section class="panel">
+          <div class="panel-head"><div><p class="label">Mapping Database</p><h2>Rangkuman Mapping</h2></div>
+            <button class="btn-secondary" type="button" data-open-mapping-modal>${icon("add")}Tambah</button>
           </div>
-          <div class="v2p-right">
-            <p class="label">Physical Test</p>
-            <div class="multi-stepper compact-multi-stepper">
-              <button class="icon-btn" type="button" data-mapping-multi-remove>${icon("remove")}</button>
-              <input class="input" name="multiPins" value="${state.mappingMultiChannels || "0,1,2,3"}" readonly>
-              <button class="icon-btn primary" type="button" data-mapping-multi-add>${icon("add")}</button>
-            </div>
-            <div class="physical-test-actions">
-              <button class="btn-primary" type="button" data-mapping-channel-on>${icon("toggle_on")}Ch ON</button>
-              <button class="btn-secondary" type="button" data-mapping-channel-off>${icon("toggle_off")}Ch OFF</button>
-              <button class="btn-primary" type="button" data-mapping-multi-on>${icon("select_all")}Multi ON</button>
-              <button class="btn-secondary" type="button" data-mapping-multi-off>${icon("deselect")}Multi OFF</button>
-            </div>
+          <div class="mapping-summary-list" data-mapping-summary>
+            ${renderMappingSummaryTable(state.lampMappings, state.rooms)}
           </div>
-        </form>
-      </section>
+        </section>
+      </div>
     `,
     "Smart Home",
     "Dashboard kontrol lamp, group, dan monitoring state dari room target.",
@@ -4053,6 +4319,28 @@ function bindEvents() {
   document.querySelector("[data-delete-active-room]")?.addEventListener("click", () => {
     const room = activeRoom();
     if (room) deleteProvisioningRoom(room.id);
+  });
+
+  // Lamp Mapping Modal handlers
+  document.querySelector("[data-open-mapping-modal]")?.addEventListener("click", () => {
+    openMappingModal();
+  });
+  document.querySelectorAll("[data-edit-mapping]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const id = button.dataset.editMapping;
+      openMappingModal(id);
+    });
+  });
+  document.querySelectorAll("[data-delete-mapping]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const id = button.dataset.deleteMapping;
+      await deleteLampMapping(id);
+      render();
+    });
+  });
+  document.querySelector("#mapping-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    await saveMappingFromModal();
   });
   document.querySelector("[data-load-users]")?.addEventListener("click", loadUsers);
   document.querySelectorAll("[data-user-form]").forEach((form) => {
