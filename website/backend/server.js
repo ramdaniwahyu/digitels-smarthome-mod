@@ -240,6 +240,11 @@ const server = http.createServer(async (req, res) => {
       const result = await app.publish(body.path, body.payload ?? "", body.options ?? {});
       return sendJson(res, 200, result);
     }
+    if (url.pathname === "/api/lamp-mappings/sync" && req.method === "POST") {
+      if (!requireAdmin(user, res)) return;
+      await app.requestAllMappingsFromGateway();
+      return sendJson(res, 200, { ok: true, message: "Request mapping dikirim ke gateway" });
+    }
 
     return sendJson(res, 404, { error: "not_found" });
   } catch (error) {

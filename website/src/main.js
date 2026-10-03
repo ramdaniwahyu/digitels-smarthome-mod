@@ -579,7 +579,7 @@ function roomSlug(name) {
 
 function renderMappingSummaryTable(mappings = [], rooms = []) {
   if (!mappings.length) {
-    return `<p class="text-muted text-sm p-4 text-center">Belum ada data mapping. Klik "Tambah" untuk menambahkan.</p>`;
+    return `<p class="text-muted text-sm p-4 text-center">Belum ada data mapping.<br>Klik "Sync dari Gateway" untuk mengambil data.</p>`;
   }
 
   // Group mappings by room
@@ -592,7 +592,7 @@ function renderMappingSummaryTable(mappings = [], rooms = []) {
 
   return Object.entries(byRoom).map(([roomName, roomMappings]) => `
     <div class="mapping-room-group">
-      <div class="mapping-room-header">${escapeHtml(roomName)} (${roomMappings.length})</div>
+      <div class="mapping-room-header">${escapeHtml(roomName)} (${roomMappings.length} lampu)</div>
       <div class="mapping-table-wrapper">
         <table class="mapping-table">
           <thead>
@@ -602,7 +602,6 @@ function renderMappingSummaryTable(mappings = [], rooms = []) {
               <th>Node</th>
               <th>Pin</th>
               <th>Group</th>
-              <th>Aksi</th>
             </tr>
           </thead>
           <tbody>
@@ -613,12 +612,6 @@ function renderMappingSummaryTable(mappings = [], rooms = []) {
                 <td>${m.node_id}</td>
                 <td>${m.pin}</td>
                 <td>${groups[m.group_id] || m.group_id}</td>
-                <td>
-                  <div class="flex gap-1">
-                    <button class="icon-btn small" type="button" data-edit-mapping="${escapeHtml(m.id)}" title="Edit">${icon("edit")}</button>
-                    <button class="icon-btn small" type="button" data-delete-mapping="${escapeHtml(m.id)}" title="Hapus">${icon("delete")}</button>
-                  </div>
-                </td>
               </tr>
             `).join("")}
           </tbody>
@@ -901,6 +894,21 @@ async function saveLampMapping(mapping) {
   } catch (error) {
     addLog("lamp-mapping-error", "Simpan lamp mapping gagal", error.message);
     return false;
+  }
+}
+
+async function syncMappingsFromGateway() {
+  if (!isAdmin()) return;
+  try {
+    const result = await apiRequest("/lamp-mappings/sync", { method: "POST" });
+    addLog("lamp-mapping", "Sync mapping diminta", "Menunggu response dari gateway...");
+    // Reload mappings after a delay to allow gateway to respond
+    setTimeout(async () => {
+      await loadLampMappings();
+      render();
+    }, 3000);
+  } catch (error) {
+    addLog("lamp-mapping-error", "Sync mapping gagal", error.message);
   }
 }
 
@@ -1265,98 +1273,6 @@ function openDeleteModal(roomName) {
 function closeModals() {
   document.querySelectorAll(".modal").forEach(m => m.classList.add("hidden"));
   pendingDeleteRoom = null;
-}
-
-function openMappingModal(editId = null) {
-  const modal = document.getElementById("mapping-modal");
-  const title = document.getElementById("mapping-modal-title");
-  const editIdInput = document.getElementById("mapping-edit-id");
-  const roomSelect = document.getElementById("mapping-room-name");
-  const lampNameInput = document.getElementById("mapping-lamp-name");
-  const lampAliasInput = document.getElementById("mapping-lamp-alias");
-  const lampIdInput = document.getElementById("mapping-lamp-id");
-  const roleSelect = document.getElementById("mapping-role");
-  const nodeIdInput = document.getElementById("mapping-node-id");
-  const pinInput = document.getElementById("mapping-pin");
-  const groupIdSelect = document.getElementById("mapping-group-id");
-
-  // Reset form
-  editIdInput.value = "";
-  roomSelect.value = activeRoom()?.room_name || "";
-  lampNameInput.value = "";
-  lampAliasInput.value = "";
-  lampIdInput.value = "0";
-  roleSelect.value = "dimmer";
-  nodeIdInput.value = "1";
-  pinInput.value = "0";
-  groupIdSelect.value = "0";
-
-  if (editId) {
-    // Edit mode - populate form
-    const mapping = state.lampMappings.find(m => m.id === editId);
-    if (mapping) {
-      title.textContent = "Edit Mapping";
-      editIdInput.value = mapping.id;
-      roomSelect.value = mapping.room_name || "";
-      lampNameInput.value = mapping.lamp_name || "";
-      lampAliasInput.value = mapping.lamp_alias || "";
-      lampIdInput.value = mapping.lamp_id ?? 0;
-      roleSelect.value = mapping.role || "dimmer";
-      nodeIdInput.value = mapping.node_id ?? 1;
-      pinInput.value = mapping.pin ?? 0;
-      groupIdSelect.value = mapping.group_id ?? 0;
-    }
-  } else {
-    title.textContent = "Tambah Mapping";
-  }
-
-  modal.classList.remove("hidden");
-  lampNameInput.focus();
-}
-
-async function saveMappingFromModal() {
-  const editIdInput = document.getElementById("mapping-edit-id");
-  const roomSelect = document.getElementById("mapping-room-name");
-  const lampNameInput = document.getElementById("mapping-lamp-name");
-  const lampAliasInput = document.getElementById("mapping-lamp-alias");
-  const lampIdInput = document.getElementById("mapping-lamp-id");
-  const roleSelect = document.getElementById("mapping-role");
-  const nodeIdInput = document.getElementById("mapping-node-id");
-  const pinInput = document.getElementById("mapping-pin");
-  const groupIdSelect = document.getElementById("mapping-group-id");
-
-  const roomName = roomSelect.value.trim();
-  const lampName = lampNameInput.value.trim();
-  const lampAlias = lampAliasInput.value.trim();
-  const lampId = parseInt(lampIdInput.value, 10) || 0;
-  const role = roleSelect.value;
-  const nodeId = parseInt(nodeIdInput.value, 10) || 1;
-  const pin = parseInt(pinInput.value, 10) || 0;
-  const groupId = parseInt(groupIdSelect.value, 10) || 0;
-
-  if (!roomName || !lampName) {
-    window.alert("Room dan Nama Lampu wajib diisi!");
-    return;
-  }
-
-  const mapping = {
-    id: editIdInput.value || `${roomName}_${lampId}`,
-    room_name: roomName,
-    lamp_id: lampId,
-    lamp_name: lampName,
-    lamp_alias: lampAlias,
-    role: role,
-    node_id: nodeId,
-    pin: pin,
-    group_id: groupId,
-    assigned: true,
-  };
-
-  const success = await saveLampMapping(mapping);
-  if (success) {
-    closeModals();
-    render();
-  }
 }
 
 async function saveRoomFromModal() {
@@ -2818,59 +2734,6 @@ function renderRoomDatabase() {
           </div>
         </div>
       </div>
-
-      <!-- Modal Lamp Mapping Editor -->
-      <div id="mapping-modal" class="modal hidden">
-        <div class="modal-backdrop" data-action="close-modal"></div>
-        <div class="modal-content modal-lg">
-          <div class="modal-header">
-            <h3 id="mapping-modal-title">Tambah Mapping</h3>
-            <button class="icon-btn" type="button" data-action="close-modal">${icon("close")}</button>
-          </div>
-          <form id="mapping-form" class="modal-body">
-            <input type="hidden" id="mapping-edit-id" value="">
-            <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <label class="field-label">Room
-                <select class="input" id="mapping-room-name" required>
-                  <option value="">-- Pilih Room --</option>
-                  ${state.rooms.map(r => `<option value="${escapeHtml(r.room_name)}">${escapeHtml(r.room_name)}</option>`).join("")}
-                </select>
-              </label>
-              <label class="field-label">Nama Lampu
-                <input class="input" type="text" id="mapping-lamp-name" placeholder="Contoh: Living Track" required>
-              </label>
-              <label class="field-label">Alias Lampu
-                <input class="input" type="text" id="mapping-lamp-alias" placeholder="Contoh: LivTrack">
-              </label>
-              <label class="field-label">Lamp ID
-                <input class="input" type="number" id="mapping-lamp-id" value="0" min="0" max="255" required>
-              </label>
-              <label class="field-label">Role
-                <select class="input" id="mapping-role">
-                  <option value="dimmer">Dimmer</option>
-                  <option value="relay">Relay</option>
-                  <option value="lcd">LCD</option>
-                </select>
-              </label>
-              <label class="field-label">Node ID
-                <input class="input" type="number" id="mapping-node-id" value="1" min="0" max="255" required>
-              </label>
-              <label class="field-label">Pin/Channel
-                <input class="input" type="number" id="mapping-pin" value="0" min="0" max="64" required>
-              </label>
-              <label class="field-label">Group
-                <select class="input" id="mapping-group-id">
-                  ${groups.map((g, i) => `<option value="${i}">${g}</option>`).join("")}
-                </select>
-              </label>
-            </div>
-            <div class="modal-actions mt-4">
-              <button class="btn-secondary" type="button" data-action="close-modal">Batal</button>
-              <button class="btn-primary" type="submit">Simpan Mapping</button>
-            </div>
-          </form>
-        </div>
-      </div>
     `,
     "Database Room",
     "Database semua ruangan dengan meter ID dan AES key.",
@@ -3439,8 +3302,8 @@ function renderDashboard() {
 
         <!-- Right: Mapping Summary Database -->
         <section class="panel">
-          <div class="panel-head"><div><p class="label">Mapping Database</p><h2>Rangkuman Mapping</h2></div>
-            <button class="btn-secondary" type="button" data-open-mapping-modal>${icon("add")}Tambah</button>
+          <div class="panel-head"><div><p class="label">Mapping Database</p><h2>Rangkuman Mapping</h2><p class="text-xs text-muted">Data bersumber dari gateway</p></div>
+            <button class="btn-secondary" type="button" data-sync-mappings>${icon("sync")}Sync dari Gateway</button>
           </div>
           <div class="mapping-summary-list" data-mapping-summary>
             ${renderMappingSummaryTable(state.lampMappings, state.rooms)}
@@ -4321,26 +4184,9 @@ function bindEvents() {
     if (room) deleteProvisioningRoom(room.id);
   });
 
-  // Lamp Mapping Modal handlers
-  document.querySelector("[data-open-mapping-modal]")?.addEventListener("click", () => {
-    openMappingModal();
-  });
-  document.querySelectorAll("[data-edit-mapping]").forEach((button) => {
-    button.addEventListener("click", () => {
-      const id = button.dataset.editMapping;
-      openMappingModal(id);
-    });
-  });
-  document.querySelectorAll("[data-delete-mapping]").forEach((button) => {
-    button.addEventListener("click", async () => {
-      const id = button.dataset.deleteMapping;
-      await deleteLampMapping(id);
-      render();
-    });
-  });
-  document.querySelector("#mapping-form")?.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    await saveMappingFromModal();
+  // Lamp Mapping sync handler
+  document.querySelector("[data-sync-mappings]")?.addEventListener("click", async () => {
+    await syncMappingsFromGateway();
   });
   document.querySelector("[data-load-users]")?.addEventListener("click", loadUsers);
   document.querySelectorAll("[data-user-form]").forEach((form) => {

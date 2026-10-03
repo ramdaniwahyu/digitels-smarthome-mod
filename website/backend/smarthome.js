@@ -1605,6 +1605,12 @@ export class SmartHomeBackend {
         const id = Number(mapMatch[1]);
         const assigned = Boolean(data.assigned ?? data.mapped ?? data.role);
         const value = Number(data.state ?? 0);
+        const role = data.role || "dimmer";
+        const node_id = Number(data.node ?? 1);
+        const pin = Number(data.pin ?? 0);
+        const group_id = Number(data.group ?? 0);
+        const lamp_name = data.name || "";
+        const lamp_alias = data.alias || "";
 
         // Store map state per room
         if (topicRoom) {
@@ -1612,13 +1618,47 @@ export class SmartHomeBackend {
           this.roomLampStates[topicRoom.id][id] = {
             ...this.roomLampStates[topicRoom.id][id],
             assigned,
-            role: data.role,
-            node: Number(data.node),
-            pin: Number(data.pin),
-            group: Number(data.group),
+            role: role,
+            node: node_id,
+            pin: pin,
+            group: group_id,
             value,
             received_at: Date.now(),
           };
+        }
+
+        // Auto-save mapping to database when received from gateway
+        if (assigned && topicRoom) {
+          const mappingId = `${topicRoom.room_name}_${id}`;
+          const existingIndex = this.lampMappings.findIndex(m => m.id === mappingId);
+          const newMapping = {
+            id: mappingId,
+            room_name: topicRoom.room_name || "",
+            lamp_id: id,
+            lamp_name: lamp_name,
+            lamp_alias: lamp_alias,
+            role: role,
+            node_id: node_id,
+            pin: pin,
+            group_id: group_id,
+            assigned: true,
+          };
+
+          if (existingIndex >= 0) {
+            // Update existing mapping
+            this.lampMappings[existingIndex] = newMapping;
+          } else {
+            // Add new mapping
+            this.lampMappings.push(newMapping);
+          }
+          // Sort and persist
+          this.lampMappings.sort((a, b) => {
+            const roomCompare = String(a.room_name || "").localeCompare(String(b.room_name || ""), undefined, { numeric: true });
+            if (roomCompare !== 0) return roomCompare;
+            return (a.lamp_id || 0) - (b.lamp_id || 0);
+          });
+          this.persistLampMappings();
+          this.addLog("lamp-mapping", "Auto-sync mapping dari gateway", `${topicRoom.room_name}/${lamp_alias || lamp_name} -> ${role}:${node_id}:${pin}`);
         }
 
         this.lastMappingResponse = {
@@ -1635,13 +1675,13 @@ export class SmartHomeBackend {
             lamp.id === id
               ? {
                 ...lamp,
-                name: data.name ?? lamp.name,
-                alias: data.alias ?? lamp.alias,
+                name: lamp_name || lamp.name,
+                alias: lamp_alias || lamp.alias,
                 assigned,
-                role: data.role ?? lamp.role,
-                node: Number(data.node ?? lamp.node),
-                pin: Number(data.pin ?? lamp.pin),
-                group: Number(data.group ?? lamp.group),
+                role: role,
+                node: node_id,
+                pin: pin,
+                group: group_id,
                 value,
               }
               : lamp,
@@ -1680,6 +1720,24 @@ export class SmartHomeBackend {
       this.lamps = next;
       this.addLog("catalog", "Lamp catalog loaded from gateway", `${next.length} lamps`);
     }
+  }
+
+  async requestAllMappingsFromGateway() {
+    // Request gateway to publish all lamp mappings
+    // This sends a command to gateway to broadcast all mapping states
+    this.addLog("lamp-mapping", "Meminta semua mapping dari gateway", "Mohon tunggu...");
+
+    // First, request the lamp catalog which includes mapping info
+    await this.publish("cmd/lamp/catalog/get", {}, { ack: false });
+
+    // Request all individual lamp mapping states (0-27)
+    for (let lampId = 0; lampId < 28; lampId++) {
+      await this.publish(`cmd/map/lamp/${lampId}/get`, {}, { ack: false });
+      // Small delay to prevent flooding
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+
+    this.addLog("lamp-mapping", "Request mapping dikirim", "Menunggu response dari gateway...");
   }
 
   async publish(pathValue, payload = "", options = {}) {
