@@ -1650,16 +1650,16 @@ button {
   z-index: 30;
   background: #f7f9fb;
   border-bottom: 1px solid #e5e7eb;
-  padding: 12px 0;
+  padding: 8px 0;
 }
 
-/* Mobile Top Bar */
+/* Mobile Top Bar - compact */
 @media (max-width: 1023px) {
   .page-top-bar-wrapper {
     background: #ffffff;
     border-bottom: 1px solid #d0c5af;
     box-shadow: 0 1px 3px rgba(0,0,0,0.05);
-    padding: 10px 0;
+    padding: 6px 0;
   }
 }
 
@@ -1668,6 +1668,7 @@ button {
   .page-top-bar-wrapper {
     background: rgba(255, 255, 255, 0.95);
     backdrop-filter: blur(8px);
+    padding: 12px 0;
   }
 }
 

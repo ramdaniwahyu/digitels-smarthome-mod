@@ -3009,7 +3009,7 @@ function getPageTopBar(view, { online, assigned, room }) {
         <div class="flex flex-col gap-2 lg:gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div class="flex items-center gap-2 sm:gap-3 flex-wrap">
             <span class="text-lg sm:text-xl lg:text-2xl font-bold text-gray-800" id="selected-room-name">
-              ${room?.room_short ? `${room.room_short}` : room?.room_name || "Pilih Ruangan"}
+              ${room?.room_short ? `${room.room_short} - ` : ""}${room?.room_name || "Pilih Ruangan"}
             </span>
             <div class="relative">
               <div class="flex items-center gap-2 sm:gap-3 bg-white border border-gray-200 rounded-lg px-3 py-1.5 sm:px-4 sm:py-2">
@@ -3031,12 +3031,12 @@ function getPageTopBar(view, { online, assigned, room }) {
             </div>
           </div>
           <div class="flex items-center gap-2 sm:gap-3 text-xs sm:text-sm">
-            <div class="flex items-center gap-1">
+            <div class="hidden lg:flex items-center gap-2">
               <span>📡</span>
-              <span class="hidden sm:inline">Broker</span>
+              <span>Broker</span>
               ${badgeDot}
             </div>
-            <div class="hidden sm:flex items-center gap-2">
+            <div class="hidden xl:flex items-center gap-3">
               <div class="flex items-center gap-1">
                 <span>💡</span>
                 <span class="font-semibold">${online}/${state.lamps.length}</span>
@@ -3049,8 +3049,8 @@ function getPageTopBar(view, { online, assigned, room }) {
             ${heartbeatIcon}
             ${room?.aes_key ? `
               <div class="aes-key-display aes-key-mobile flex items-center gap-1" title="AES Key">
-                <span class="hidden sm:inline">🔐</span>
-                <span class="font-mono text-xs text-gray-600 aes-key-text">${escapeHtml(room.aes_key)}</span>
+                <span>🔐</span>
+                <span class="font-mono text-xs text-gray-600 aes-key-text hidden sm:inline">${escapeHtml(room.aes_key)}</span>
               </div>
             ` : ""}
           </div>
