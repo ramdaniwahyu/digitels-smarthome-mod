@@ -245,6 +245,20 @@ const server = http.createServer(async (req, res) => {
       await app.requestAllMappingsFromGateway();
       return sendJson(res, 200, { ok: true, message: "Request mapping dikirim ke gateway" });
     }
+    // Debug endpoint for lamp mappings
+    if (url.pathname === "/api/lamp-mappings/debug" && req.method === "GET") {
+      const rooms = app.config.rooms || [];
+      const selectedRoom = app.activeRoom();
+      const mqttConnected = app.client?.connected || false;
+      return sendJson(res, 200, {
+        lampMappingsCount: app.lampMappings?.length || 0,
+        lampMappings: app.lampMappings,
+        roomsCount: rooms.length,
+        selectedRoom: selectedRoom ? { id: selectedRoom.id, room_name: selectedRoom.room_name, base_topic: selectedRoom.base_topic } : null,
+        mqttConnected,
+        recentLogs: app.logs?.slice(-10) || [],
+      });
+    }
 
     return sendJson(res, 404, { error: "not_found" });
   } catch (error) {
