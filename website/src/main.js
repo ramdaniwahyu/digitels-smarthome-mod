@@ -3006,37 +3006,37 @@ function getPageTopBar(view, { online, assigned, room }) {
       `).join('');
 
       return `
-        <div class="flex flex-col gap-2 lg:gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div class="flex items-center gap-2 sm:gap-3 flex-wrap">
-            <span class="text-lg sm:text-xl lg:text-2xl font-bold text-gray-800" id="selected-room-name">
+        <div class="flex flex-col gap-1 sm:gap-2 lg:gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div class="flex items-center gap-1 sm:gap-2 flex-wrap">
+            <span class="text-base sm:text-lg lg:text-xl font-bold text-gray-800" id="selected-room-name">
               ${room?.room_short ? `${room.room_short} - ` : ""}${room?.room_name || "Pilih Ruangan"}
             </span>
             <div class="relative">
-              <div class="flex items-center gap-2 sm:gap-3 bg-white border border-gray-200 rounded-lg px-3 py-1.5 sm:px-4 sm:py-2">
-                <span class="text-gray-500 text-sm">${icon("search")}</span>
+              <div class="flex items-center gap-1 sm:gap-2 bg-white border border-gray-200 rounded px-2 py-1 sm:px-3 sm:py-1.5">
+                <span class="text-gray-400 text-xs sm:text-sm">${icon("search")}</span>
                 <input
                   type="text"
                   id="room-search-input"
-                  class="border-none outline-none bg-transparent w-24 sm:w-32 lg:w-48 text-xs sm:text-sm"
+                  class="border-none outline-none bg-transparent w-16 sm:w-24 lg:w-40 text-xs sm:text-sm"
                   placeholder="Cari..."
                 >
               </div>
-              <div id="room-search-dropdown" class="absolute top-full left-0 right-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-lg max-h-60 overflow-y-auto z-50 hidden">
+              <div id="room-search-dropdown" class="absolute top-full left-0 right-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-lg max-h-48 overflow-y-auto z-50 hidden">
                 ${searchResults}
               </div>
             </div>
-            <div class="flex items-center gap-1 sm:gap-2">
-              <button class="btn-action btn-sm" data-sync>${icon("sync")}<span class="hidden sm:inline">Sync</span></button>
-              ${room ? `<button class="btn-action btn-sm" data-view="settings">${icon("settings")}<span class="hidden sm:inline">Settings</span></button>` : ""}
+            <div class="flex items-center gap-1">
+              <button class="btn-action btn-xs" data-sync>${icon("sync")}<span class="hidden sm:inline">Sync</span></button>
+              ${room ? `<button class="btn-action btn-xs" data-view="settings">${icon("settings")}<span class="hidden sm:inline">Settings</span></button>` : ""}
             </div>
           </div>
-          <div class="flex items-center gap-2 sm:gap-3 text-xs sm:text-sm">
-            <div class="hidden lg:flex items-center gap-2">
+          <div class="flex items-center gap-1 sm:gap-2 text-xs sm:text-sm">
+            <div class="hidden lg:flex items-center gap-1">
               <span>📡</span>
               <span>Broker</span>
               ${badgeDot}
             </div>
-            <div class="hidden xl:flex items-center gap-3">
+            <div class="hidden xl:flex items-center gap-2">
               <div class="flex items-center gap-1">
                 <span>💡</span>
                 <span class="font-semibold">${online}/${state.lamps.length}</span>
@@ -3048,9 +3048,10 @@ function getPageTopBar(view, { online, assigned, room }) {
             </div>
             ${heartbeatIcon}
             ${room?.aes_key ? `
-              <div class="aes-key-display aes-key-mobile flex items-center gap-1" title="AES Key">
+              <div class="aes-key-display flex items-center gap-1" title="AES Key">
                 <span>🔐</span>
-                <span class="font-mono text-xs text-gray-600 aes-key-text hidden sm:inline">${escapeHtml(room.aes_key)}</span>
+                <span class="font-mono text-xs text-gray-600 lg:hidden">${escapeHtml(room.aes_key.substring(0, 8))}...</span>
+                <span class="font-mono text-xs text-gray-600 hidden lg:inline">${escapeHtml(room.aes_key)}</span>
               </div>
             ` : ""}
           </div>
