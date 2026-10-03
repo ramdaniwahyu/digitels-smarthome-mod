@@ -3047,6 +3047,12 @@ function getPageTopBar(view, { online, assigned, room }) {
               </div>
             </div>
             ${heartbeatIcon}
+            ${room?.aes_key ? `
+              <div class="aes-key-display flex items-center gap-1" title="AES Key untuk room ini">
+                <span>🔐</span>
+                <span class="font-mono text-xs text-gray-600">${escapeHtml(room.aes_key)}</span>
+              </div>
+            ` : ""}
           </div>
         </div>
       `;

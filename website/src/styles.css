@@ -3578,6 +3578,18 @@ button:disabled {
   min-width: 60px;
 }
 
+/* ========== AES Key Display ========== */
+.aes-key-display {
+  background: rgba(115, 92, 0, 0.08);
+  padding: 0.125rem 0.5rem;
+  border-radius: 4px;
+  border: 1px solid rgba(115, 92, 0, 0.15);
+}
+
+.aes-key-display .font-mono {
+  letter-spacing: 0.05em;
+}
+
 .mapping-lamp-name {
   font-weight: 600;
   font-size: 0.6875rem;
