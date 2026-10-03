@@ -696,7 +696,10 @@ function applyMappingResponse(response) {
   state.pendingMappingLamp = "";
   state.pendingMappingSince = 0;
   addLog("mapping", "Mapping dimuat", `${lamp?.name || responseKey} -> ${state.mappingDraft.role}:${state.mappingDraft.node}:${state.mappingDraft.pin}`);
-  if (state.view === "provisioning") render();
+  // Re-render untuk semua view yang memiliki form mapping
+  if (["provisioning", "dashboard"].includes(state.view)) {
+    render();
+  }
 }
 
 function gatewayIsProvisionable(gateway) {
