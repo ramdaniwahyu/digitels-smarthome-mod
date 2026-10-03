@@ -3549,23 +3549,28 @@ button:disabled {
   top: 0;
   text-transform: uppercase;
   letter-spacing: 0.03em;
-  border-bottom: 2px solid var(--border-color);
+  border-bottom: 2px solid #735c00;
 }
 
 .mapping-table tbody tr {
-  border-bottom: 1px solid var(--border-color);
-}
-
-.mapping-table tbody tr:last-child {
-  border-bottom: none;
+  border-bottom: 1px solid #e5e0d5;
 }
 
 .mapping-table tbody tr:hover {
   background: var(--bg-hover);
 }
 
+.mapping-table tbody tr:hover td {
+  border-bottom-color: #735c00;
+}
+
 .mapping-table td {
   vertical-align: middle;
+  border-bottom: 1px solid #e5e0d5;
+}
+
+.mapping-table tbody tr:hover td {
+  border-bottom-color: #735c00;
 }
 
 /* Compact lamp cell */
