@@ -19,7 +19,6 @@ const CONFIG_FILE = new URL("./data/settings.json", import.meta.url);
 const LANDING_FILE = new URL("./data/landing.json", import.meta.url);
 const ELECTRICITY_FILE = new URL("./data/electricity.json", import.meta.url);
 const ROOMS_FILE = new URL("./data/rooms.json", import.meta.url);
-const LAMP_MAPPINGS_FILE = new URL("./data/lamp-mappings.json", import.meta.url);
 const MAX_LANDING_IMAGE_CHARS = 1_500_000;
 function normalizePocketBaseUrl(value = "") {
   const trimmed = String(value || "").trim().replace(/\/+$/, "");
@@ -808,58 +807,50 @@ export class SmartHomeBackend {
   // ========== Lamp Mappings CRUD ==========
 
   async loadLampMappings() {
-    await fs.mkdir(DATA_DIR, { recursive: true });
-    if (this.pb) {
-      try {
-        await this.ensurePocketBaseAuth();
-        await this.ensurePocketBaseCollections();
-        const records = await this.pb.collection(POCKETBASE_LAMP_MAPPINGS_COLLECTION).getFullList({ sort: "room_name,lamp_id" });
-        const pocketBaseMappings = records.map(this.recordToLampMapping);
-        const pocketBaseIds = new Set(pocketBaseMappings.map((m) => m.id));
-        const localMappings = await this.readLampMappingsFile();
-        const localOnlyMappings = localMappings.filter((m) => m.id && !pocketBaseIds.has(m.id));
-        this.lampMappings = [...pocketBaseMappings, ...localOnlyMappings]
-          .sort((a, b) => {
-            const roomCompare = String(a.room_name || "").localeCompare(String(b.room_name || ""), undefined, { numeric: true });
-            if (roomCompare !== 0) return roomCompare;
-            return (a.lamp_id || 0) - (b.lamp_id || 0);
-          });
-        if (localOnlyMappings.length) {
-          await Promise.all(localOnlyMappings.map((mapping) =>
-            this.upsertPocketBaseRecord(POCKETBASE_LAMP_MAPPINGS_COLLECTION, mapping.id, this.lampMappingToRecord(mapping))
-          ));
-          this.addLog("database", "PocketBase lamp mappings diseed dari cache lokal", `${localOnlyMappings.length} mapping`);
-        }
-        await this.persistLampMappings();
-        return;
-      } catch (error) {
-        this.database.status = "error";
-        this.database.message = error.message;
-        this.addLog("database-error", "PocketBase lamp mappings gagal, memakai cache lokal", error.message);
-      }
-    }
-
-    try {
-      const stored = await this.readLampMappingsFile();
-      this.lampMappings = stored;
-    } catch {
+    if (!this.pb) {
       this.lampMappings = [];
-      await this.persistLampMappings();
+      return;
     }
-  }
 
-  async readLampMappingsFile() {
     try {
-      const stored = JSON.parse(await fs.readFile(LAMP_MAPPINGS_FILE, "utf8"));
-      return Array.isArray(stored) ? stored : [];
-    } catch {
-      return [];
+      await this.ensurePocketBaseAuth();
+      await this.ensurePocketBaseCollections();
+      const records = await this.pb.collection(POCKETBASE_LAMP_MAPPINGS_COLLECTION).getFullList({ sort: "room_name,lamp_id" });
+      this.lampMappings = records.map(this.recordToLampMapping);
+      this.addLog("database", "Lamp mappings loaded from PocketBase", `${this.lampMappings.length} mappings`);
+    } catch (error) {
+      this.database.status = "error";
+      this.database.message = error.message;
+      this.lampMappings = [];
+      this.addLog("database-error", "PocketBase lamp mappings gagal", error.message);
     }
   }
 
   async persistLampMappings() {
-    await fs.mkdir(DATA_DIR, { recursive: true });
-    await fs.writeFile(LAMP_MAPPINGS_FILE, JSON.stringify(this.lampMappings, null, 2));
+    if (!this.pb) return;
+
+    try {
+      await this.ensurePocketBaseAuth();
+      await this.ensurePocketBaseCollections();
+
+      // Get current records from PocketBase
+      const existingRecords = await this.pb.collection(POCKETBASE_LAMP_MAPPINGS_COLLECTION).getFullList();
+      const existingIds = new Set(existingRecords.map(r => r.local_id));
+      const currentIds = new Set(this.lampMappings.map(m => m.id));
+
+      // Delete records that no longer exist
+      const toDelete = existingRecords.filter(r => !currentIds.has(r.local_id));
+      await Promise.all(toDelete.map(r =>
+        this.pb.collection(POCKETBASE_LAMP_MAPPINGS_COLLECTION).delete(r.id).catch(() => {})
+      ));
+
+      // Upsert current mappings
+      await Promise.all(this.lampMappings.map(mapping =>
+        this.upsertPocketBaseRecord(POCKETBASE_LAMP_MAPPINGS_COLLECTION, mapping.id, this.lampMappingToRecord(mapping))
+      ));
+    } catch (error) {
+      this.addLog("database-error", "PocketBase persist lamp mappings gagal", error.message);
+    }
   }
 
   recordToLampMapping(record) {
