@@ -62,46 +62,46 @@ const groups = ["Living", "Kitchen", "Balkon", "M.Bath", "M.Bed", "G.Bath", "G.B
 const roles = ["dimmer", "relay", "lcd"];
 const LAMP_DEFINITIONS = [
   // === LIVING (Group 0) ===
-  { id: 0, name: "Entrance",               group: 0, alias: "Entrance" },
-  { id: 1, name: "Living Track",           group: 0, alias: "LivTrack" },
-  { id: 2, name: "Living Ceiling",         group: 0, alias: "LivCeil" },
-  { id: 3, name: "Living Wall",            group: 0, alias: "LivWall" },
-  { id: 4, name: "Symphony Living",        group: 0, alias: "SymphonyLiving" },
+  { id: 0,  name: "Entrance",                group: 0, alias: "Entrance" },
+  { id: 1,  name: "Living Track",            group: 0, alias: "LivTrack" },
+  { id: 2,  name: "Living Ceiling",          group: 0, alias: "LivCeil" },
+  { id: 3,  name: "Living Wall",             group: 0, alias: "LivWall" },
+  { id: 4,  name: "Symphony Living",         group: 0, alias: "SymphonyLiving" },
 
   // === KITCHEN / DINING (Group 1) ===
-  { id: 5, name: "Living Dining",          group: 1, alias: "LivDine" },
-  { id: 6, name: "Kitchen Track Dining",  group: 1, alias: "KitTrackDining" },
-  { id: 7, name: "Kitchen Pendant",        group: 1, alias: "KitPend" },
-  { id: 8, name: "Kitchen Ceiling",        group: 1, alias: "KitCeil" },
-  { id: 9, name: "Kitchen Wall",           group: 1, alias: "KitWall" },
+  { id: 5,  name: "Living Dining",           group: 1, alias: "LivDine" },
+  { id: 6,  name: "Kitchen Track Dining",    group: 1, alias: "KitTrackDining" },
+  { id: 7,  name: "Kitchen Pendant",          group: 1, alias: "KitPend" },
+  { id: 8,  name: "Kitchen Ceiling",          group: 1, alias: "KitCeil" },
+  { id: 9,  name: "Kitchen Wall",             group: 1, alias: "KitWall" },
 
   // === BALKON (Group 2) ===
-  { id: 10, name: "Balkon Ceiling",       group: 2, alias: "BalCeil" },
-  { id: 11, name: "Balkon Storage",        group: 2, alias: "BalStor" },
+  { id: 10, name: "Balkon Ceiling",          group: 2, alias: "BalCeil" },
+  { id: 11, name: "Balkon Storage",          group: 2, alias: "BalStor" },
 
   // === MASTER BATH (Group 3) ===
-  { id: 12, name: "Master Bath Ceiling",  group: 3, alias: "MBathCeil" },
-  { id: 13, name: "Master Bath Wall",     group: 3, alias: "MBathWall" },
-  { id: 14, name: "Master Bath Blur",     group: 3, alias: "MBathBlur" },
+  { id: 12, name: "Master Bath Ceiling",     group: 3, alias: "MBathCeil" },
+  { id: 13, name: "Master Bath Wall",         group: 3, alias: "MBathWall" },
+  { id: 14, name: "Master Bath Blur",         group: 3, alias: "MBathBlur" },
 
   // === MASTER BEDROOM (Group 4) ===
-  { id: 15, name: "Master Bedroom Ceiling",  group: 4, alias: "MBedCeil" },
-  { id: 16, name: "Master Bedroom Track",    group: 4, alias: "MBedTrack" },
-  { id: 17, name: "Master Bedroom Wall",     group: 4, alias: "MBedWall" },
-  { id: 18, name: "Master Bedroom Head",     group: 4, alias: "MBedHead" },
-  { id: 19, name: "Symphony Master Bedroom", group: 4, alias: "SymphonyMasterBedroom" },
+  { id: 15, name: "Master Bedroom Ceiling",   group: 4, alias: "MBedCeil" },
+  { id: 16, name: "Master Bedroom Track",      group: 4, alias: "MBedTrack" },
+  { id: 17, name: "Master Bedroom Wall",      group: 4, alias: "MBedWall" },
+  { id: 18, name: "Master Bedroom Head",      group: 4, alias: "MBedHead" },
+  { id: 19, name: "Symphony Master Bedroom",  group: 4, alias: "SymphonyMasterBedroom" },
 
   // === GUEST BATH (Group 5) ===
-  { id: 20, name: "Guest Bath Ceiling",   group: 5, alias: "GBathCeil" },
-  { id: 21, name: "Guest Bath Wall",      group: 5, alias: "GBathWall" },
-  { id: 22, name: "Guest Bath Blur",      group: 5, alias: "GBathBlur" },
+  { id: 20, name: "Guest Bath Ceiling",       group: 5, alias: "GBathCeil" },
+  { id: 21, name: "Guest Bath Wall",         group: 5, alias: "GBathWall" },
+  { id: 22, name: "Guest Bath Blur",         group: 5, alias: "GBathBlur" },
 
   // === GUEST BEDROOM (Group 6) ===
-  { id: 23, name: "Guest Bedroom Ceiling", group: 6, alias: "GBedCeil" },
-  { id: 24, name: "Guest Bedroom Track",   group: 6, alias: "GBedTrack" },
-  { id: 25, name: "Guest Bedroom Wall",    group: 6, alias: "GBedWall" },
-  { id: 26, name: "Guest Bedroom Head",    group: 6, alias: "GBedHead" },
-  { id: 27, name: "Symphony Guest Bedroom", group: 6, alias: "SymphonyGuestBedroom" },
+  { id: 23, name: "Guest Bedroom Ceiling",    group: 6, alias: "GBedCeil" },
+  { id: 24, name: "Guest Bedroom Track",      group: 6, alias: "GBedTrack" },
+  { id: 25, name: "Guest Bedroom Wall",       group: 6, alias: "GBedWall" },
+  { id: 26, name: "Guest Bedroom Head",      group: 6, alias: "GBedHead" },
+  { id: 27, name: "Symphony Guest Bedroom",  group: 6, alias: "SymphonyGuestBedroom" },
 ];
 
 const defaultState = {
@@ -3157,7 +3157,7 @@ function renderDashboard() {
               </select>
             </label>
             <div class="form-actions">
-              <button class="btn-primary" type="submit">${icon("save")}Simpan</button>
+              <button class="btn-primary" type="submit" data-mapping-save>${icon("settings_input_hdmi")}MAPPING</button>
               <button class="btn-secondary" type="button" data-get-map>${icon("download")}Load</button>
               <button class="btn-secondary" type="button" data-clear-map>${icon("delete")}Clear</button>
             </div>
@@ -3434,7 +3434,12 @@ function publishMappingChannel(value) {
   const channel = Number(selectedLamp.pin ?? 0);
   state.lamps = state.lamps.map((lamp) => (lamp.id === selectedLamp.id ? { ...lamp, value } : lamp));
   saveState();
-  publish(`cmd/node/${role}/${node}/set/${channel}`, { v: value, lamp: selectedLamp.alias || selectedLamp.name || selectedLamp.id });
+  // Payload HARUS include pin untuk mapping physical
+  publish(`cmd/node/${role}/${node}/set/${channel}`, {
+    v: value,
+    p: channel,  // pin/channel untuk mapping physical
+    lamp: selectedLamp.alias || selectedLamp.name || selectedLamp.id
+  });
 }
 
 function publishMappingMultiChannel(value) {
@@ -3443,7 +3448,12 @@ function publishMappingMultiChannel(value) {
   const role = selectedLamp.role || "dimmer";
   const node = Number(selectedLamp.node ?? 1);
   const channels = parseMultiChannels(selectedLamp.multiPins || state.mappingMultiChannels);
-  publish(`cmd/node/${role}/${node}/set`, { p: channels, v: value, lamp: selectedLamp.alias || selectedLamp.name || selectedLamp.id });
+  // Payload HARUS include pin untuk mapping physical
+  publish(`cmd/node/${role}/${node}/set`, {
+    p: channels,
+    v: value,
+    lamp: selectedLamp.alias || selectedLamp.name || selectedLamp.id
+  });
 }
 
 function publishMappingPairing() {
@@ -4235,6 +4245,7 @@ function bindEvents() {
       state.lamps = state.lamps.map((lamp) => (lamp.id === selectedLamp.id ? { ...lamp, ...mapped, assigned: true } : lamp));
     }
     saveState();
+    addLog("mapping", "Web Mapping disimpan", `${lampKey} -> ${mapped.role}:${mapped.node}:${mapped.pin}`);
     publish(`cmd/map/lamp/${lampKey}/set`, mapped);
   });
   document.querySelector("[data-get-map]")?.addEventListener("click", () => {
@@ -4243,17 +4254,42 @@ function bindEvents() {
     state.pendingMappingLamp = form.elements.lamp.value;
     state.pendingMappingSince = Date.now();
     saveState();
+    addLog("mapping", "Load mapping dari gateway", lampKey);
     publish(`cmd/map/lamp/${lampKey}/get`);
   });
   document.querySelector("[data-clear-map]")?.addEventListener("click", () => {
     const form = document.querySelector("[data-lamp-map-form]");
-    publish(`cmd/map/lamp/${resolveLampKey(form.elements.lamp.value)}/clear`);
+    const lampKey = resolveLampKey(form.elements.lamp.value);
+    addLog("mapping", "Clear mapping", lampKey);
+    publish(`cmd/map/lamp/${lampKey}/clear`);
   });
   document.querySelector("[data-pair-kinetic]")?.addEventListener("click", publishMappingPairing);
-  document.querySelector("[data-mapping-channel-on]")?.addEventListener("click", () => publishMappingChannel(255));
-  document.querySelector("[data-mapping-channel-off]")?.addEventListener("click", () => publishMappingChannel(0));
-  document.querySelector("[data-mapping-multi-on]")?.addEventListener("click", () => publishMappingMultiChannel(255));
-  document.querySelector("[data-mapping-multi-off]")?.addEventListener("click", () => publishMappingMultiChannel(0));
+  document.querySelector("[data-mapping-channel-on]")?.addEventListener("click", () => {
+    const selectedLamp = saveMappingDraftFromForm();
+    const lampName = selectedLamp ? (selectedLamp.alias || selectedLamp.name || selectedLamp.id) : "unknown";
+    addLog("mapping", "Web Ch ON physical", `${lampName} -> ${selectedLamp?.role}:${selectedLamp?.node}:${selectedLamp?.pin}`);
+    publishMappingChannel(255);
+  });
+  document.querySelector("[data-mapping-channel-off]")?.addEventListener("click", () => {
+    const selectedLamp = saveMappingDraftFromForm();
+    const lampName = selectedLamp ? (selectedLamp.alias || selectedLamp.name || selectedLamp.id) : "unknown";
+    addLog("mapping", "Web Ch OFF physical", `${lampName} -> ${selectedLamp?.role}:${selectedLamp?.node}:${selectedLamp?.pin}`);
+    publishMappingChannel(0);
+  });
+  document.querySelector("[data-mapping-multi-on]")?.addEventListener("click", () => {
+    const selectedLamp = saveMappingDraftFromForm();
+    const lampName = selectedLamp ? (selectedLamp.alias || selectedLamp.name || selectedLamp.id) : "unknown";
+    const channels = selectedLamp?.multiPins || state.mappingMultiChannels;
+    addLog("mapping", "Web Multi ON physical", `${lampName} ch:[${channels}] -> ${selectedLamp?.role}:${selectedLamp?.node}`);
+    publishMappingMultiChannel(255);
+  });
+  document.querySelector("[data-mapping-multi-off]")?.addEventListener("click", () => {
+    const selectedLamp = saveMappingDraftFromForm();
+    const lampName = selectedLamp ? (selectedLamp.alias || selectedLamp.name || selectedLamp.id) : "unknown";
+    const channels = selectedLamp?.multiPins || state.mappingMultiChannels;
+    addLog("mapping", "Web Multi OFF physical", `${lampName} ch:[${channels}] -> ${selectedLamp?.role}:${selectedLamp?.node}`);
+    publishMappingMultiChannel(0);
+  });
   document.querySelector("[data-mapping-multi-add]")?.addEventListener("click", () => updateMappingMultiChannels(1));
   document.querySelector("[data-mapping-multi-remove]")?.addEventListener("click", () => updateMappingMultiChannels(-1));
   document.querySelector("[data-ota-form]")?.addEventListener("submit", (event) => {
