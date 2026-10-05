@@ -245,6 +245,15 @@ const server = http.createServer(async (req, res) => {
       await app.requestAllMappingsFromGateway();
       return sendJson(res, 200, { ok: true, message: "Request mapping dikirim ke gateway" });
     }
+    // Cleanup duplicates endpoint
+    if (url.pathname === "/api/lamp-mappings/cleanup" && req.method === "POST") {
+      if (!requireAdmin(user, res)) return;
+      const before = app.lampMappings.length;
+      app.lampMappings = app.cleanupDuplicateMappings(app.lampMappings);
+      const after = app.lampMappings.length;
+      await app.persistLampMappings();
+      return sendJson(res, 200, { ok: true, before, after, removed: before - after, message: `Removed ${before - after} duplicate mappings` });
+    }
     // Debug endpoint for lamp mappings
     if (url.pathname === "/api/lamp-mappings/debug" && req.method === "GET") {
       const rooms = app.config.rooms || [];

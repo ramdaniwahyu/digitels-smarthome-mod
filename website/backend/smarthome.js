@@ -828,7 +828,12 @@ export class SmartHomeBackend {
       await this.ensurePocketBaseAuth();
       await this.ensurePocketBaseCollections();
       const records = await this.pb.collection(POCKETBASE_LAMP_MAPPINGS_COLLECTION).getFullList({ sort: "room_name,lamp_id" });
-      this.lampMappings = records.map(this.recordToLampMapping);
+      let mappings = records.map(this.recordToLampMapping);
+
+      // Cleanup duplicates - keep only one mapping per lamp per room
+      mappings = this.cleanupDuplicateMappings(mappings);
+
+      this.lampMappings = mappings;
       this.addLog("database", "Lamp mappings loaded from PocketBase", `${this.lampMappings.length} mappings`);
     } catch (error) {
       this.database.status = "error";
@@ -836,6 +841,35 @@ export class SmartHomeBackend {
       this.lampMappings = [];
       this.addLog("database-error", "PocketBase lamp mappings gagal", error.message);
     }
+  }
+
+  // Remove duplicate mappings - keep only the latest one per lamp per room
+  cleanupDuplicateMappings(mappings) {
+    const seen = new Map(); // key: `${room_id}_${lamp_id}` or `${room_name}_${lamp_id}`
+
+    // Sort by received_at descending first (if available)
+    const sorted = [...mappings].sort((a, b) => {
+      const aTime = a.received_at || 0;
+      const bTime = b.received_at || 0;
+      return bTime - aTime;
+    });
+
+    const cleaned = [];
+    for (const mapping of sorted) {
+      // Create key from room_id or room_name
+      const roomKey = (mapping.room_id || mapping.room_name || "").toLowerCase();
+      const lampKey = mapping.lamp_id?.toString() || "";
+      const key = `${roomKey}_${lampKey}`;
+
+      if (!seen.has(key)) {
+        seen.set(key, mapping);
+        cleaned.push(mapping);
+      }
+      // If duplicate, skip (already have newer one)
+    }
+
+    this.addLog("mqtt-debug", "Cleanup duplicates", `${mappings.length} -> ${cleaned.length} (removed ${mappings.length - cleaned.length} duplicates)`);
+    return cleaned;
   }
 
   async persistLampMappings() {
@@ -1795,12 +1829,8 @@ export class SmartHomeBackend {
             // Add new mapping
             this.lampMappings.push(newMapping);
           }
-          // Sort and persist
-          this.lampMappings.sort((a, b) => {
-            const roomCompare = String(a.room_id || a.room_name || "").localeCompare(String(b.room_id || b.room_name || ""), undefined, { numeric: true });
-            if (roomCompare !== 0) return roomCompare;
-            return (a.lamp_id || 0) - (b.lamp_id || 0);
-          });
+          // Cleanup duplicates and sort
+          this.lampMappings = this.cleanupDuplicateMappings(this.lampMappings);
           this.persistLampMappings();
           this.addLog("lamp-mapping", "Auto-sync mapping dari gateway", `${topicRoom.room_name}[${roomIdentifier}]/${lamp_alias || lamp_name} -> ${role}:${node_id}:${pin}`);
         }
@@ -1875,16 +1905,12 @@ export class SmartHomeBackend {
           }
         });
 
-        // Sort by room_id and lamp id
-        newMappings.sort((a, b) => {
-          const roomCompare = String(a.room_id || a.room_name || "").localeCompare(String(b.room_id || b.room_name || ""), undefined, { numeric: true });
-          if (roomCompare !== 0) return roomCompare;
-          return (a.lamp_id || 0) - (b.lamp_id || 0);
-        });
+        // Cleanup duplicates before assigning
+        newMappings = this.cleanupDuplicateMappings(newMappings);
 
         this.lampMappings = newMappings;
         this.persistLampMappings();
-        this.addLog("lamp-mapping", "Full mapping catalog sync", `${updated} mappings updated dari ${data.mappings.length} lampu untuk room ${roomDisplayName}[${roomIdentifier}]`);
+        this.addLog("lamp-mapping", "Full mapping catalog sync", `${updated} mappings updated dari ${data.mappings.length} lampu untuk room ${roomDisplayName}[${roomIdentifier}] (total: ${this.lampMappings.length})`);
       }
     } catch {
       // Plain MQTT diagnostics are kept in logs only.
