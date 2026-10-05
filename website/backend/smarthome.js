@@ -14,6 +14,7 @@ const HAS_ENV_BROKER_URL = Boolean(process.env.MQTT_BROKER_URL);
 const DEFAULT_BROKER_URL = process.env.MQTT_BROKER_URL || "mqtt://engineering:engineering2026@172.16.0.75:1883";
 const DEFAULT_TOPIC_ROOT = "wrart";
 const GATEWAY_ONLINE_TTL_MS = 30000;
+const COMMAND_ACK_TTL_MS = 30000; // Clean up old ACKs after 30 seconds
 const DATA_DIR = new URL("./data/", import.meta.url);
 const CONFIG_FILE = new URL("./data/settings.json", import.meta.url);
 const LANDING_FILE = new URL("./data/landing.json", import.meta.url);
@@ -567,6 +568,7 @@ export class SmartHomeBackend {
     this.client = null;
     this._topicRoomMap = null; // Cache for room lookup by topic
     this._roomTopicMap = {}; // Track which topic identifier was used to match each room
+    this._autoSwitchedRooms = new Set(); // Track rooms that have been auto-switched this session
     this.pb = POCKETBASE_URL ? new PocketBase(POCKETBASE_URL) : null;
     this.database = {
       mode: this.pb ? "pocketbase" : "local",
@@ -1225,10 +1227,8 @@ export class SmartHomeBackend {
     // Use the stored topic identifier if available (from heartbeat match)
     // This allows commands to be sent to the same topic format the gateway uses
     let topicRoot = room.base_topic;
-    const storedIdentifier = this._roomTopicMap?.[room.id];
-    if (storedIdentifier) {
-      topicRoot = `${DEFAULT_TOPIC_ROOT}/${storedIdentifier}`;
-      this.addLog("mqtt-debug", "Using stored topic for publish", `${topicRoot}/${pathValue} (stored: ${storedIdentifier})`);
+    if (this._roomTopicMap?.[room.id]) {
+      topicRoot = `${DEFAULT_TOPIC_ROOT}/${this._roomTopicMap[room.id]}`;
     }
 
     return `${topicRoot}/${pathValue}`.replaceAll("//", "/");
@@ -1253,6 +1253,41 @@ export class SmartHomeBackend {
       payload: typeof payload === "string" ? payload : JSON.stringify(payload),
     });
     this.logs = this.logs.slice(0, 120);
+
+    // Cleanup old command ACKs periodically
+    this.cleanupStaleData();
+  }
+
+  cleanupStaleData() {
+    const now = Date.now();
+
+    // Cleanup old command ACKs (older than 30 seconds)
+    const staleThreshold = COMMAND_ACK_TTL_MS;
+    for (const cmdId of Object.keys(this.commandAcks)) {
+      const ack = this.commandAcks[cmdId];
+      if (ack?.at && now - ack.at > staleThreshold) {
+        delete this.commandAcks[cmdId];
+      }
+    }
+
+    // Cleanup stale room presence (older than 2x TTL)
+    const presenceThreshold = GATEWAY_ONLINE_TTL_MS * 2;
+    for (const roomId of Object.keys(this.roomPresence)) {
+      const presence = this.roomPresence[roomId];
+      if (presence?.received_at && now - presence.received_at > presenceThreshold) {
+        delete this.roomPresence[roomId];
+      }
+    }
+
+    // Limit room lamp states cache (keep max 20 rooms)
+    const roomIds = Object.keys(this.roomLampStates);
+    if (roomIds.length > 20) {
+      // Remove oldest entries (first in object iteration order)
+      const toRemove = roomIds.slice(0, roomIds.length - 20);
+      for (const roomId of toRemove) {
+        delete this.roomLampStates[roomId];
+      }
+    }
   }
 
   async persistConfig() {
@@ -1537,15 +1572,27 @@ export class SmartHomeBackend {
   // ========== End CRUD Methods ==========
 
   connectMqtt() {
-    if (this.client) {
+    // Reconnect if client doesn't exist or is disconnected
+    const needsConnection = !this.client || !this.client.connected;
+    if (!needsConnection) {
       return this.snapshot();
     }
 
     this.connection = "connecting";
+    // Clean up old disconnected client
+    if (this.client) {
+      try {
+        this.client.end(true);
+      } catch (e) {
+        // Ignore cleanup errors
+      }
+      this.client = null;
+    }
+
     this.client = mqtt.connect(this.config.brokerUrl || this.activeRoom()?.broker_url || DEFAULT_BROKER_URL, {
       clientId: `engineeringTus-backend-${Math.random().toString(16).slice(2)}`,
-      reconnectPeriod: 2000,
-      connectTimeout: 8000,
+      reconnectPeriod: 5000, // Increased from 2000ms
+      connectTimeout: 10000,
     });
 
     this.client.on("connect", () => {
@@ -1560,7 +1607,11 @@ export class SmartHomeBackend {
       this.addLog("error", "MQTT error", error.message);
     });
     this.client.on("close", () => {
+      this.addLog("mqtt", "MQTT connection closed", "Will reconnect on next publish");
       if (this.connection !== "error") this.connection = "offline";
+    });
+    this.client.on("reconnect", () => {
+      this.addLog("mqtt", "MQTT reconnecting...", "");
     });
 
     return this.snapshot();
@@ -1574,25 +1625,19 @@ export class SmartHomeBackend {
       this.addLog("mqtt-debug", "Topic matched to room", `${topicName} -> ${topicRoom.room_name} (short: ${topicRoom.room_short || 'none'})`);
 
       // Auto-switch selected room if heartbeat comes from a different topic format
-      if (topicRoom.id !== this.config.selectedRoomId) {
-        // Check if this is a heartbeat - if so, auto-switch room
-        if (topicName.endsWith("/state/gateway/heartbeat")) {
-          this.addLog("mqtt-debug", "AUTO-SWITCH: Changing selected room", `from=${this.config.selectedRoomId} to=${topicRoom.id} via topic=${topicIdentifier}`);
-          this.config.selectedRoomId = topicRoom.id;
-          // Store the actual topic identifier used to match this room
-          this._roomTopicMap = this._roomTopicMap || {};
-          this._roomTopicMap[topicRoom.id] = topicIdentifier;
-          this.addLog("mqtt-debug", "AUTO-SWITCH: Stored _roomTopicMap", `${topicRoom.id} = "${topicIdentifier}"`);
-        }
-      } else {
-        // Room is already selected - still update the topic identifier if we have a new one
-        if (topicName.endsWith("/state/gateway/heartbeat") && topicIdentifier) {
-          this._roomTopicMap = this._roomTopicMap || {};
-          if (this._roomTopicMap[topicRoom.id] !== topicIdentifier) {
-            this._roomTopicMap[topicRoom.id] = topicIdentifier;
-            this.addLog("mqtt-debug", "UPDATE: _roomTopicMap", `${topicRoom.id} = "${topicIdentifier}" (was: ${this._roomTopicMap[topicRoom.id] || 'undefined'})`);
+      // Only auto-switch once per room per session to avoid confusion
+      if (topicName.endsWith("/state/gateway/heartbeat")) {
+        if (!this._autoSwitchedRooms.has(topicRoom.id)) {
+          // First time seeing this room's heartbeat - auto-switch if different from current
+          if (topicRoom.id !== this.config.selectedRoomId) {
+            this.addLog("mqtt-debug", "AUTO-SWITCH: Changing selected room", `from=${this.config.selectedRoomId} to=${topicRoom.id}`);
+            this.config.selectedRoomId = topicRoom.id;
+            this._autoSwitchedRooms.add(topicRoom.id);
           }
         }
+        // Always update the topic identifier when we receive heartbeat
+        this._roomTopicMap = this._roomTopicMap || {};
+        this._roomTopicMap[topicRoom.id] = topicIdentifier;
       }
     } else {
       this.addLog("mqtt-debug", "Topic NO room match", topicName);
@@ -1892,6 +1937,20 @@ export class SmartHomeBackend {
   clearLogs() {
     this.logs = [];
     return this.snapshot();
+  }
+
+  reconnectMqtt() {
+    this.addLog("mqtt", "Manual reconnect requested", "");
+    // Force reconnect by clearing the client
+    if (this.client) {
+      try {
+        this.client.end(true);
+      } catch (e) {
+        // Ignore
+      }
+      this.client = null;
+    }
+    return this.connectMqtt();
   }
 
   projectPath(...parts) {
