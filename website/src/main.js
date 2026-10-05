@@ -584,8 +584,23 @@ function renderMappingSummaryTable(mappings = [], rooms = []) {
     return `<p class="text-muted text-sm p-4 text-center">Belum ada data mapping.<br>Klik "Sync dari Gateway" untuk mengambil data.</p>`;
   }
 
-  // Sort mappings by lamp_id
-  const sortedMappings = [...mappings].sort((a, b) => (a.lamp_id || 0) - (b.lamp_id || 0));
+  // Deduplicate: keep only one entry per lamp_name (prefer entries with assigned role)
+  const seenLamps = new Map();
+  for (const m of mappings) {
+    const lampName = m.lamp_alias || m.lamp_name || `L${m.lamp_id}`;
+    if (!seenLamps.has(lampName)) {
+      seenLamps.set(lampName, m);
+    } else {
+      // If current has role but existing doesn't, replace
+      const existing = seenLamps.get(lampName);
+      if (m.role && !existing.role) {
+        seenLamps.set(lampName, m);
+      }
+    }
+  }
+
+  // Convert back to array and sort by lamp_id
+  const uniqueMappings = Array.from(seenLamps.values()).sort((a, b) => (a.lamp_id || 0) - (b.lamp_id || 0));
 
   return `
     <div class="mapping-table-wrapper">
@@ -600,7 +615,7 @@ function renderMappingSummaryTable(mappings = [], rooms = []) {
           </tr>
         </thead>
         <tbody>
-          ${sortedMappings.map(m => `
+          ${uniqueMappings.map(m => `
             <tr data-mapping-id="${escapeHtml(m.id)}">
               <td class="mapping-lamp-cell"><span class="mapping-lamp-name">${escapeHtml(m.lamp_alias || m.lamp_name || `L${m.lamp_id}`)}</span></td>
               <td>${escapeHtml(m.role || "-")}</td>
