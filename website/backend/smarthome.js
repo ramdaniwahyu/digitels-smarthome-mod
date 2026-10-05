@@ -1317,7 +1317,17 @@ export class SmartHomeBackend {
       roomLampStates: this.roomLampStates,
       landing: this.landing,
       electricityRooms: this.electricityRooms,
-      lampMappings: this.lampMappings,
+      // Filter lampMappings for the selected room only
+      lampMappings: this.lampMappings.filter(m => {
+        const selectedRoom = this.activeRoom();
+        if (!selectedRoom) return true;
+        // Match by room_name (e.g., "C308") or room_short (e.g., "3308")
+        return m.room_name === selectedRoom.room_name ||
+               m.room_name?.toLowerCase() === selectedRoom.room_name?.toLowerCase() ||
+               m.room_name === selectedRoom.room_short;
+      }),
+      // Keep all mappings in a separate field for the database view
+      allLampMappings: this.lampMappings,
       database: this.database,
     };
   }

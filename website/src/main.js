@@ -151,7 +151,8 @@ const defaultState = {
   roomLampStates: {}, // Store lamp states per room: { roomId: { lampId: { value, name, alias } } }
   landingContent: DEFAULT_LANDING_CONTENT,
   electricityRooms: [],
-  lampMappings: [], // Store lamp mappings for all rooms
+  lampMappings: [], // Store lamp mappings for current room
+  allLampMappings: [], // Store ALL lamp mappings for database view
   liveControl: {
     role: "dimmer",
     node: 1,
@@ -281,6 +282,7 @@ function normalizeBrokerState(nextState) {
     landingContent: normalizeLandingContent(nextState.landingContent),
     electricityRooms: normalizeElectricityRooms(nextState.electricityRooms),
     lampMappings: Array.isArray(nextState.lampMappings) ? nextState.lampMappings : [],
+    allLampMappings: Array.isArray(nextState.allLampMappings) ? nextState.allLampMappings : [],
     currentUser: nextState.currentUser ?? null,
     users: nextState.users ?? [],
     gateways: nextState.gateways ?? [],
@@ -744,6 +746,7 @@ function applyBackendState(data = {}, options = {}) {
   if (data.landing) state.landingContent = normalizeLandingContent(data.landing);
   if (data.electricityRooms) state.electricityRooms = normalizeElectricityRooms(data.electricityRooms);
   if (Array.isArray(data.lampMappings)) state.lampMappings = data.lampMappings;
+  if (Array.isArray(data.allLampMappings)) state.allLampMappings = data.allLampMappings;
   saveState();
 }
 
@@ -894,14 +897,17 @@ async function loadElectricityRooms() {
 async function loadLampMappings() {
   try {
     const result = await apiRequest(`/lamp-mappings?t=${Date.now()}`, { auth: false, cache: "no-store" });
+    // Store ALL mappings in allLampMappings (for database view)
     if (Array.isArray(result.lampMappings)) {
-      state.lampMappings = result.lampMappings;
-      saveState();
+      state.allLampMappings = result.lampMappings;
     }
-    return state.lampMappings;
+    // Trigger state refresh to get filtered lampMappings for current room
+    await refreshState();
+    saveState();
+    return state.allLampMappings;
   } catch (error) {
     addLog("lamp-mapping-error", "Gagal memuat lamp mappings", error.message);
-    return state.lampMappings;
+    return state.allLampMappings;
   }
 }
 
@@ -912,9 +918,12 @@ async function saveLampMapping(mapping) {
       method: "POST",
       body: JSON.stringify(mapping),
     });
+    // Store ALL mappings in allLampMappings
     if (Array.isArray(result.lampMappings)) {
-      state.lampMappings = result.lampMappings;
+      state.allLampMappings = result.lampMappings;
     }
+    // Trigger state refresh to get filtered lampMappings for current room
+    await refreshState();
     addLog("lamp-mapping", "Lamp mapping disimpan", `${mapping.room_name} / ${mapping.lamp_name}`);
     saveState();
     return true;
@@ -944,9 +953,12 @@ async function deleteLampMapping(id) {
   if (!window.confirm("Hapus mapping ini?")) return;
   try {
     const result = await apiRequest(`/lamp-mappings/${encodeURIComponent(id)}`, { method: "DELETE" });
+    // Store ALL mappings in allLampMappings
     if (Array.isArray(result.lampMappings)) {
-      state.lampMappings = result.lampMappings;
+      state.allLampMappings = result.lampMappings;
     }
+    // Trigger state refresh to get filtered lampMappings for current room
+    await refreshState();
     addLog("lamp-mapping", "Lamp mapping dihapus", id);
     saveState();
     return true;
@@ -3340,7 +3352,7 @@ function renderDashboard() {
             <button class="btn-secondary" type="button" data-sync-mappings>${icon("sync")}Sync dari Gateway</button>
           </div>
           <div class="mapping-summary-list" data-mapping-summary>
-            ${renderMappingSummaryTable(state.lampMappings, state.rooms)}
+            ${renderMappingSummaryTable(state.allLampMappings, state.rooms)}
           </div>
         </section>
       </div>
