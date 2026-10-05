@@ -846,50 +846,42 @@ export class SmartHomeBackend {
     }
   }
 
-  // Remove duplicate mappings - keep only the latest one per lamp per room
-  // Uses room_name + lamp_id as key to detect true duplicates
+  // Remove duplicate mappings - keep only ONE entry per lamp_id per room
+  // Priority: most complete data (has role + node + pin assigned)
   cleanupDuplicateMappings(mappings) {
-    const seen = new Map(); // key: `${room_name}_${lamp_id}`
+    // Group by room_id + lamp_id
+    const groups = new Map();
 
-    // Sort by received_at descending first (if available), then by id for consistency
-    const sorted = [...mappings].sort((a, b) => {
-      const aTime = a.received_at || 0;
-      const bTime = b.received_at || 0;
-      if (bTime !== aTime) return bTime - aTime;
-      // Secondary sort: prefer entries with room_id (new format)
-      const aHasRoomId = a.room_id ? 1 : 0;
-      const bHasRoomId = b.room_id ? 1 : 0;
-      return bHasRoomId - aHasRoomId;
-    });
-
-    const cleaned = [];
-    const seenKeys = new Set();
-
-    for (const mapping of sorted) {
-      // Create key from room_name + lamp_id (ignoring room_id differences)
-      const roomKey = (mapping.room_name || "").toLowerCase().trim();
-      const lampKey = mapping.lamp_id?.toString() || "0";
+    for (const m of mappings) {
+      const roomKey = (m.room_id || m.room_name || "").toLowerCase().trim();
+      const lampKey = m.lamp_id?.toString() || "0";
       const key = `${roomKey}_${lampKey}`;
 
-      if (!seenKeys.has(key)) {
-        seenKeys.add(key);
-        // Normalize room_id for this entry
-        const normalizedMapping = { ...mapping };
-        if (!normalizedMapping.room_id && normalizedMapping.room_name) {
-          // Try to extract room_id from room_name or use default
-          const rooms = this.config.rooms || [];
-          const room = rooms.find(r => r.room_name?.toLowerCase() === normalizedMapping.room_name?.toLowerCase());
-          if (room) {
-            normalizedMapping.room_id = room.room_id;
-            normalizedMapping.id = `${room.room_id}_${lampKey}`;
-          }
-        }
-        cleaned.push(normalizedMapping);
+      if (!groups.has(key)) {
+        groups.set(key, []);
       }
-      // If duplicate, skip (already have newer one)
+      groups.get(key).push(m);
     }
 
-    this.addLog("mqtt-debug", "Cleanup duplicates", `${mappings.length} -> ${cleaned.length} (removed ${mappings.length - cleaned.length} duplicates)`);
+    // For each group, pick the best one
+    const cleaned = [];
+    for (const [key, entries] of groups) {
+      if (entries.length === 1) {
+        cleaned.push(entries[0]);
+      } else {
+        // Sort by completeness: prefer entries with assigned role + node + pin
+        entries.sort((a, b) => {
+          const scoreA = (a.role && a.node_id != null && a.pin != null) ? 1 : 0;
+          const scoreB = (b.role && b.node_id != null && b.pin != null) ? 1 : 0;
+          if (scoreB !== scoreA) return scoreB - scoreA;
+          // Same score, prefer by received_at (newer first)
+          return (b.received_at || 0) - (a.received_at || 0);
+        });
+        cleaned.push(entries[0]);
+      }
+    }
+
+    this.addLog("mqtt-debug", "Cleanup mappings", `${mappings.length} -> ${cleaned.length} (${groups.size} unique lamps)`);
     return cleaned;
   }
 
@@ -1377,21 +1369,41 @@ export class SmartHomeBackend {
       roomLampStates: this.roomLampStates,
       landing: this.landing,
       electricityRooms: this.electricityRooms,
-      // Filter lampMappings for the selected room only (by room_id or room_name)
-      lampMappings: this.lampMappings.filter(m => {
-        const selectedRoom = this.activeRoom();
-        if (!selectedRoom) return true;
-        const roomId = selectedRoom.room_id?.toLowerCase() || "";
-        const roomName = selectedRoom.room_name?.toLowerCase() || "";
-        const mappingRoomId = m.room_id?.toLowerCase() || "";
-        const mappingRoomName = m.room_name?.toLowerCase() || "";
-        // Match by room_id (short format like "1205", "3308") or room_name (like "B105", "C308")
-        return mappingRoomId === roomId || mappingRoomName === roomName;
-      }),
+      // Filter lampMappings for the selected room only
+      lampMappings: this.getMappingsForCurrentRoom(),
       // Keep all mappings in a separate field for the database view
       allLampMappings: this.lampMappings,
       database: this.database,
     };
+  }
+
+  // Get lamp mappings for the currently selected room
+  // Returns only one entry per lamp_id (no duplicates)
+  getMappingsForCurrentRoom() {
+    const selectedRoom = this.activeRoom();
+    if (!selectedRoom) return this.lampMappings;
+
+    const roomId = (selectedRoom.room_id || "").toLowerCase();
+    const roomName = (selectedRoom.room_name || "").toLowerCase();
+
+    // Filter by room
+    const roomMappings = this.lampMappings.filter(m => {
+      const mRoomId = (m.room_id || "").toLowerCase();
+      const mRoomName = (m.room_name || "").toLowerCase();
+      return mRoomId === roomId || mRoomName === roomName;
+    });
+
+    // Deduplicate: keep only one per lamp_id
+    const seen = new Set();
+    const unique = [];
+    for (const m of roomMappings) {
+      if (!seen.has(m.lamp_id)) {
+        seen.add(m.lamp_id);
+        unique.push(m);
+      }
+    }
+
+    return unique;
   }
 
   async updateConfig(input) {
