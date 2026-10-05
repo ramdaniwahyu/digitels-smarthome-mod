@@ -562,6 +562,8 @@ export class SmartHomeBackend {
     this.lampMappings = []; // Store lamp mappings for all rooms
     this.connection = "offline";
     this.client = null;
+    this._topicRoomMap = null; // Cache for room lookup by topic
+    this._roomTopicMap = {}; // Track which topic identifier was used to match each room
     this.pb = POCKETBASE_URL ? new PocketBase(POCKETBASE_URL) : null;
     this.database = {
       mode: this.pb ? "pocketbase" : "local",
@@ -1212,7 +1214,21 @@ export class SmartHomeBackend {
     if (pathValue.startsWith("TUS/")) return pathValue;
     const room = this.activeRoom();
     if (!room) throw new Error("belum ada room di database");
-    return `${room.base_topic}/${pathValue}`.replaceAll("//", "/");
+
+    // Use the stored topic identifier if available (from heartbeat match)
+    // This allows commands to be sent to the same topic format the gateway uses
+    let topicRoot = room.base_topic;
+    if (this._roomTopicMap && this._roomTopicMap[room.id]) {
+      topicRoot = `${DEFAULT_TOPIC_ROOT}/${this._roomTopicMap[room.id]}`;
+    }
+
+    return `${topicRoot}/${pathValue}`.replaceAll("//", "/");
+  }
+
+  // Extract the room identifier from a topic string
+  extractTopicIdentifier(topicName = "") {
+    const topicParts = topicName.split('/');
+    return topicParts[1] || "";
   }
 
   addLog(type, message, payload = "") {
@@ -1543,16 +1559,36 @@ export class SmartHomeBackend {
 
   handleMqttMessage(topicName, payload) {
     this.addLog("subscribe", topicName, payload);
+    const topicRoom = this.roomFromTopic(topicName);
+    const topicIdentifier = this.extractTopicIdentifier(topicName);
+    if (topicRoom) {
+      this.addLog("mqtt-debug", "Topic matched to room", `${topicName} -> ${topicRoom.room_name} (${topicRoom.room_short || 'no short'})`);
+
+      // Auto-switch selected room if heartbeat comes from a different topic format
+      if (topicRoom.id !== this.config.selectedRoomId) {
+        // Check if this is a heartbeat - if so, auto-switch room
+        if (topicName.endsWith("/state/gateway/heartbeat")) {
+          this.addLog("mqtt-debug", "Auto-switching to matched room", `${topicRoom.room_name} (via ${topicIdentifier})`);
+          this.config.selectedRoomId = topicRoom.id;
+          // Store the actual topic identifier used to match this room
+          this._roomTopicMap = this._roomTopicMap || {};
+          this._roomTopicMap[topicRoom.id] = topicIdentifier;
+        }
+      }
+    } else {
+      this.addLog("mqtt-debug", "Topic NO room match", topicName);
+    }
+
     const lampMatch = topicName.match(/state\/lamp\/(\d+)/);
     const groupMatch = topicName.match(/state\/group\/(\d+)/);
     const mapMatch = topicName.match(/state\/map\/lamp\/(\d+)/);
     const mapAllMatch = topicName.match(/state\/map\/lamp\/all/);
     const ackMatch = topicName.match(/state\/ack\/([^/]+)$/);
-    const topicRoom = this.roomFromTopic(topicName);
 
     try {
       const data = JSON.parse(payload);
       if (topicRoom && topicName.endsWith("/state/gateway/heartbeat")) {
+        this.addLog("mqtt-debug", "Heartbeat processing", `room=${topicRoom.room_name}, selected=${this.config.selectedRoomId}`);
         const presence = {
           ...data,
           gateway_mac: normalizeGatewayMac(data.mac || data.gateway_mac),
@@ -1560,7 +1596,10 @@ export class SmartHomeBackend {
           last_seen_at: new Date().toISOString(),
         };
         this.roomPresence[topicRoom.id] = presence;
-        if (topicRoom.id === this.config.selectedRoomId) this.lastHeartbeat = presence;
+        if (topicRoom.id === this.config.selectedRoomId) {
+          this.lastHeartbeat = presence;
+          this.addLog("mqtt-debug", "Heartbeat matches selected room!", topicRoom.room_name);
+        }
         return;
       }
       if (topicRoom && topicName.endsWith("/state/ota")) {
