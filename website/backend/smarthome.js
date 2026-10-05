@@ -821,6 +821,7 @@ export class SmartHomeBackend {
   async loadLampMappings() {
     if (!this.pb) {
       this.lampMappings = [];
+      this.addLog("database", "Lamp mappings cleared", "No PocketBase - using empty");
       return;
     }
 
@@ -830,11 +831,13 @@ export class SmartHomeBackend {
       const records = await this.pb.collection(POCKETBASE_LAMP_MAPPINGS_COLLECTION).getFullList({ sort: "room_name,lamp_id" });
       let mappings = records.map(this.recordToLampMapping);
 
+      this.addLog("database", "Lamp mappings loaded from PocketBase", `${records.length} raw records`);
+
       // Cleanup duplicates - keep only one mapping per lamp per room
       mappings = this.cleanupDuplicateMappings(mappings);
 
       this.lampMappings = mappings;
-      this.addLog("database", "Lamp mappings loaded from PocketBase", `${this.lampMappings.length} mappings`);
+      this.addLog("database", "Lamp mappings in memory", `${this.lampMappings.length} after cleanup`);
     } catch (error) {
       this.database.status = "error";
       this.database.message = error.message;
@@ -1460,6 +1463,9 @@ export class SmartHomeBackend {
     const room = this.config.rooms.find((item) => item.id === roomId || item.room_id === roomId);
     if (!room) throw new Error("room tidak ditemukan");
     this.config.selectedRoomId = room.id;
+
+    // Reload lamp mappings from PocketBase to ensure fresh data for this room
+    await this.loadLampMappings();
 
     // Load stored lamp states for this room if available
     const storedLampStates = this.roomLampStates[room.id];
