@@ -122,7 +122,8 @@ const ELECTRICITY_COLLECTION_FIELDS = [
 
 const LAMP_MAPPINGS_COLLECTION_FIELDS = [
   ["local_id", "text"],
-  ["room_name", "text"],
+  ["room_id", "text"],  // Room identifier (room_id from rooms.json, e.g., "1205", "3308")
+  ["room_name", "text"], // Display name (e.g., "B105", "C308")
   ["lamp_id", "number"],
   ["lamp_name", "text"],
   ["lamp_alias", "text"],
@@ -868,7 +869,8 @@ export class SmartHomeBackend {
 
   recordToLampMapping(record) {
     return {
-      id: record.local_id || `${record.room_name}_${record.lamp_id}`,
+      id: record.local_id || `${record.room_id}_${record.lamp_id}`,
+      room_id: record.room_id || "",  // New field: room identifier (1205, 3308)
       room_name: record.room_name || "",
       lamp_id: Number(record.lamp_id ?? 0),
       lamp_name: record.lamp_name || "",
@@ -884,6 +886,7 @@ export class SmartHomeBackend {
   lampMappingToRecord(mapping) {
     return {
       local_id: mapping.id,
+      room_id: mapping.room_id || "",  // New field
       room_name: mapping.room_name || "",
       lamp_id: mapping.lamp_id ?? 0,
       lamp_name: mapping.lamp_name || "",
@@ -898,7 +901,8 @@ export class SmartHomeBackend {
 
   async saveLampMapping(input) {
     const mapping = {
-      id: input.id || `${input.room_name}_${input.lamp_id}`,
+      id: input.id || `${input.room_id || input.room_name}_${input.lamp_id}`,
+      room_id: input.room_id || "",  // New field: room identifier
       room_name: input.room_name || "",
       lamp_id: Number(input.lamp_id ?? 0),
       lamp_name: input.lamp_name || "",
@@ -914,7 +918,8 @@ export class SmartHomeBackend {
       ...this.lampMappings.filter((item) => item.id !== mapping.id),
       mapping,
     ].sort((a, b) => {
-      const roomCompare = String(a.room_name || "").localeCompare(String(b.room_name || ""), undefined, { numeric: true });
+      // Sort by room_id, then by lamp_id
+      const roomCompare = String(a.room_id || a.room_name || "").localeCompare(String(b.room_id || b.room_name || ""), undefined, { numeric: true });
       if (roomCompare !== 0) return roomCompare;
       return (a.lamp_id || 0) - (b.lamp_id || 0);
     });
@@ -925,7 +930,7 @@ export class SmartHomeBackend {
       this.database.status = "synced";
       this.database.message = `PocketBase ${POCKETBASE_URL}`;
     }
-    this.addLog("lamp-mapping", "Lamp mapping disimpan", `${mapping.room_name} / ${mapping.lamp_name} -> ${mapping.role}:${mapping.node_id}:${mapping.pin}`);
+    this.addLog("lamp-mapping", "Lamp mapping disimpan", `${mapping.room_name}[${mapping.room_id}] / ${mapping.lamp_name} -> ${mapping.role}:${mapping.node_id}:${mapping.pin}`);
     return this.snapshot();
   }
 
@@ -1317,14 +1322,19 @@ export class SmartHomeBackend {
       roomLampStates: this.roomLampStates,
       landing: this.landing,
       electricityRooms: this.electricityRooms,
-      // Filter lampMappings for the selected room only
+      // Filter lampMappings for the selected room only (by room_id, room_name, or room_short)
       lampMappings: this.lampMappings.filter(m => {
         const selectedRoom = this.activeRoom();
         if (!selectedRoom) return true;
-        // Match by room_name (e.g., "C308") or room_short (e.g., "3308")
-        return m.room_name === selectedRoom.room_name ||
-               m.room_name?.toLowerCase() === selectedRoom.room_name?.toLowerCase() ||
-               m.room_name === selectedRoom.room_short;
+        const roomId = selectedRoom.room_id?.toLowerCase() || "";
+        const roomName = selectedRoom.room_name?.toLowerCase() || "";
+        const roomShort = selectedRoom.room_short?.toLowerCase() || "";
+        const mappingRoomId = m.room_id?.toLowerCase() || "";
+        const mappingRoomName = m.room_name?.toLowerCase() || "";
+        // Match by room_id (short format like "1205", "3308") or room_name (like "B105", "C308")
+        return mappingRoomId === roomId ||
+               mappingRoomId === roomShort ||
+               mappingRoomName === roomName;
       }),
       // Keep all mappings in a separate field for the database view
       allLampMappings: this.lampMappings,
@@ -1769,10 +1779,13 @@ export class SmartHomeBackend {
 
         // Auto-save mapping to database when received from gateway
         if (assigned && topicRoom) {
-          const mappingId = `${topicRoom.room_name}_${id}`;
+          // Use room_id as the room identifier (e.g., "1205", "3308")
+          const roomIdentifier = topicRoom.room_id || topicRoom.room_short || topicRoom.room_name?.toLowerCase() || "unknown";
+          const mappingId = `${roomIdentifier}_${id}`;
           const existingIndex = this.lampMappings.findIndex(m => m.id === mappingId);
           const newMapping = {
             id: mappingId,
+            room_id: roomIdentifier,  // Store room identifier
             room_name: topicRoom.room_name || "",
             lamp_id: id,
             lamp_name: lamp_name,
@@ -1793,12 +1806,12 @@ export class SmartHomeBackend {
           }
           // Sort and persist
           this.lampMappings.sort((a, b) => {
-            const roomCompare = String(a.room_name || "").localeCompare(String(b.room_name || ""), undefined, { numeric: true });
+            const roomCompare = String(a.room_id || a.room_name || "").localeCompare(String(b.room_id || b.room_name || ""), undefined, { numeric: true });
             if (roomCompare !== 0) return roomCompare;
             return (a.lamp_id || 0) - (b.lamp_id || 0);
           });
           this.persistLampMappings();
-          this.addLog("lamp-mapping", "Auto-sync mapping dari gateway", `${topicRoom.room_name}/${lamp_alias || lamp_name} -> ${role}:${node_id}:${pin}`);
+          this.addLog("lamp-mapping", "Auto-sync mapping dari gateway", `${topicRoom.room_name}[${roomIdentifier}]/${lamp_alias || lamp_name} -> ${role}:${node_id}:${pin}`);
         }
 
         this.lastMappingResponse = {
@@ -1830,7 +1843,8 @@ export class SmartHomeBackend {
       }
       // Handle full mapping catalog response (all lamps in one message)
       if (mapAllMatch && Array.isArray(data.mappings)) {
-        const roomName = topicRoom?.room_name || "gateway";
+        const roomIdentifier = topicRoom?.room_id || topicRoom?.room_short || topicRoom?.room_name?.toLowerCase() || "unknown";
+        const roomDisplayName = topicRoom?.room_name || "gateway";
         let updated = 0;
         let newMappings = [...this.lampMappings];
 
@@ -1845,11 +1859,12 @@ export class SmartHomeBackend {
           const lamp_alias = item.alias || "";
 
           if (assigned && role) {
-            const mappingId = `${roomName}_${lampId}`;
+            const mappingId = `${roomIdentifier}_${lampId}`;
             const existingIndex = newMappings.findIndex((m) => m.id === mappingId);
             const newMapping = {
               id: mappingId,
-              room_name: roomName,
+              room_id: roomIdentifier,  // Store room identifier
+              room_name: roomDisplayName,
               lamp_id: lampId,
               lamp_name: lamp_name,
               lamp_alias: lamp_alias,
@@ -1869,16 +1884,16 @@ export class SmartHomeBackend {
           }
         });
 
-        // Sort by room name and lamp id
+        // Sort by room_id and lamp id
         newMappings.sort((a, b) => {
-          const roomCompare = String(a.room_name || "").localeCompare(String(b.room_name || ""), undefined, { numeric: true });
+          const roomCompare = String(a.room_id || a.room_name || "").localeCompare(String(b.room_id || b.room_name || ""), undefined, { numeric: true });
           if (roomCompare !== 0) return roomCompare;
           return (a.lamp_id || 0) - (b.lamp_id || 0);
         });
 
         this.lampMappings = newMappings;
         this.persistLampMappings();
-        this.addLog("lamp-mapping", "Full mapping catalog sync", `${updated} mappings updated dari ${data.mappings.length} lampu`);
+        this.addLog("lamp-mapping", "Full mapping catalog sync", `${updated} mappings updated dari ${data.mappings.length} lampu untuk room ${roomDisplayName}[${roomIdentifier}]`);
       }
     } catch {
       // Plain MQTT diagnostics are kept in logs only.
