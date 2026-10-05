@@ -3369,7 +3369,7 @@ function renderDashboard() {
             <button class="btn-secondary" type="button" data-sync-mappings>${icon("sync")}Sync dari Gateway</button>
           </div>
           <div class="mapping-summary-list" data-mapping-summary>
-            ${renderMappingSummaryTable(state.allLampMappings, state.rooms)}
+            ${renderMappingSummaryTable(state.lampMappings, state.rooms)}
           </div>
         </section>
       </div>

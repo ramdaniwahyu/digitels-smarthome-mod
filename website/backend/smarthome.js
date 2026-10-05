@@ -847,13 +847,35 @@ export class SmartHomeBackend {
   }
 
   // Remove duplicate mappings - keep only ONE entry per lamp_id per room
-  // Priority: most complete data (has role + node + pin assigned)
+  // Normalizes room_id to ensure consistent grouping
   cleanupDuplicateMappings(mappings) {
-    // Group by room_id + lamp_id
+    // First, normalize all room_ids using the rooms config
+    const rooms = this.config.rooms || [];
+    const roomMap = new Map();
+
+    // Create a map of normalized room_id for each possible variant
+    for (const room of rooms) {
+      const normalizedId = (room.room_id || "").toLowerCase();
+      const normalizedName = (room.room_name || "").toLowerCase();
+      const normalizedSlug = (room.room_slug || "").toLowerCase();
+
+      // Store all variants that map to this room's room_id
+      roomMap.set(normalizedId, room.room_id);
+      roomMap.set(normalizedName, room.room_id);
+      roomMap.set(normalizedSlug, room.room_id);
+    }
+
+    // Group by lamp_id only (ignore room_id variants - they're all the same room)
     const groups = new Map();
 
     for (const m of mappings) {
-      const roomKey = (m.room_id || m.room_name || "").toLowerCase().trim();
+      // Normalize room identifier
+      let roomKey = (m.room_id || m.room_name || "").toLowerCase().trim();
+      // Try to find the normalized room_id
+      if (roomMap.has(roomKey)) {
+        roomKey = roomMap.get(roomKey);
+      }
+
       const lampKey = m.lamp_id?.toString() || "0";
       const key = `${roomKey}_${lampKey}`;
 
@@ -869,14 +891,8 @@ export class SmartHomeBackend {
       if (entries.length === 1) {
         cleaned.push(entries[0]);
       } else {
-        // Sort by completeness: prefer entries with assigned role + node + pin
-        entries.sort((a, b) => {
-          const scoreA = (a.role && a.node_id != null && a.pin != null) ? 1 : 0;
-          const scoreB = (b.role && b.node_id != null && b.pin != null) ? 1 : 0;
-          if (scoreB !== scoreA) return scoreB - scoreA;
-          // Same score, prefer by received_at (newer first)
-          return (b.received_at || 0) - (a.received_at || 0);
-        });
+        // Sort by received_at (newer first)
+        entries.sort((a, b) => (b.received_at || 0) - (a.received_at || 0));
         cleaned.push(entries[0]);
       }
     }
@@ -1419,31 +1435,45 @@ export class SmartHomeBackend {
 
   // Get lamp mappings for the currently selected room
   // Returns only one entry per lamp_id (no duplicates)
+  // Uses room normalization to handle variants like "b105" vs "1205"
   getMappingsForCurrentRoom() {
     const selectedRoom = this.activeRoom();
     if (!selectedRoom) return this.lampMappings;
 
     const roomId = (selectedRoom.room_id || "").toLowerCase();
     const roomName = (selectedRoom.room_name || "").toLowerCase();
+    const roomSlug = (selectedRoom.room_slug || "").toLowerCase();
 
-    // Filter by room
+    // Normalize room_id for matching (map variants to canonical room_id)
+    const rooms = this.config.rooms || [];
+    const normalizedRoomId = roomId; // Use the selected room's room_id as canonical
+
+    // Filter by room - normalize mapping's room_id to match
     const roomMappings = this.lampMappings.filter(m => {
       const mRoomId = (m.room_id || "").toLowerCase();
       const mRoomName = (m.room_name || "").toLowerCase();
-      return mRoomId === roomId || mRoomName === roomName;
+
+      // Match if room_id, room_name, or room_slug matches selected room
+      return mRoomId === roomId || mRoomId === roomName || mRoomId === roomSlug ||
+             mRoomName === roomName;
     });
 
-    // Deduplicate: keep only one per lamp_id
-    const seen = new Set();
-    const unique = [];
+    // Deduplicate: keep only one per lamp_id (prefer by received_at)
+    const seen = new Map();
     for (const m of roomMappings) {
-      if (!seen.has(m.lamp_id)) {
-        seen.add(m.lamp_id);
-        unique.push(m);
+      const key = m.lamp_id;
+      if (!seen.has(key)) {
+        seen.set(key, m);
+      } else {
+        // Replace if current is newer
+        const existing = seen.get(key);
+        if ((m.received_at || 0) > (existing.received_at || 0)) {
+          seen.set(key, m);
+        }
       }
     }
 
-    return unique;
+    return Array.from(seen.values()).sort((a, b) => (a.lamp_id || 0) - (b.lamp_id || 0));
   }
 
   async updateConfig(input) {
@@ -1754,13 +1784,13 @@ export class SmartHomeBackend {
       // Auto-switch selected room if heartbeat comes from a different topic format
       // Only auto-switch once per room per session to avoid confusion
       if (topicName.endsWith("/state/gateway/heartbeat")) {
-        if (!this._autoSwitchedRooms.has(topicRoom.id)) {
-          // First time seeing this room's heartbeat - auto-switch if different from current
-          if (topicRoom.id !== this.config.selectedRoomId) {
-            this.addLog("mqtt-debug", "AUTO-SWITCH: Changing selected room", `from=${this.config.selectedRoomId} to=${topicRoom.id}`);
-            this.config.selectedRoomId = topicRoom.id;
-            this._autoSwitchedRooms.add(topicRoom.id);
-          }
+        const shouldAutoSwitch = !this._autoSwitchedRooms.has(topicRoom.id) && topicRoom.id !== this.config.selectedRoomId;
+        if (shouldAutoSwitch) {
+          this.addLog("mqtt-debug", "AUTO-SWITCH: Changing selected room", `from=${this.config.selectedRoomId} to=${topicRoom.id}`);
+          this.config.selectedRoomId = topicRoom.id;
+          this._autoSwitchedRooms.add(topicRoom.id);
+          // Also update lamps array for the new room
+          this.loadLampMappings();
         }
         // Always update the topic identifier when we receive heartbeat
         this._roomTopicMap = this._roomTopicMap || {};
