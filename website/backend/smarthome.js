@@ -570,6 +570,11 @@ export class SmartHomeBackend {
     };
   }
 
+  // Invalidate topic room map cache (call when rooms change)
+  invalidateTopicRoomMap() {
+    this._topicRoomMap = null;
+  }
+
   async init() {
     await fs.mkdir(DATA_DIR, { recursive: true });
 
@@ -578,6 +583,7 @@ export class SmartHomeBackend {
       const roomsData = JSON.parse(await fs.readFile(ROOMS_FILE, "utf8"));
       if (Array.isArray(roomsData) && roomsData.length > 0) {
         this.config.rooms = roomsData.map((room) => recordToRoom(room));
+        this.invalidateTopicRoomMap(); // Rebuild map on init
         this.addLog("config", "Rooms loaded from database", `${this.config.rooms.length} rooms`);
       }
     } catch {
@@ -1141,6 +1147,31 @@ export class SmartHomeBackend {
   }
 
   roomFromTopic(topicName = "") {
+    // Build lookup map: both room_slug and room_short (normalized) -> room
+    if (!this._topicRoomMap) {
+      this._topicRoomMap = new Map();
+      for (const room of this.config.rooms) {
+        // Map by room_slug (from room_name)
+        if (room.room_slug) {
+          this._topicRoomMap.set(room.room_slug.toLowerCase(), room);
+        }
+        // Map by room_short (alternative naming)
+        if (room.room_short) {
+          this._topicRoomMap.set(room.room_short.toLowerCase(), room);
+        }
+      }
+    }
+
+    // Extract the room identifier from the topic
+    // Topic format: wrart/<room_id>/...
+    const topicParts = topicName.split('/');
+    if (topicParts.length >= 2) {
+      const roomIdentifier = topicParts[1]?.toLowerCase();
+      const room = this._topicRoomMap.get(roomIdentifier);
+      if (room) return room;
+    }
+
+    // Fallback: original exact match logic
     return this.config.rooms.find((room) => topicName === room.base_topic || topicName.startsWith(`${room.base_topic}/`));
   }
 
@@ -1387,6 +1418,7 @@ export class SmartHomeBackend {
 
     // Reload rooms in memory
     this.config.rooms = rooms.map((room) => recordToRoom(room));
+    this.invalidateTopicRoomMap(); // Rebuild map
 
     this.addLog("db-room", "Room dibuat", `${newRoom.room_name}`);
     return this.snapshot();
@@ -1421,6 +1453,7 @@ export class SmartHomeBackend {
 
     // Reload rooms in memory
     this.config.rooms = rooms.map((room) => recordToRoom(room));
+    this.invalidateTopicRoomMap(); // Rebuild map
 
     this.addLog("db-room", "Room diupdate", `${updatedRoom.room_name}`);
     return this.snapshot();
@@ -1442,6 +1475,7 @@ export class SmartHomeBackend {
 
     // Reload rooms in memory
     this.config.rooms = rooms.map((room) => recordToRoom(room));
+    this.invalidateTopicRoomMap(); // Rebuild map
 
     // Update selected room if needed
     const currentSelected = this.config.rooms.find(r => r.id === this.config.selectedRoomId);
@@ -1469,6 +1503,7 @@ export class SmartHomeBackend {
 
     // Reload rooms in memory
     this.config.rooms = rooms.map((room) => recordToRoom(room));
+    this.invalidateTopicRoomMap(); // Rebuild map
 
     this.addLog("db-room", "AES key di-generate ulang", `${rooms[index].room_name}: ${aes_key}`);
     return { aes_key, ...this.snapshot() };
