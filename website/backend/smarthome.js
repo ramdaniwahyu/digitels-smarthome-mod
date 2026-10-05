@@ -425,20 +425,18 @@ function roomToRecord(room) {
 function recordToRoom(record) {
   // New simplified format from rooms.json
   if (record.room_name && record.meter_id !== undefined) {
-    // Use room_short as base_topic for MQTT (preferred format from gateways)
-    // e.g., "1205" instead of "b105"
-    const shortTopic = record.room_short ? record.room_short.toLowerCase() : roomSlug(record.room_name);
+    // Use room_short as room_id (the topic identifier like "1205", "3308")
+    const roomId = record.room_short ? record.room_short.toLowerCase() : roomSlug(record.room_name);
     const slug = roomSlug(record.room_name);
     return {
       id: slug,  // Keep id as slug for internal reference
-      room_name: record.room_name,
-      room_short: record.room_short || "",
-      room_id: shortTopic,  // room_id becomes the short topic
+      room_name: record.room_name,  // Display name (e.g., "B105", "C308")
+      room_id: roomId,  // Topic identifier (e.g., "1205", "3308")
       room_slug: slug,
       meter_id: record.meter_id || "",
       aes_key: record.aes_key || "",
-      base_topic: `${DEFAULT_TOPIC_ROOT}/${shortTopic}`,  // Use short format: wrart/1205
-      gateway_topic: `${DEFAULT_TOPIC_ROOT}/${shortTopic}/cmd/gateway`,
+      base_topic: `${DEFAULT_TOPIC_ROOT}/${roomId}`,  // wrart/1205, wrart/3308
+      gateway_topic: `${DEFAULT_TOPIC_ROOT}/${roomId}/cmd/gateway`,
       broker_url: DEFAULT_BROKER_URL,
       lamp_count: LAMP_DEFINITIONS.length,
       group_count: groups.length,
@@ -1159,21 +1157,17 @@ export class SmartHomeBackend {
   }
 
   roomFromTopic(topicName = "") {
-    // Build lookup map: room_id, room_slug, and room_short (normalized) -> room
+    // Build lookup map: room_id and room_slug (normalized) -> room
     if (!this._topicRoomMap) {
       this._topicRoomMap = new Map();
       for (const room of this.config.rooms) {
-        // Map by room_id (now short format like "1205")
+        // Map by room_id (short format like "1205", "3308")
         if (room.room_id) {
           this._topicRoomMap.set(room.room_id.toLowerCase(), room);
         }
-        // Map by room_slug (from room_name)
+        // Map by room_slug (from room_name, like "b105", "c308")
         if (room.room_slug) {
           this._topicRoomMap.set(room.room_slug.toLowerCase(), room);
-        }
-        // Map by room_short (alternative naming)
-        if (room.room_short) {
-          this._topicRoomMap.set(room.room_short.toLowerCase(), room);
         }
       }
     }
@@ -1322,19 +1316,16 @@ export class SmartHomeBackend {
       roomLampStates: this.roomLampStates,
       landing: this.landing,
       electricityRooms: this.electricityRooms,
-      // Filter lampMappings for the selected room only (by room_id, room_name, or room_short)
+      // Filter lampMappings for the selected room only (by room_id or room_name)
       lampMappings: this.lampMappings.filter(m => {
         const selectedRoom = this.activeRoom();
         if (!selectedRoom) return true;
         const roomId = selectedRoom.room_id?.toLowerCase() || "";
         const roomName = selectedRoom.room_name?.toLowerCase() || "";
-        const roomShort = selectedRoom.room_short?.toLowerCase() || "";
         const mappingRoomId = m.room_id?.toLowerCase() || "";
         const mappingRoomName = m.room_name?.toLowerCase() || "";
         // Match by room_id (short format like "1205", "3308") or room_name (like "B105", "C308")
-        return mappingRoomId === roomId ||
-               mappingRoomId === roomShort ||
-               mappingRoomName === roomName;
+        return mappingRoomId === roomId || mappingRoomName === roomName;
       }),
       // Keep all mappings in a separate field for the database view
       allLampMappings: this.lampMappings,
@@ -1642,7 +1633,7 @@ export class SmartHomeBackend {
     const topicRoom = this.roomFromTopic(topicName);
     const topicIdentifier = this.extractTopicIdentifier(topicName);
     if (topicRoom) {
-      this.addLog("mqtt-debug", "Topic matched to room", `${topicName} -> ${topicRoom.room_name} (short: ${topicRoom.room_short || 'none'})`);
+      this.addLog("mqtt-debug", "Topic matched to room", `${topicName} -> ${topicRoom.room_name}[${topicRoom.room_id}]`);
 
       // Auto-switch selected room if heartbeat comes from a different topic format
       // Only auto-switch once per room per session to avoid confusion
@@ -1780,7 +1771,7 @@ export class SmartHomeBackend {
         // Auto-save mapping to database when received from gateway
         if (assigned && topicRoom) {
           // Use room_id as the room identifier (e.g., "1205", "3308")
-          const roomIdentifier = topicRoom.room_id || topicRoom.room_short || topicRoom.room_name?.toLowerCase() || "unknown";
+          const roomIdentifier = topicRoom.room_id || topicRoom.room_name?.toLowerCase() || "unknown";
           const mappingId = `${roomIdentifier}_${id}`;
           const existingIndex = this.lampMappings.findIndex(m => m.id === mappingId);
           const newMapping = {
@@ -1843,7 +1834,7 @@ export class SmartHomeBackend {
       }
       // Handle full mapping catalog response (all lamps in one message)
       if (mapAllMatch && Array.isArray(data.mappings)) {
-        const roomIdentifier = topicRoom?.room_id || topicRoom?.room_short || topicRoom?.room_name?.toLowerCase() || "unknown";
+        const roomIdentifier = topicRoom?.room_id || topicRoom?.room_name?.toLowerCase() || "unknown";
         const roomDisplayName = topicRoom?.room_name || "gateway";
         let updated = 0;
         let newMappings = [...this.lampMappings];
