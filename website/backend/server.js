@@ -254,27 +254,30 @@ const server = http.createServer(async (req, res) => {
       await app.persistLampMappings();
       return sendJson(res, 200, { ok: true, before, after, removed: before - after, message: `Removed ${before - after} duplicate mappings` });
     }
-    // Rebuild all mapping IDs endpoint
+    // Rebuild all mapping IDs endpoint - FULL CLEANUP
     if (url.pathname === "/api/lamp-mappings/rebuild" && req.method === "POST") {
       if (!requireAdmin(user, res)) return;
-      const before = app.lampMappings.length;
-      // Force rebuild all IDs based on room_name + lamp_id
-      app.lampMappings = app.lampMappings.map(m => {
-        const rooms = app.config.rooms || [];
-        const room = rooms.find(r => r.room_name?.toLowerCase() === m.room_name?.toLowerCase());
-        const roomId = room?.room_id || m.room_id || m.room_name?.toLowerCase().replace(/\s+/g, '');
-        const lampId = m.lamp_id?.toString() || "0";
-        return {
-          ...m,
-          id: `${roomId}_${lampId}`,
-          room_id: roomId,
-        };
-      });
-      // Cleanup after rebuild
-      app.lampMappings = app.cleanupDuplicateMappings(app.lampMappings);
-      const after = app.lampMappings.length;
-      await app.persistLampMappings();
-      return sendJson(res, 200, { ok: true, before, after, removed: before - after, message: `Rebuilt ${after} mapping IDs` });
+
+      // Delete ALL lamp_mappings records from PocketBase
+      try {
+        await app.ensurePocketBaseAuth();
+        const records = await app.pb.collection(POCKETBASE_LAMP_MAPPINGS_COLLECTION).getFullList();
+        let deleted = 0;
+        for (const r of records) {
+          await app.pb.collection(POCKETBASE_LAMP_MAPPINGS_COLLECTION).delete(r.id);
+          deleted++;
+        }
+
+        // Clear in-memory
+        app.lampMappings = [];
+
+        // Request gateway to resend all mappings
+        await app.requestAllMappingsFromGateway();
+
+        return sendJson(res, 200, { ok: true, deleted, message: `Deleted ${deleted} records. Requesting fresh data from gateway...` });
+      } catch (error) {
+        return sendJson(res, 500, { error: error.message });
+      }
     }
     // Debug endpoint for lamp mappings
     if (url.pathname === "/api/lamp-mappings/debug" && req.method === "GET") {

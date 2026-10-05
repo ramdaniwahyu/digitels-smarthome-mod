@@ -892,21 +892,55 @@ export class SmartHomeBackend {
       await this.ensurePocketBaseAuth();
       await this.ensurePocketBaseCollections();
 
-      // Get current records from PocketBase
+      // Get all existing records from PocketBase
       const existingRecords = await this.pb.collection(POCKETBASE_LAMP_MAPPINGS_COLLECTION).getFullList();
-      const existingIds = new Set(existingRecords.map(r => r.local_id));
-      const currentIds = new Set(this.lampMappings.map(m => m.id));
 
-      // Delete records that no longer exist
-      const toDelete = existingRecords.filter(r => !currentIds.has(r.local_id));
-      await Promise.all(toDelete.map(r =>
-        this.pb.collection(POCKETBASE_LAMP_MAPPINGS_COLLECTION).delete(r.id).catch(() => {})
-      ));
+      // Group existing records by room_id + lamp_id for efficient deletion
+      const existingByKey = new Map();
+      for (const r of existingRecords) {
+        const roomId = (r.room_id || "").toLowerCase();
+        const lampId = r.lamp_id?.toString() || "0";
+        const key = `${roomId}_${lampId}`;
+        if (!existingByKey.has(key)) {
+          existingByKey.set(key, []);
+        }
+        existingByKey.get(key).push(r);
+      }
 
-      // Upsert current mappings
-      await Promise.all(this.lampMappings.map(mapping =>
-        this.upsertPocketBaseRecord(POCKETBASE_LAMP_MAPPINGS_COLLECTION, mapping.id, this.lampMappingToRecord(mapping))
-      ));
+      // Get current mappings grouped by room_id + lamp_id
+      const currentByKey = new Map();
+      for (const m of this.lampMappings) {
+        const roomId = (m.room_id || "").toLowerCase();
+        const lampId = m.lamp_id?.toString() || "0";
+        const key = `${roomId}_${lampId}`;
+        currentByKey.set(key, m);
+      }
+
+      // Delete ALL existing records for each room+lamp combination first
+      let deletedCount = 0;
+      for (const [key, records] of existingByKey) {
+        for (const r of records) {
+          try {
+            await this.pb.collection(POCKETBASE_LAMP_MAPPINGS_COLLECTION).delete(r.id);
+            deletedCount++;
+          } catch (e) {
+            // Ignore delete errors
+          }
+        }
+      }
+
+      // Now INSERT all current mappings (no duplicates possible since we deleted all first)
+      for (const mapping of this.lampMappings) {
+        try {
+          await this.pb.collection(POCKETBASE_LAMP_MAPPINGS_COLLECTION).create(this.lampMappingToRecord(mapping));
+        } catch (e) {
+          this.addLog("database-error", "Failed to insert mapping", `${mapping.room_id}/${mapping.lamp_id}`);
+        }
+      }
+
+      if (deletedCount > 0) {
+        this.addLog("database", "PocketBase cleaned", `Deleted ${deletedCount} duplicates, inserted ${this.lampMappings.length} unique`);
+      }
     } catch (error) {
       this.addLog("database-error", "PocketBase persist lamp mappings gagal", error.message);
     }
@@ -953,7 +987,7 @@ export class SmartHomeBackend {
   async saveLampMapping(input) {
     const mapping = {
       id: input.id || `${input.room_id || input.room_name}_${input.lamp_id}`,
-      room_id: input.room_id || "",  // New field: room identifier
+      room_id: input.room_id || "",
       room_name: input.room_name || "",
       lamp_id: Number(input.lamp_id ?? 0),
       lamp_name: input.lamp_name || "",
@@ -963,24 +997,18 @@ export class SmartHomeBackend {
       pin: Number(input.pin ?? 0),
       group_id: Number(input.group_id ?? 0),
       assigned: Boolean(input.assigned ?? true),
+      received_at: Date.now(), // Add timestamp for tracking
     };
 
-    this.lampMappings = [
-      ...this.lampMappings.filter((item) => item.id !== mapping.id),
-      mapping,
-    ].sort((a, b) => {
-      // Sort by room_id, then by lamp_id
-      const roomCompare = String(a.room_id || a.room_name || "").localeCompare(String(b.room_id || b.room_name || ""), undefined, { numeric: true });
-      if (roomCompare !== 0) return roomCompare;
-      return (a.lamp_id || 0) - (b.lamp_id || 0);
-    });
+    // Remove any existing entries for the same lamp in the same room
+    this.lampMappings = this.lampMappings.filter(m =>
+      !(m.room_id === mapping.room_id && m.lamp_id === mapping.lamp_id)
+    );
+
+    // Add the new mapping
+    this.lampMappings.push(mapping);
 
     await this.persistLampMappings();
-    if (this.pb) {
-      await this.upsertPocketBaseRecord(POCKETBASE_LAMP_MAPPINGS_COLLECTION, mapping.id, this.lampMappingToRecord(mapping));
-      this.database.status = "synced";
-      this.database.message = `PocketBase ${POCKETBASE_URL}`;
-    }
     this.addLog("lamp-mapping", "Lamp mapping disimpan", `${mapping.room_name}[${mapping.room_id}] / ${mapping.lamp_name} -> ${mapping.role}:${mapping.node_id}:${mapping.pin}`);
     return this.snapshot();
   }
@@ -991,9 +1019,21 @@ export class SmartHomeBackend {
 
     this.lampMappings = this.lampMappings.filter((item) => item.id !== id);
     await this.persistLampMappings();
-    if (this.pb) await this.deletePocketBaseRecord(POCKETBASE_LAMP_MAPPINGS_COLLECTION, id);
     this.addLog("lamp-mapping", "Lamp mapping dihapus", `${mapping.room_name} / ${mapping.lamp_name}`);
     return this.snapshot();
+  }
+
+  // Delete all mappings for a specific room and lamp combination
+  async deleteMappingByLampAndRoom(roomId, lampId) {
+    const before = this.lampMappings.length;
+    this.lampMappings = this.lampMappings.filter(m =>
+      !(m.room_id === roomId && m.lamp_id === lampId)
+    );
+    const deleted = before - this.lampMappings.length;
+    if (deleted > 0) {
+      this.addLog("lamp-mapping", "Deleted old mappings", `${deleted} entries for lamp ${lampId} in room ${roomId}`);
+    }
+    return deleted;
   }
 
   // ========== End Lamp Mappings CRUD ==========
