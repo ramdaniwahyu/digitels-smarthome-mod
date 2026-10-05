@@ -1218,8 +1218,10 @@ export class SmartHomeBackend {
     // Use the stored topic identifier if available (from heartbeat match)
     // This allows commands to be sent to the same topic format the gateway uses
     let topicRoot = room.base_topic;
-    if (this._roomTopicMap && this._roomTopicMap[room.id]) {
-      topicRoot = `${DEFAULT_TOPIC_ROOT}/${this._roomTopicMap[room.id]}`;
+    const storedIdentifier = this._roomTopicMap?.[room.id];
+    if (storedIdentifier) {
+      topicRoot = `${DEFAULT_TOPIC_ROOT}/${storedIdentifier}`;
+      this.addLog("mqtt-debug", "Using stored topic for publish", `${topicRoot}/${pathValue} (stored: ${storedIdentifier})`);
     }
 
     return `${topicRoot}/${pathValue}`.replaceAll("//", "/");
@@ -1562,17 +1564,27 @@ export class SmartHomeBackend {
     const topicRoom = this.roomFromTopic(topicName);
     const topicIdentifier = this.extractTopicIdentifier(topicName);
     if (topicRoom) {
-      this.addLog("mqtt-debug", "Topic matched to room", `${topicName} -> ${topicRoom.room_name} (${topicRoom.room_short || 'no short'})`);
+      this.addLog("mqtt-debug", "Topic matched to room", `${topicName} -> ${topicRoom.room_name} (short: ${topicRoom.room_short || 'none'})`);
 
       // Auto-switch selected room if heartbeat comes from a different topic format
       if (topicRoom.id !== this.config.selectedRoomId) {
         // Check if this is a heartbeat - if so, auto-switch room
         if (topicName.endsWith("/state/gateway/heartbeat")) {
-          this.addLog("mqtt-debug", "Auto-switching to matched room", `${topicRoom.room_name} (via ${topicIdentifier})`);
+          this.addLog("mqtt-debug", "AUTO-SWITCH: Changing selected room", `from=${this.config.selectedRoomId} to=${topicRoom.id} via topic=${topicIdentifier}`);
           this.config.selectedRoomId = topicRoom.id;
           // Store the actual topic identifier used to match this room
           this._roomTopicMap = this._roomTopicMap || {};
           this._roomTopicMap[topicRoom.id] = topicIdentifier;
+          this.addLog("mqtt-debug", "AUTO-SWITCH: Stored _roomTopicMap", `${topicRoom.id} = "${topicIdentifier}"`);
+        }
+      } else {
+        // Room is already selected - still update the topic identifier if we have a new one
+        if (topicName.endsWith("/state/gateway/heartbeat") && topicIdentifier) {
+          this._roomTopicMap = this._roomTopicMap || {};
+          if (this._roomTopicMap[topicRoom.id] !== topicIdentifier) {
+            this._roomTopicMap[topicRoom.id] = topicIdentifier;
+            this.addLog("mqtt-debug", "UPDATE: _roomTopicMap", `${topicRoom.id} = "${topicIdentifier}" (was: ${this._roomTopicMap[topicRoom.id] || 'undefined'})`);
+          }
         }
       }
     } else {
