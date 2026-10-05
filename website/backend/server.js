@@ -254,6 +254,12 @@ const server = http.createServer(async (req, res) => {
       await app.persistLampMappings();
       return sendJson(res, 200, { ok: true, before, after, removed: before - after, message: `Removed ${before - after} duplicate mappings` });
     }
+    // Clear all lamp mappings from memory
+    if (url.pathname === "/api/lamp-mappings/clear" && req.method === "POST") {
+      const before = app.lampMappings.length;
+      app.lampMappings = [];
+      return sendJson(res, 200, { ok: true, cleared: before, message: `Cleared ${before} mappings from memory` });
+    }
     // Rebuild all mapping IDs endpoint - FULL CLEANUP
     if (url.pathname === "/api/lamp-mappings/rebuild" && req.method === "POST") {
       if (!requireAdmin(user, res)) return;
