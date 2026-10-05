@@ -584,16 +584,18 @@ function renderMappingSummaryTable(mappings = [], rooms = []) {
     return `<p class="text-muted text-sm p-4 text-center">Belum ada data mapping.<br>Klik "Sync dari Gateway" untuk mengambil data.</p>`;
   }
 
-  // Deduplicate: keep only one entry per lamp_name (prefer entries with assigned role)
+  // Deduplicate: keep only the LATEST entry per lamp_name based on received_at
   const seenLamps = new Map();
   for (const m of mappings) {
     const lampName = m.lamp_alias || m.lamp_name || `L${m.lamp_id}`;
-    if (!seenLamps.has(lampName)) {
+    const existing = seenLamps.get(lampName);
+    if (!existing) {
       seenLamps.set(lampName, m);
     } else {
-      // If current has role but existing doesn't, replace
-      const existing = seenLamps.get(lampName);
-      if (m.role && !existing.role) {
+      // Replace if current is newer (higher received_at)
+      const existingTime = existing.received_at || 0;
+      const currentTime = m.received_at || 0;
+      if (currentTime > existingTime) {
         seenLamps.set(lampName, m);
       }
     }
