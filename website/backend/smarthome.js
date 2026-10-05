@@ -423,17 +423,20 @@ function roomToRecord(room) {
 function recordToRoom(record) {
   // New simplified format from rooms.json
   if (record.room_name && record.meter_id !== undefined) {
+    // Use room_short as base_topic for MQTT (preferred format from gateways)
+    // e.g., "1205" instead of "b105"
+    const shortTopic = record.room_short ? record.room_short.toLowerCase() : roomSlug(record.room_name);
     const slug = roomSlug(record.room_name);
     return {
-      id: slug,
+      id: slug,  // Keep id as slug for internal reference
       room_name: record.room_name,
       room_short: record.room_short || "",
-      room_id: slug,
+      room_id: shortTopic,  // room_id becomes the short topic
       room_slug: slug,
       meter_id: record.meter_id || "",
       aes_key: record.aes_key || "",
-      base_topic: `${DEFAULT_TOPIC_ROOT}/${slug}`,
-      gateway_topic: `${DEFAULT_TOPIC_ROOT}/${slug}/cmd/gateway`,
+      base_topic: `${DEFAULT_TOPIC_ROOT}/${shortTopic}`,  // Use short format: wrart/1205
+      gateway_topic: `${DEFAULT_TOPIC_ROOT}/${shortTopic}/cmd/gateway`,
       broker_url: DEFAULT_BROKER_URL,
       lamp_count: LAMP_DEFINITIONS.length,
       group_count: groups.length,
@@ -1149,10 +1152,14 @@ export class SmartHomeBackend {
   }
 
   roomFromTopic(topicName = "") {
-    // Build lookup map: both room_slug and room_short (normalized) -> room
+    // Build lookup map: room_id, room_slug, and room_short (normalized) -> room
     if (!this._topicRoomMap) {
       this._topicRoomMap = new Map();
       for (const room of this.config.rooms) {
+        // Map by room_id (now short format like "1205")
+        if (room.room_id) {
+          this._topicRoomMap.set(room.room_id.toLowerCase(), room);
+        }
         // Map by room_slug (from room_name)
         if (room.room_slug) {
           this._topicRoomMap.set(room.room_slug.toLowerCase(), room);
