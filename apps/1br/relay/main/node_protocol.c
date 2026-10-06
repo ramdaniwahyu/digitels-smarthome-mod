@@ -23,9 +23,11 @@
 static const char *TAG = "RELAY_PROTO";
 static uint8_t s_gw_mac[6] = {0};
 static bool s_gw_paired = false;
-static uint8_t s_lcd_allowlist[DIGITELS_MAX_LCD_CONTROLLERS][6];
-static int s_lcd_allow_count = 0;
 static uint8_t s_current_channel = 1;
+
+// Track known LCD controllers for status broadcast
+static uint8_t s_known_lcd_macs[DIGITELS_MAX_LCD_CONTROLLERS][6];
+static int s_known_lcd_count = 0;
 
 static node_rf_route_t s_rf_routes[MAX_LOCAL_RF_ROUTES];
 static bool s_rf_pairing_mode = false;
@@ -98,28 +100,6 @@ static bool remember_controller_cmd_id(const uint8_t *mac, uint16_t cmd_id) {
     return true;
 }
 
-static bool is_lcd_allowed(const uint8_t *mac) {
-    if (!mac) return false;
-    for (int i = 0; i < s_lcd_allow_count; i++) {
-        if (mac_equal(s_lcd_allowlist[i], mac)) return true;
-    }
-    return false;
-}
-
-static void add_lcd_peers(void) {
-    for (int i = 0; i < s_lcd_allow_count; i++) {
-        radio_link_add_peer(s_lcd_allowlist[i]);
-    }
-}
-
-static void send_to_lcd_allowlist(const char *msg, bool high_priority) {
-    if (!msg) return;
-    for (int i = 0; i < s_lcd_allow_count; i++) {
-        if (s_gw_paired && mac_equal(s_lcd_allowlist[i], s_gw_mac)) continue;
-        radio_link_send_queued(s_lcd_allowlist[i], msg, high_priority);
-    }
-}
-
 static void pairing_indicator_tick(bool active) {
     if (s_pairing_indicator_active != active) {
         s_pairing_indicator_active = active;
@@ -128,24 +108,26 @@ static void pairing_indicator_tick(bool active) {
 }
 
 static void node_protocol_send_status_priority(bool urgent) {
-    if (!s_gw_paired && s_lcd_allow_count <= 0) return;
+    // NOTE: Jika tidak paired dengan gateway, tetap broadcast status ke LCD
+    // Ini agar LCD standalone bisa dapat update status meskipun gateway mati
 
     cJSON *root = cJSON_CreateObject();
-    cJSON_AddStringToObject(root, "type", "status");
-    cJSON_AddStringToObject(root, "from", "relay");
-    cJSON_AddNumberToObject(root, "id", node_id());
-    
+    cJSON_AddStringToObject(root, "t", "s");  // Compact format
+    cJSON_AddNumberToObject(root, "r", 1);  // Relay role code
+    cJSON_AddNumberToObject(root, "n", node_id());
+
     cJSON *arr = cJSON_AddArrayToObject(root, "ch");
     for (int i = 0; i < RELAY_CHANNELS; i++) {
-        cJSON *item = cJSON_CreateObject();
-        cJSON_AddNumberToObject(item, "p", i);
-        cJSON_AddNumberToObject(item, "v", relay_gpio_get(i));
+        cJSON *item = cJSON_CreateArray();
+        cJSON_AddItemToArray(item, cJSON_CreateNumber(i));
+        cJSON_AddItemToArray(item, cJSON_CreateNumber(relay_gpio_get(i)));
         cJSON_AddItemToArray(arr, item);
     }
 
     char *msg = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     if (msg) {
+        // Kirim ke gateway jika paired
         if (s_gw_paired) {
             bool sent = false;
             if (urgent) {
@@ -157,13 +139,32 @@ static void node_protocol_send_status_priority(bool urgent) {
                 s_waiting_heartbeat_ack = true;
             }
         }
-        send_to_lcd_allowlist(msg, urgent);
+        // Broadcast ke semua LCD yang dikenal
+        for (int i = 0; i < s_known_lcd_count; i++) {
+            radio_link_add_peer(s_known_lcd_macs[i]);
+            radio_link_send_queued(s_known_lcd_macs[i], msg, urgent);
+        }
         cJSON_free(msg);
     }
 }
 
 void node_protocol_send_status(void) {
     node_protocol_send_status_priority(false);
+}
+
+static void add_known_lcd(const uint8_t *mac) {
+    if (!mac) return;
+    // Cek apakah sudah ada
+    for (int i = 0; i < s_known_lcd_count; i++) {
+        if (memcmp(s_known_lcd_macs[i], mac, 6) == 0) return;
+    }
+    // Tambah jika belum penuh
+    if (s_known_lcd_count < DIGITELS_MAX_LCD_CONTROLLERS) {
+        memcpy(s_known_lcd_macs[s_known_lcd_count], mac, 6);
+        s_known_lcd_count++;
+        radio_link_add_peer(mac);
+        ESP_LOGI(TAG, "LCD ditambahkan ke known list: total=%d", s_known_lcd_count);
+    }
 }
 
 static void send_hello_packet(void) {
@@ -183,7 +184,6 @@ static void restore_radio_peers(void) {
     if (s_gw_paired) {
         radio_link_add_peer(s_gw_mac);
     }
-    add_lcd_peers();
 }
 
 static void note_gateway_rx(void) {
@@ -253,40 +253,7 @@ static void publish_ota_status(const char *status, const char *message) {
     if (!msg) return;
 
     if (s_gw_paired) radio_link_send_queued(s_gw_mac, msg, true);
-    send_to_lcd_allowlist(msg, true);
     cJSON_free(msg);
-}
-
-static void handle_lcd_allow(cJSON *root) {
-    cJSON *jlist = cJSON_GetObjectItem(root, "lcd");
-    if (!cJSON_IsArray(jlist)) return;
-
-    uint8_t next[DIGITELS_MAX_LCD_CONTROLLERS][6];
-    memset(next, 0, sizeof(next));
-    int next_count = 0;
-
-    int count = cJSON_GetArraySize(jlist);
-    for (int i = 0; i < count && next_count < DIGITELS_MAX_LCD_CONTROLLERS; i++) {
-        cJSON *entry = cJSON_GetArrayItem(jlist, i);
-        if (!cJSON_IsArray(entry) || cJSON_GetArraySize(entry) < 6) continue;
-
-        bool ok = true;
-        for (int b = 0; b < 6; b++) {
-            cJSON *jb = cJSON_GetArrayItem(entry, b);
-            if (!cJSON_IsNumber(jb) || jb->valueint < 0 || jb->valueint > 255) {
-                ok = false;
-                break;
-            }
-            next[next_count][b] = (uint8_t)jb->valueint;
-        }
-        if (ok) next_count++;
-    }
-
-    memcpy(s_lcd_allowlist, next, sizeof(s_lcd_allowlist));
-    s_lcd_allow_count = next_count;
-    node_storage_save_lcd_allowlist(s_lcd_allowlist, s_lcd_allow_count);
-    add_lcd_peers();
-    ESP_LOGI(TAG, "LCD allowlist diperbarui: %d controller", s_lcd_allow_count);
 }
 
 static void follow_gateway_channel_from_req(cJSON *root) {
@@ -335,8 +302,6 @@ static void execute_cmd(const char *cmd, cJSON *root) {
         handle_rotate_aes(root);
     } else if (strcmp(cmd, "ota_start") == 0 || strcmp(cmd, "ota") == 0) {
         digitels_ota_start_from_json(root);
-    } else if (strcmp(cmd, "lcd_allow") == 0) {
-        handle_lcd_allow(root);
     } else if (strcmp(cmd, "status") == 0 || strcmp(cmd, "get_status") == 0) {
         node_protocol_send_status();
     } else if (strcmp(cmd, "factory_reset") == 0) {
@@ -400,6 +365,18 @@ static void node_rx_task(void *arg) {
                     continue;
                 }
 
+                // Handle LCD hello packet - tambahkan ke known list untuk broadcast status
+                cJSON *jhello = cJSON_GetObjectItem(root, "hello");
+                cJSON *jrole = cJSON_GetObjectItem(root, "role");
+                if (cJSON_IsBool(jhello) && cJSON_IsTrue(jhello) &&
+                    cJSON_IsString(jrole) && strcmp(jrole->valuestring, "lcd") == 0) {
+                    add_known_lcd(item.mac);
+                    ESP_LOGI(TAG, "LCD hello diterima: %02X:%02X:%02X:%02X:%02X:%02X",
+                             item.mac[0], item.mac[1], item.mac[2], item.mac[3], item.mac[4], item.mac[5]);
+                    cJSON_Delete(root);
+                    continue;
+                }
+
                 bool target_matches_node = false;
                 if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0) {
                     cJSON *jto = cJSON_GetObjectItem(root, "to");
@@ -427,14 +404,11 @@ static void node_rx_task(void *arg) {
 
                 bool direct_lcd_controller = req_from_lcd && target_matches_node;
                 if (direct_lcd_controller) {
-                    if (!is_lcd_allowed(item.mac)) {
-                        direct_lcd_controller = false;
-                    } else {
-                        radio_link_add_peer(item.mac);
-                    }
+                    // Langsung tambahkan LCD sebagai peer, AES sudah jadi security layer
+                    radio_link_add_peer(item.mac);
                 }
 
-                bool from_lcd = is_lcd_allowed(item.mac);
+                bool from_lcd = req_from_lcd;
                 bool controller_can_execute = from_gateway || direct_lcd_controller;
                 if (from_gateway) {
                     note_gateway_rx();
@@ -552,7 +526,6 @@ void node_protocol_init(void) {
         s_last_gateway_scan_ms = 0;
         s_gw_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(120000);
     }
-    s_lcd_allow_count = node_storage_load_lcd_allowlist(s_lcd_allowlist);
     node_storage_load_rf(s_rf_routes);
 
     digitels_ota_context_t ota_ctx = {
@@ -570,7 +543,6 @@ void node_protocol_start(void) {
     if (s_gw_paired) {
         radio_link_add_peer(s_gw_mac);
     }
-    add_lcd_peers();
 
     xTaskCreate(node_rx_task, "node_rx", 4096, NULL, 6, NULL);
     xTaskCreate(node_tick_task, "node_tick", 4096, NULL, 5, NULL);

@@ -841,38 +841,6 @@ static void add_mac_array(cJSON *arr, const uint8_t *mac) {
     cJSON_AddItemToArray(arr, item);
 }
 
-static void send_lcd_allowlist_to_node(node_entry_t *node) {
-    if (!node || !node->active || !is_executor_role(node->role)) return;
-
-    cJSON *cmd = cJSON_CreateObject();
-    cJSON_AddStringToObject(cmd, "type", "cmd");
-    cJSON_AddStringToObject(cmd, "from", "gw");
-    cJSON_AddStringToObject(cmd, "to", node->role);
-    cJSON_AddNumberToObject(cmd, "id", node->node_id);
-    cJSON_AddStringToObject(cmd, "cmd", "lcd_allow");
-
-    cJSON *lcd = cJSON_AddArrayToObject(cmd, "lcd");
-    int count = 0;
-    for (int i = 0; i < gw_node_count() && count < DIGITELS_MAX_LCD_CONTROLLERS; i++) {
-        node_entry_t *n = gw_node_at(i);
-        if (!n || !n->active || strcmp(n->role, "lcd") != 0) continue;
-        add_mac_array(lcd, n->mac);
-        count++;
-    }
-    cJSON_AddNumberToObject(cmd, "count", count);
-
-    radio_link_add_peer(node->mac);
-    gw_protocol_send_json_with_ack(node->mac, cmd);
-    cJSON_Delete(cmd);
-}
-
-static void sync_lcd_allowlists_to_executors(void) {
-    for (int i = 0; i < gw_node_count(); i++) {
-        node_entry_t *n = gw_node_at(i);
-        send_lcd_allowlist_to_node(n);
-    }
-}
-
 static void request_status_from_node(const char *role, int node_id) {
     int idx = gw_find_node_by_role_id(role, node_id);
     if (idx < 0) return;
@@ -1024,7 +992,6 @@ static void handle_cfg_from_lcd(const uint8_t *mac, cJSON *root) {
 
                 gw_store_save_routes(routes, MAX_LAMPS);
                 gw_routes_unlock();
-                sync_lcd_allowlists_to_executors();
                 request_status_from_node(route_role, route_node_id);
                 send_lamp_map_resp(mac, lamp);
                 broadcast_lamp_map_resp_to_lcds(lamp, mac);
@@ -1106,7 +1073,6 @@ static void handle_cfg_from_lcd(const uint8_t *mac, cJSON *root) {
     }
 
     if (strcmp(cmd, "list_nodes") == 0) {
-        sync_lcd_allowlists_to_executors();
         send_node_list_resp(mac);
         return;
     }
@@ -1360,10 +1326,6 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
                     send_node_list_resp(mac);
                     send_pairing_status_resp(mac);
                     gw_sync_send_time_to_lcds();
-                    sync_lcd_allowlists_to_executors();
-                } else if (is_executor_role(jrole->valuestring)) {
-                    int idx = gw_find_node_by_mac(mac);
-                    send_lcd_allowlist_to_node(gw_node_at(idx));
                 }
             } else {
                 // Debug: log penolakan hello
@@ -1414,7 +1376,6 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
             if (assigned) strncpy(role, routes[lamp_id].role, sizeof(role) - 1);
             gw_routes_unlock();
             if (assigned) {
-                sync_lcd_allowlists_to_executors();
                 request_status_from_node(role, node_id);
             }
             send_lamp_map_resp(mac, lamp_id);
@@ -1532,7 +1493,31 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
         return;
     }
 
+    // Handle compact control command from LCD: t=c, c=s
     cJSON *jt_compact = cJSON_GetObjectItem(root, "t");
+    cJSON *jc_cmd = cJSON_GetObjectItem(root, "c");
+    if (cJSON_IsString(jt_compact) && strcmp(jt_compact->valuestring, "c") == 0 &&
+        cJSON_IsString(jc_cmd) && strcmp(jc_cmd->valuestring, "s") == 0) {
+        // Compact control command: {"t":"c","f":1,"r":<role>,"n":<node>,"c":"s","p":<pin>,"v":<value>}
+        const char *role = cJSON_IsNumber(cJSON_GetObjectItem(root, "r")) ?
+            compact_role_name(cJSON_GetObjectItem(root, "r")->valueint) : NULL;
+        int node_id = cJSON_IsNumber(cJSON_GetObjectItem(root, "n")) ?
+            cJSON_GetObjectItem(root, "n")->valueint : -1;
+
+        if (role && node_id >= 0) {
+            int idx = gw_find_node_by_role_id(role, node_id);
+            if (idx >= 0) {
+                // Forward the command to the relay/dimmer node
+                gw_protocol_send_json_with_ack(gw_node_at(idx)->mac, root);
+                ESP_LOGI(TAG, "GW: Forward compact control to %s:%d", role, node_id);
+            } else {
+                ESP_LOGW(TAG, "GW: Node not found for compact control: %s:%d", role, node_id);
+            }
+        }
+        cJSON_Delete(root);
+        return;
+    }
+
     if (cJSON_IsString(jt_compact) && strcmp(jt_compact->valuestring, "s") == 0) {
         cJSON *jr = cJSON_GetObjectItem(root, "r");
         cJSON *jn = cJSON_GetObjectItem(root, "n");

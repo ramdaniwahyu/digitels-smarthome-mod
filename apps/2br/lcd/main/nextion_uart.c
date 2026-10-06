@@ -21,7 +21,6 @@ static volatile bool s_exclusive = false;
 static void dispatch_ascii(uint8_t *data, int *buffer_index) {
     if (*buffer_index <= 0) return;
     data[*buffer_index] = '\0';
-    ESP_LOGD(TAG, "String received: %s", (char *)data);
     if (s_str_cb) {
         s_str_cb((char *)data);
     }
@@ -39,52 +38,48 @@ static void nextion_rx_task(void *arg) {
         }
         int len = uart_read_bytes(NEXTION_UART_NUM, data + buffer_index, 1, pdMS_TO_TICKS(100));
         if (len > 0) {
-            if ((data[buffer_index] == '\n' || data[buffer_index] == '\r') && buffer_index > 0) {
-                dispatch_ascii(data, &buffer_index);
+            // Check for Nextion standard terminator: 0xFF 0xFF 0xFF
+            // We need at least 3 bytes BEFORE current position
+            if (buffer_index >= 3 &&
+                data[buffer_index] == 0xFF &&
+                data[buffer_index - 1] == 0xFF &&
+                data[buffer_index - 2] == 0xFF) {
+
+                int str_len = buffer_index - 2; // Length before terminator
+                uint8_t first_byte = data[0];
+
+                if (str_len >= 3 && first_byte == 0x65) {
+                    // Touch event: 0x65 <page> <id> <state> 0xFF 0xFF 0xFF
+                    uint8_t page = data[1];
+                    uint8_t comp = data[2];
+                    bool pressed = (data[3] == 0x01);
+                    if (s_touch_cb) s_touch_cb(page, comp, pressed);
+                } else if (str_len >= 1 && first_byte == 0x66) {
+                    // Page ID event: 0x66 <page> 0xFF 0xFF 0xFF
+                    uint8_t page = data[1];
+                    if (s_touch_cb) s_touch_cb(page, 0xFF, true);
+                } else if (str_len > 0 && first_byte >= 0x20 && first_byte <= 0x7E) {
+                    // String data - null terminate before 0xFF
+                    data[buffer_index - 2] = '\0';
+                    ESP_LOGW(TAG, "String (0xFF term): '%s' (len=%d)", (char*)data, str_len);
+                    if (s_str_cb) s_str_cb((char*)data);
+                }
+                buffer_index = 0;
+                continue;
+            }
+
+            // Check for newline terminator (\r or \n)
+            if (buffer_index > 0 && (data[buffer_index] == '\n' || data[buffer_index] == '\r')) {
+                data[buffer_index] = '\0';
+                ESP_LOGW(TAG, "String (newline): '%s'", (char*)data);
+                if (s_str_cb) s_str_cb((char*)data);
+                buffer_index = 0;
                 continue;
             }
 
             buffer_index++;
 
-            // Cek jika 3 byte terakhir adalah 0xFF 0xFF 0xFF
-            if (buffer_index >= 3 && 
-                data[buffer_index - 1] == 0xFF && 
-                data[buffer_index - 2] == 0xFF && 
-                data[buffer_index - 3] == 0xFF) {
-                
-                // Parse the command
-                if (buffer_index >= 7 && data[0] == 0x65) {
-                    // Touch event: 0x65 <page> <id> <state> 0xFF 0xFF 0xFF
-                    uint8_t page = data[1];
-                    uint8_t comp = data[2];
-                    bool pressed = (data[3] == 0x01);
-                    
-                    ESP_LOGD(TAG, "Touch event: Page %d, Component %d, State %d", page, comp, pressed);
-                    if (s_touch_cb) {
-                        s_touch_cb(page, comp, pressed);
-                    }
-                } else if (buffer_index >= 5 && data[0] == 0x66) {
-                    // Page ID event from Nextion "sendme": 0x66 <page> 0xFF 0xFF 0xFF
-                    uint8_t page = data[1];
-                    ESP_LOGD(TAG, "Page event: Page %d", page);
-                    if (s_touch_cb) {
-                        s_touch_cb(page, 0xFF, true);
-                    }
-                } else if (data[0] >= 0x20 && data[0] <= 0x7E) {
-                    // Cek apakah ini string ASCII biasa (dikirim dari printh atau prints)
-                    data[buffer_index - 3] = '\0'; // Null terminator menggantikan 0xFF pertama
-                    ESP_LOGD(TAG, "String received: %s", (char *)data);
-                    if (s_str_cb) {
-                        s_str_cb((char *)data);
-                    }
-                }
-                
-                // Reset buffer untuk pesan berikutnya
-                buffer_index = 0;
-            }
-
             if (buffer_index >= RX_BUF_SIZE) {
-                // Buffer penuh tanpa terminator, reset
                 buffer_index = 0;
             }
         }
@@ -112,8 +107,6 @@ bool nextion_init(int tx_pin, int rx_pin, nextion_touch_cb_t touch_cb, nextion_s
     if (!s_uart_mutex) return false;
 
     xTaskCreate(nextion_rx_task, "nextion_rx", 4096, NULL, 5, NULL);
-    
-    ESP_LOGD(TAG, "Nextion UART initialized on TX=%d, RX=%d", tx_pin, rx_pin);
     return true;
 }
 

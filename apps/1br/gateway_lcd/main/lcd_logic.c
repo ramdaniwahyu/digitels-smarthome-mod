@@ -1546,16 +1546,19 @@ static bool send_group_value(int group_id, int value) {
 
     if (any) set_group_state_local(group_id, value);
 
+    // Langsung kirim ke relay/dimmer - jika ada yang berhasil, return true
     if (any) return true;
 
+    // Fallback: coba via integrated gateway jika direct gagal (hanya untuk integrated mode)
     if (s_integrated_gateway && gw_control_group(group_id, value)) {
         set_group_state_local(group_id, value);
         return true;
     }
 
-    if (!s_integrated_gateway && send_control_to_gateway("group", group_id, value)) {
-        set_group_state_local(group_id, value);
-        return true;
+    // Direct control gagal - relay/dimmer mungkin belum punya MAC LCD
+    // Request node list dari gateway untuk refresh MAC
+    if (!s_integrated_gateway && s_gw_paired) {
+        request_node_list_from_gateway();
     }
 
     return false;
@@ -1595,20 +1598,23 @@ static bool send_lamp_value(int lamp_id, int value) {
     if (lamp_id < 0 || lamp_id >= MAX_LAMPS ||
         !lamp_catalog_is_active(lamp_id) || !s_routes[lamp_id].assigned) return false;
 
+    // Langsung kirim ke relay/dimmer tanpa via gateway
     bool ok = send_route_value(&s_routes[lamp_id], value);
     if (ok) {
         set_route_state_local(lamp_id, value);
         return true;
     }
 
+    // Fallback: coba via gateway jika direct gagal (hanya untuk integrated mode)
     if (s_integrated_gateway && gw_control_lamp_virtual(lamp_id, value)) {
         set_route_state_local(lamp_id, value);
         return true;
     }
 
-    if (!s_integrated_gateway && send_control_to_gateway("lamp", lamp_id, value)) {
-        set_route_state_local(lamp_id, value);
-        return true;
+    // Direct control gagal - relay/dimmer mungkin belum punya MAC LCD
+    // Request node list dari gateway untuk refresh MAC
+    if (!s_integrated_gateway && s_gw_paired) {
+        request_node_list_from_gateway();
     }
 
     return false;
@@ -2214,11 +2220,16 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
     if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "sync_lamp") == 0) {
         cJSON *jid = cJSON_GetObjectItem(root, "id");
         cJSON *jv = cJSON_GetObjectItem(root, "v");
+        // Update display state even if route not assigned - display should always sync
         if (cJSON_IsNumber(jid) && cJSON_IsNumber(jv) &&
-            jid->valueint >= 0 && jid->valueint < MAX_LAMPS &&
-            s_routes[jid->valueint].assigned) {
-            s_routes[jid->valueint].last_state = jv->valueint > 0 ? 255 : 0;
-            sync_all_hmi_state();
+            jid->valueint >= 0 && jid->valueint < MAX_LAMPS) {
+            int lamp_id = jid->valueint;
+            int value = jv->valueint > 0 ? 255 : 0;
+            s_routes[lamp_id].last_state = value;
+            // Update display for this lamp only (faster than full sync)
+            if (lamp_catalog_is_active(lamp_id)) {
+                update_lamp_button_display(lamp_id, value > 0);
+            }
         }
         cJSON_Delete(root);
         return;
@@ -2407,10 +2418,17 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
 }
 
 static void on_nextion_touch(uint8_t page, uint8_t component, bool pressed) {
-    if (!pressed) return; 
+    if (!pressed) return;
     ESP_LOGD(TAG, "Touch event: Page %d, Comp %d", page, component);
     if (component == 0xFF) {
         sync_all_hmi_state();
+        return;
+    }
+    // Handle LAMP buttons (IDs 100-127) and GROUP buttons (IDs 200-206)
+    // via touch events from Nextion
+    if (component >= HMI_CMD_LAMP_BASE ||
+        (component >= HMI_CMD_GROUP_BASE && component < HMI_CMD_GROUP_BASE + MAX_GROUPS)) {
+        handle_hmi_command_id(component);
     }
 }
 

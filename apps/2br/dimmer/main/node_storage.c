@@ -36,63 +36,6 @@ void node_storage_erase_gw_mac(void) {
     }
 }
 
-int node_storage_load_lcd_allowlist(uint8_t macs[DIGITELS_MAX_LCD_CONTROLLERS][6]) {
-    if (!macs) return 0;
-    memset(macs, 0, DIGITELS_MAX_LCD_CONTROLLERS * 6);
-
-    nvs_handle_t h;
-    if (nvs_open("node", NVS_READONLY, &h) != ESP_OK) return 0;
-
-    uint8_t count = 0;
-    nvs_get_u8(h, "lcd_cnt", &count);
-    if (count > DIGITELS_MAX_LCD_CONTROLLERS) count = DIGITELS_MAX_LCD_CONTROLLERS;
-
-    size_t len = count * 6;
-    esp_err_t err = len > 0 ? nvs_get_blob(h, "lcd_list", macs, &len) : ESP_FAIL;
-
-    if (err != ESP_OK) {
-        uint8_t legacy[6];
-        len = sizeof(legacy);
-        if (nvs_get_blob(h, "lcd_mac", legacy, &len) == ESP_OK) {
-            memcpy(macs[0], legacy, 6);
-            count = 1;
-        } else {
-            count = 0;
-        }
-    }
-
-    nvs_close(h);
-    return count;
-}
-
-void node_storage_save_lcd_allowlist(const uint8_t macs[DIGITELS_MAX_LCD_CONTROLLERS][6], int count) {
-    if (!macs) return;
-    if (count < 0) count = 0;
-    if (count > DIGITELS_MAX_LCD_CONTROLLERS) count = DIGITELS_MAX_LCD_CONTROLLERS;
-
-    nvs_handle_t h;
-    if (nvs_open("node", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_u8(h, "lcd_cnt", (uint8_t)count);
-        if (count > 0) {
-            nvs_set_blob(h, "lcd_list", macs, count * 6);
-        } else {
-            nvs_erase_key(h, "lcd_list");
-        }
-        nvs_erase_key(h, "lcd_mac");
-        nvs_commit(h); nvs_close(h);
-    }
-}
-
-void node_storage_erase_lcd_allowlist(void) {
-    nvs_handle_t h;
-    if (nvs_open("node", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_erase_key(h, "lcd_list");
-        nvs_erase_key(h, "lcd_cnt");
-        nvs_erase_key(h, "lcd_mac");
-        nvs_commit(h); nvs_close(h);
-    }
-}
-
 bool node_storage_load_gw_channel(uint8_t *channel) {
     nvs_handle_t h;
     if (nvs_open("node", NVS_READONLY, &h) != ESP_OK) return false;
@@ -130,6 +73,5 @@ void node_storage_save_rf(const dimmer_rf_route_t *routes) {
 
 void node_storage_factory_reset(void) {
     node_storage_erase_gw_mac();
-    node_storage_erase_lcd_allowlist();
     // Tambahkan pembersihan partisi spesifik lain jika perlu
 }

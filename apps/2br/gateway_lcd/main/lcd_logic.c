@@ -337,9 +337,9 @@ static bool lcd_group_allowed(int group_id) {
 static bool lcd_lamp_allowed(int lamp_id) {
     if (s_integrated_gateway) return true;
     if (lamp_id < 0 || lamp_id >= MAX_LAMPS) return false;
-
-    int group_id = s_routes[lamp_id].assigned ? s_routes[lamp_id].group_id : lamp_catalog_group(lamp_id);
-    return lcd_group_allowed(group_id);
+    // Allow all lamps regardless of their group - the zone restriction is for display only
+    // Lamp buttons should always be controllable
+    return true;
 }
 
 static const char *group_display_name(int group_id) {
@@ -1589,16 +1589,19 @@ static bool send_group_value(int group_id, int value) {
 
     if (any) set_group_state_local(group_id, value);
 
+    // Langsung kirim ke relay/dimmer - jika ada yang berhasil, return true
     if (any) return true;
 
+    // Fallback: coba via integrated gateway jika direct gagal (hanya untuk integrated mode)
     if (s_integrated_gateway && gw_control_group(group_id, value)) {
         set_group_state_local(group_id, value);
         return true;
     }
 
-    if (!s_integrated_gateway && send_control_to_gateway("group", group_id, value)) {
-        set_group_state_local(group_id, value);
-        return true;
+    // Direct control gagal - relay/dimmer mungkin belum punya MAC LCD
+    // Request node list dari gateway untuk refresh MAC
+    if (!s_integrated_gateway && s_gw_paired) {
+        request_node_list_from_gateway();
     }
 
     return false;
@@ -1638,20 +1641,23 @@ static bool send_lamp_value(int lamp_id, int value) {
     if (lamp_id < 0 || lamp_id >= MAX_LAMPS ||
         !lamp_catalog_is_active(lamp_id) || !s_routes[lamp_id].assigned) return false;
 
+    // Langsung kirim ke relay/dimmer tanpa via gateway
     bool ok = send_route_value(&s_routes[lamp_id], value);
     if (ok) {
         set_route_state_local(lamp_id, value);
         return true;
     }
 
+    // Fallback: coba via gateway jika direct gagal (hanya untuk integrated mode)
     if (s_integrated_gateway && gw_control_lamp_virtual(lamp_id, value)) {
         set_route_state_local(lamp_id, value);
         return true;
     }
 
-    if (!s_integrated_gateway && send_control_to_gateway("lamp", lamp_id, value)) {
-        set_route_state_local(lamp_id, value);
-        return true;
+    // Direct control gagal - relay/dimmer mungkin belum punya MAC LCD
+    // Request node list dari gateway untuk refresh MAC
+    if (!s_integrated_gateway && s_gw_paired) {
+        request_node_list_from_gateway();
     }
 
     return false;
@@ -1732,36 +1738,54 @@ static void update_lamp_button_display(int lamp_id, int on) {
     if (!lamp_catalog_is_active(lamp_id)) return;
 
     int val = on ? 1 : 0;
-    const button_alias_t *alias = find_alias_entry(
-        s_lamp_aliases,
-        sizeof(s_lamp_aliases) / sizeof(s_lamp_aliases[0]),
-        lamp_id
-    );
 
-    if (alias) {
-        send_hmi_button_value(alias->button, val);
-    } else {
-        char name_buf[32];
-        snprintf(name_buf, sizeof(name_buf), "btLamp%d", lamp_id);
-        send_hmi_button_value(name_buf, val);
+    // Check if this is a room lamp (bath or bed) - use room-specific button only
+    // Room lamps: Master(9-15), Guest(16-22)
+    // These use room buttons like btRoomBathCeil, btRoomBedCeil, etc.
+    bool is_room_lamp = (lamp_id >= 9 && lamp_id <= 22);
+
+    if (!is_room_lamp) {
+        // Non-room lamps: use alias or fallback btLamp{N}
+        const button_alias_t *alias = find_alias_entry(
+            s_lamp_aliases,
+            sizeof(s_lamp_aliases) / sizeof(s_lamp_aliases[0]),
+            lamp_id
+        );
+
+        if (alias) {
+            send_hmi_button_value(alias->button, val);
+        } else {
+            char name_buf[32];
+            snprintf(name_buf, sizeof(name_buf), "btLamp%d", lamp_id);
+            send_hmi_button_value(name_buf, val);
+        }
     }
 
-    if (s_room_context_master) {
-        if (lamp_id == 9) send_hmi_button_value("btRoomBathCeil", val);
-        if (lamp_id == 10) send_hmi_button_value("btRoomBathWall", val);
-        if (lamp_id == 11) send_hmi_button_value("btRoomBathBlur", val);
-        if (lamp_id == 12) send_hmi_button_value("btRoomBedCeil", val);
-        if (lamp_id == 13) send_hmi_button_value("btRoomBedTrack", val);
-        if (lamp_id == 14) send_hmi_button_value("btRoomBedWall", val);
-        if (lamp_id == 15) send_hmi_button_value("btRoomBedHead", val);
-    } else {
+    // Lamp_id mapping based on s_lcd_zone (konfigurasi TETAP LCD):
+    // LCD Master (zone!=GUEST): bath(9,10,11), bed(12,13,14,15)
+    // LCD Guest (zone=GUEST):   bath(16,17,18), bed(19,20,21,22)
+    bool is_guest_zone = (s_lcd_zone == DIGITELS_LCD_ZONE_GUEST);
+
+    if (is_guest_zone) {
+        // LCD Guest - Bath
         if (lamp_id == 16) send_hmi_button_value("btRoomBathCeil", val);
-        if (lamp_id == 17) send_hmi_button_value("btRoomBathWall", val);
+        if (lamp_id == 17) send_hmi_button_value("btRoombathWall", val);
         if (lamp_id == 18) send_hmi_button_value("btRoomBathBlur", val);
+        // LCD Guest - Bed
         if (lamp_id == 19) send_hmi_button_value("btRoomBedCeil", val);
         if (lamp_id == 20) send_hmi_button_value("btRoomBedTrack", val);
         if (lamp_id == 21) send_hmi_button_value("btRoomBedWall", val);
         if (lamp_id == 22) send_hmi_button_value("btRoomBedHead", val);
+    } else {
+        // LCD Master - Bath
+        if (lamp_id == 9) send_hmi_button_value("btRoomBathCeil", val);
+        if (lamp_id == 10) send_hmi_button_value("btRoombathWall", val);
+        if (lamp_id == 11) send_hmi_button_value("btRoomBathBlur", val);
+        // LCD Master - Bed
+        if (lamp_id == 12) send_hmi_button_value("btRoomBedCeil", val);
+        if (lamp_id == 13) send_hmi_button_value("btRoomBedTrack", val);
+        if (lamp_id == 14) send_hmi_button_value("btRoomBedWall", val);
+        if (lamp_id == 15) send_hmi_button_value("btRoomBedHead", val);
     }
 
     s_lamp_display_state[lamp_id] = on;
@@ -1771,26 +1795,40 @@ static void update_group_button_display(int group_id, int on) {
     if (group_id < 0 || group_id >= MAX_GROUPS) return;
 
     int val = on ? 1 : 0;
-    const button_alias_t *alias = find_alias_entry(
-        s_group_aliases,
-        sizeof(s_group_aliases) / sizeof(s_group_aliases[0]),
-        group_id
-    );
 
-    if (alias) {
-        send_hmi_button_value(alias->button, val);
-    } else {
-        char name_buf[32];
-        snprintf(name_buf, sizeof(name_buf), "btGroup%d", group_id);
-        send_hmi_button_value(name_buf, val);
+    // Check if this is a room group (bath or bed) - use room-specific button only
+    // Room groups: Master(3,4), Guest(5,6)
+    // These use room buttons like btRoomBath, btRoomBed
+    bool is_room_group = (group_id >= 3 && group_id <= 6);
+
+    if (!is_room_group) {
+        // Non-room groups: use alias or fallback btGroup{N}
+        const button_alias_t *alias = find_alias_entry(
+            s_group_aliases,
+            sizeof(s_group_aliases) / sizeof(s_group_aliases[0]),
+            group_id
+        );
+
+        if (alias) {
+            send_hmi_button_value(alias->button, val);
+        } else {
+            char name_buf[32];
+            snprintf(name_buf, sizeof(name_buf), "btGroup%d", group_id);
+            send_hmi_button_value(name_buf, val);
+        }
     }
 
-    if (s_room_context_master) {
-        if (group_id == 3) send_hmi_button_value("btRoomBath", val);
-        if (group_id == 4) send_hmi_button_value("btRoomBed", val);
-    } else {
+    // Group mapping based on s_lcd_zone (konfigurasi TETAP LCD):
+    // LCD Master: group 3=bath, group 4=bed
+    // LCD Guest:  group 5=bath, group 6=bed
+    bool is_guest_zone = (s_lcd_zone == DIGITELS_LCD_ZONE_GUEST);
+
+    if (is_guest_zone) {
         if (group_id == 5) send_hmi_button_value("btRoomBath", val);
         if (group_id == 6) send_hmi_button_value("btRoomBed", val);
+    } else {
+        if (group_id == 3) send_hmi_button_value("btRoomBath", val);
+        if (group_id == 4) send_hmi_button_value("btRoomBed", val);
     }
 
     s_group_display_state[group_id] = on;
@@ -2158,7 +2196,11 @@ static bool handle_hmi_command_id(int id) {
     int room_lamp_id = room_lamp_id_from_hmi(id);
     if (room_lamp_id >= 0 && room_lamp_id < MAX_LAMPS && lamp_catalog_is_active(room_lamp_id)) {
         int value = (s_routes[room_lamp_id].last_state > 0) ? 0 : 255;
-        set_lamp_state_local_if_valid(room_lamp_id, value);
+        // Always update local state first (optimistic update)
+        if (room_lamp_id >= 0 && room_lamp_id < MAX_LAMPS && s_routes[room_lamp_id].assigned) {
+            s_routes[room_lamp_id].last_state = value;
+            update_lamp_button_display(room_lamp_id, value > 0);
+        }
         if (!send_lamp_value(room_lamp_id, value)) {
             nextion_log("Lampu gagal");
         }
@@ -2168,7 +2210,8 @@ static bool handle_hmi_command_id(int id) {
     int room_group_id = room_group_id_from_hmi(id);
     if (room_group_id >= 0 && room_group_id < MAX_GROUPS) {
         int value = group_toggle_value(room_group_id);
-        set_group_state_local_if_valid(room_group_id, value);
+        // Always update local state first (optimistic update)
+        set_group_state_local(room_group_id, value);
         if (!send_group_value(room_group_id, value)) {
             nextion_log("Group gagal");
         }
@@ -2179,7 +2222,11 @@ static bool handle_hmi_command_id(int id) {
         int lamp_id = id - HMI_CMD_LAMP_BASE;
         if (!lamp_catalog_is_active(lamp_id)) return true;
         int value = (lamp_id >= 0 && lamp_id < MAX_LAMPS && s_routes[lamp_id].last_state > 0) ? 0 : 255;
-        set_lamp_state_local_if_valid(lamp_id, value);
+        // Always update local state first (optimistic update)
+        if (lamp_id >= 0 && lamp_id < MAX_LAMPS && s_routes[lamp_id].assigned) {
+            s_routes[lamp_id].last_state = value;
+            update_lamp_button_display(lamp_id, value > 0);
+        }
         if (!send_lamp_value(lamp_id, value)) {
             nextion_log("Lampu gagal");
         }
@@ -2189,7 +2236,8 @@ static bool handle_hmi_command_id(int id) {
     if (id >= HMI_CMD_GROUP_BASE && id < (HMI_CMD_GROUP_BASE + MAX_GROUPS)) {
         int group_id = id - HMI_CMD_GROUP_BASE;
         int value = group_toggle_value(group_id);
-        set_group_state_local_if_valid(group_id, value);
+        // Always update local state first (optimistic update)
+        set_group_state_local(group_id, value);
         if (!send_group_value(group_id, value)) {
             nextion_log("Group gagal");
         }
@@ -2257,11 +2305,16 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
     if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "sync_lamp") == 0) {
         cJSON *jid = cJSON_GetObjectItem(root, "id");
         cJSON *jv = cJSON_GetObjectItem(root, "v");
+        // Update display state even if route not assigned - display should always sync
         if (cJSON_IsNumber(jid) && cJSON_IsNumber(jv) &&
-            jid->valueint >= 0 && jid->valueint < MAX_LAMPS &&
-            s_routes[jid->valueint].assigned) {
-            s_routes[jid->valueint].last_state = jv->valueint > 0 ? 255 : 0;
-            sync_all_hmi_state();
+            jid->valueint >= 0 && jid->valueint < MAX_LAMPS) {
+            int lamp_id = jid->valueint;
+            int value = jv->valueint > 0 ? 255 : 0;
+            s_routes[lamp_id].last_state = value;
+            // Update display for this lamp only (faster than full sync)
+            if (lamp_catalog_is_active(lamp_id)) {
+                update_lamp_button_display(lamp_id, value > 0);
+            }
         }
         cJSON_Delete(root);
         return;
@@ -2489,10 +2542,17 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
 }
 
 static void on_nextion_touch(uint8_t page, uint8_t component, bool pressed) {
-    if (!pressed) return; 
+    if (!pressed) return;
     ESP_LOGD(TAG, "Touch event: Page %d, Comp %d", page, component);
     if (component == 0xFF) {
         sync_all_hmi_state();
+        return;
+    }
+    // Handle LAMP buttons (IDs 100-127) and GROUP buttons (IDs 200-206)
+    // via touch events from Nextion
+    if (component >= HMI_CMD_LAMP_BASE ||
+        (component >= HMI_CMD_GROUP_BASE && component < HMI_CMD_GROUP_BASE + MAX_GROUPS)) {
+        handle_hmi_command_id(component);
     }
 }
 
@@ -2591,7 +2651,11 @@ static void on_nextion_str(const char *str) {
             if (lamp_id >= 0 && lamp_id < MAX_LAMPS) s_selected_map_lamp = lamp_id;
             int value = (lamp_id >= 0 && lamp_id < MAX_LAMPS && s_routes[lamp_id].last_state > 0) ? 0 : 255;
             handled = true;
-            set_lamp_state_local_if_valid(lamp_id, value);
+            // Always update local state first (optimistic update)
+            if (lamp_id >= 0 && lamp_id < MAX_LAMPS && s_routes[lamp_id].assigned) {
+                s_routes[lamp_id].last_state = value;
+                update_lamp_button_display(lamp_id, value > 0);
+            }
             if (!send_lamp_value(lamp_id, value)) nextion_log("Lampu gagal");
         }
     } else if (strcmp(token, "LAMP_SET") == 0) {
@@ -2602,7 +2666,11 @@ static void on_nextion_str(const char *str) {
             if (lamp_id >= 0 && lamp_id < MAX_LAMPS) s_selected_map_lamp = lamp_id;
             int value = atoi(val_str) > 0 ? 255 : 0;
             handled = true;
-            set_lamp_state_local_if_valid(lamp_id, value);
+            // Always update local state first (optimistic update)
+            if (lamp_id >= 0 && lamp_id < MAX_LAMPS && s_routes[lamp_id].assigned) {
+                s_routes[lamp_id].last_state = value;
+                update_lamp_button_display(lamp_id, value > 0);
+            }
             if (!send_lamp_value(lamp_id, value)) nextion_log("Lampu gagal");
         }
     } else if (strcmp(token, "MAPSEL") == 0 ||
@@ -2638,7 +2706,8 @@ static void on_nextion_str(const char *str) {
             int group_id = parse_group_id(id_str);
             int value = group_toggle_value(group_id);
             handled = true;
-            set_group_state_local_if_valid(group_id, value);
+            // Always update local state first (optimistic update)
+            set_group_state_local(group_id, value);
             if (!send_group_value(group_id, value)) nextion_log("Group gagal");
         }
     } else if (strcmp(token, "GROUP_SET") == 0) {
@@ -2648,7 +2717,8 @@ static void on_nextion_str(const char *str) {
             int group_id = parse_group_id(id_str);
             int value = atoi(val_str) > 0 ? 255 : 0;
             handled = true;
-            set_group_state_local_if_valid(group_id, value);
+            // Always update local state first (optimistic update)
+            set_group_state_local(group_id, value);
             if (!send_group_value(group_id, value)) nextion_log("Group gagal");
         }
     } else if (strcmp(token, "DIM") == 0) {
@@ -2660,12 +2730,17 @@ static void on_nextion_str(const char *str) {
             if (strcmp(target, "GROUP") == 0) {
                 int group_id = parse_group_id(id_str);
                 int value = atoi(val_str);
-                set_group_state_local_if_valid(group_id, value);
+                // Always update local state first (optimistic update)
+                set_group_state_local(group_id, value);
                 if (!send_group_value(group_id, value)) nextion_log("Dim group gagal");
             } else {
                 int lamp_id = parse_lamp_id(id_str);
                 int value = atoi(val_str);
-                set_lamp_state_local_if_valid(lamp_id, value);
+                // Always update local state first (optimistic update)
+                if (lamp_id >= 0 && lamp_id < MAX_LAMPS && s_routes[lamp_id].assigned) {
+                    s_routes[lamp_id].last_state = value;
+                    update_lamp_button_display(lamp_id, value > 0);
+                }
                 if (!send_lamp_value(lamp_id, value)) nextion_log("Dim lampu gagal");
             }
         }
@@ -2689,7 +2764,8 @@ static void on_nextion_str(const char *str) {
             while (group_str) {
                 int group_id = parse_group_id(group_str);
                 if (group_id >= 0 && slider_group_tx_allowed(group_id, value, force)) {
-                    set_group_state_local_if_valid(group_id, value);
+                    // Always update local state first (optimistic update)
+                    set_group_state_local(group_id, value);
                     if (live) {
                         if (send_group_value_stream(group_id, value)) sent_count++;
                     } else {
