@@ -64,6 +64,11 @@ static bool s_wifi_ready = false;
 static bool s_espnow_ready = false;
 static bool s_pure_mode = false;
 
+// WiFi connectivity state for suppressing logs during disconnect
+static bool s_wifi_connected = true;
+static bool s_wifi_offline_logged = false;
+static uint32_t s_fail_count_since_offline = 0;
+
 static bool ensure_peer_registered(const uint8_t *mac) {
     if (!mac || !s_espnow_ready) return false;
     if (esp_now_is_peer_exist(mac)) return true;
@@ -231,11 +236,25 @@ uint8_t radio_link_current_channel(void) {
     return s_current_channel;
 }
 
+void radio_link_set_wifi_connected(bool connected) {
+    if (s_wifi_connected != connected) {
+        s_wifi_connected = connected;
+        if (!connected) {
+            s_fail_count_since_offline = 0;
+            s_wifi_offline_logged = false;
+            ESP_LOGI(TAG, "WiFi offline - ESP-NOW fail logs silenced");
+        } else {
+            s_wifi_offline_logged = false;
+            ESP_LOGI(TAG, "WiFi online - ESP-NOW fail logs normal");
+        }
+    }
+}
+
 static void espnow_deinit_safe(void) {
     if (s_espnow_ready) {
         esp_now_deinit();
         s_espnow_ready = false;
-        s_ready_to_send = true;
+        s_ready_to_send = false;  // Not ready until ESP-NOW is reinitialized
     }
 }
 
@@ -378,9 +397,20 @@ static void IRAM_ATTR on_send_cb(const esp_now_send_info_t *tx_info, esp_now_sen
                  tx_info->src_addr[0], tx_info->src_addr[1], tx_info->src_addr[2],
                  tx_info->src_addr[3], tx_info->src_addr[4], tx_info->src_addr[5]);
     } else {
-        ESP_LOGW(TAG, "ESP-NOW CB: FAIL %02X:%02X:%02X:%02X:%02X:%02X",
-                 tx_info->src_addr[0], tx_info->src_addr[1], tx_info->src_addr[2],
-                 tx_info->src_addr[3], tx_info->src_addr[4], tx_info->src_addr[5]);
+        if (!s_wifi_connected) {
+            // When WiFi is offline, log only once and count failures silently
+            if (!s_wifi_offline_logged) {
+                ESP_LOGW(TAG, "ESP-NOW CB: FAIL %02X:%02X:%02X:%02X:%02X:%02X (WiFi offline - fails silenced)",
+                         tx_info->src_addr[0], tx_info->src_addr[1], tx_info->src_addr[2],
+                         tx_info->src_addr[3], tx_info->src_addr[4], tx_info->src_addr[5]);
+                s_wifi_offline_logged = true;
+            }
+            s_fail_count_since_offline++;
+        } else {
+            ESP_LOGW(TAG, "ESP-NOW CB: FAIL %02X:%02X:%02X:%02X:%02X:%02X",
+                     tx_info->src_addr[0], tx_info->src_addr[1], tx_info->src_addr[2],
+                     tx_info->src_addr[3], tx_info->src_addr[4], tx_info->src_addr[5]);
+        }
     }
     s_ready_to_send = true;
 }
@@ -431,6 +461,7 @@ static bool espnow_init_on_current_channel(void) {
     }
 
     s_espnow_ready = true;
+    s_ready_to_send = true;  // Ready to send after ESP-NOW is initialized
     return true;
 }
 

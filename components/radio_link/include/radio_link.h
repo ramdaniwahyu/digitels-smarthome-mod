@@ -25,6 +25,7 @@ bool radio_link_send_urgent(const uint8_t *mac, const char *payload);
 bool radio_link_send_coalesced(const uint8_t *mac, const char *payload, bool high_priority, const char *coalesce_key);
 
 uint32_t radio_link_now_ms(void);
+void radio_link_set_wifi_connected(bool connected);
 
 #ifdef __cplusplus
 }

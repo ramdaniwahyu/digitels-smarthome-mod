@@ -1920,9 +1920,9 @@ function brandLogo(extraClass = "") {
 
 function renderLanding() {
   const landing = normalizeLandingContent(state.landingContent);
-  const visibleHandovers = landing.handovers.slice(0, 8);
+  const visibleHandovers = landing.handovers.slice(0, 4);
   const hiddenHandoverCount = Math.max(0, landing.handovers.length - visibleHandovers.length);
-  const dashboardButton = `<button class="btn-primary" data-login>${icon("login")}Admin Login</button>`;
+  const dashboardButton = `<button class="btn-primary" data-login>${icon("login")}Login</button>`;
   return `
     <main class="landing-page min-h-screen bg-surface text-on-surface font-body">
       <nav class="fixed top-0 left-0 w-full z-50 transition-colors duration-300 md:bg-white/95 md:backdrop-blur-md md:border-b md:border-outline-variant">
@@ -1931,30 +1931,26 @@ function renderLanding() {
             ${brandLogo()}
             <span class="hidden md:inline font-bold">engineeringTus</span>
           </button>
-          
+
           <div class="hidden md:flex items-center gap-6">
             <div class="landing-nav-links flex items-center gap-6">
-              <a class="nav-link active" href="#home">Home</a>
+              <a class="nav-link" href="#home">Home</a>
               <a class="nav-link" href="#schedule">Jadwal</a>
-              <a class="nav-link" href="#overhandle">Overhandle</a>
-              <a class="nav-link" href="#team">Team</a>
               <button class="nav-link" data-view="electricity">Electricity</button>
-              <button class="nav-link" data-view="tus-database">Database TUS</button>
+              <button class="nav-link" data-view="tus-database">Database</button>
             </div>
-            ${dashboardButton}
           </div>
-          
-          <div class="md:hidden">
+
+          <div class="md:hidden flex items-center gap-3">
+            <button class="btn-primary btn-sm" data-login>${icon("login")}Login</button>
             <button class="icon-btn text-white bg-black/20 backdrop-blur-md shadow-sm rounded-full w-10 h-10 flex items-center justify-center" onclick="document.getElementById('landing-mobile-menu').classList.toggle('hidden')" aria-label="Menu">${icon("menu")}</button>
           </div>
         </div>
         <div id="landing-mobile-menu" class="hidden absolute top-full left-0 w-full flex-col gap-1 px-6 pt-2 pb-4 bg-white/95 backdrop-blur-md shadow-lg border-b border-outline-variant md:hidden">
-            <a class="side-link active" href="#home">Home</a>
+            <a class="side-link" href="#home">Home</a>
             <a class="side-link" href="#schedule">Jadwal</a>
-            <a class="side-link" href="#overhandle">Overhandle</a>
-            <a class="side-link" href="#team">Team</a>
             <button class="side-link" data-view="electricity">Electricity</button>
-            <button class="side-link" data-view="tus-database">Database TUS</button>
+            <button class="side-link" data-view="tus-database">Database</button>
             <div class="mt-4">${dashboardButton}</div>
         </div>
       </nav>
@@ -1963,34 +1959,21 @@ function renderLanding() {
           ${landing.slides.map((slide, index) => `<img class="landing-slide landing-slide-${index + 1}" src="${escapeHtml(slide.image)}" alt="">`).join("")}
         </div>
         <div class="landing-hero-copy">
-          <p class="label">Engineering Operations Portal</p>
           <h1>engineeringTus</h1>
-          <p>Portal kerja untuk informasi engineering, jadwal operasional, overhandle tim lapangan, dan akses aman ke sistem smart room internal.</p>
-          <div class="landing-hero-actions">
-            ${dashboardButton}
-            <a class="btn-secondary" href="#schedule">${icon("event_note")}Lihat Informasi</a>
-          </div>
+          <p>Portal kerja untuk tim engineering dalam monitoring dan koordinasi operasional.</p>
+          <a class="btn-secondary" href="#schedule">${icon("event_note")}Lihat Jadwal</a>
         </div>
-        <div class="landing-hero-strip">
-          ${landing.slides.map((slide) => `<div><strong>${escapeHtml(slide.title)}</strong><span>${escapeHtml(slide.text)}</span></div>`).join("")}
+        <div class="landing-slide-dots">
+          ${landing.slides.map((_, index) => `<span class="dot" data-slide="${index}"></span>`).join("")}
         </div>
       </section>
 
       <section id="schedule" class="landing-section landing-schedule">
         <div class="landing-section-head">
-          <p class="label">Engineering Schedule</p>
+          <p class="label">Jadwal Operasional</p>
           <h2>${escapeHtml(landing.schedule.title)}</h2>
-          <p>${escapeHtml(landing.schedule.text)}</p>
         </div>
-        <img src="${escapeHtml(landing.schedule.image)}" alt="Engineering schedule briefing">
-      </section>
-
-      <section id="overhandle" class="landing-section">
-        <div class="landing-section-head compact">
-          <p class="label">Field Overhandle</p>
-          <h2>Serah terima pekerjaan lapangan</h2>
-        </div>
-        <div class="handover-list">
+        <div class="handover-list clean">
           ${visibleHandovers.map(({ time, title, text }) => `
             <article class="handover-item">
               <time>${escapeHtml(time)}</time>
@@ -1998,41 +1981,11 @@ function renderLanding() {
                 <h3>${escapeHtml(title)}</h3>
                 <p>${escapeHtml(text)}</p>
               </div>
-              ${icon("arrow_forward")}
             </article>
           `).join("")}
-          ${hiddenHandoverCount ? `<div class="handover-hidden-note">${hiddenHandoverCount} overhandle lain disembunyikan dari tampilan ringkas.</div>` : ""}
+          ${hiddenHandoverCount ? `<div class="handover-hidden-note">+${hiddenHandoverCount} informasi lain</div>` : ""}
         </div>
-      </section>
-
-      <section id="team" class="landing-section landing-team">
-        <div class="landing-team-content">
-          <div class="landing-section-head compact">
-            <p class="label">Coordination Line</p>
-            <h2>Building management, supervisor, dan staff engineering</h2>
-            <p>Informasi ini membantu tim memahami arah koordinasi sebelum masuk ke sistem teknis internal.</p>
-          </div>
-          <div class="coordination-controls" aria-label="Geser coordination line">
-            <button class="icon-btn" type="button" data-team-scroll="-1" aria-label="Geser kiri">${icon("chevron_left")}</button>
-            <button class="icon-btn primary" type="button" data-team-scroll="1" aria-label="Geser kanan">${icon("chevron_right")}</button>
-          </div>
-          <div class="team-grid" data-team-rail>
-            ${landing.team.map(({ role, name, text, image, icon: iconName }) => {
-              const lineImage = image || landing.teamImage;
-              return `
-              <article>
-                <div class="team-card-media">
-                  ${lineImage ? `<img src="${escapeHtml(lineImage)}" alt="${escapeHtml(name || role)}">` : `<div class="team-card-placeholder">${icon(iconName)}</div>`}
-                </div>
-                <div class="team-card-copy">
-                  <span>${escapeHtml(role)}</span>
-                  <h3>${escapeHtml(name || role)}</h3>
-                  <p>${escapeHtml(text)}</p>
-                </div>
-              </article>
-            `; }).join("")}
-          </div>
-        </div>
+        ${landing.schedule.image ? `<img class="schedule-image" src="${escapeHtml(landing.schedule.image)}" alt="Jadwal">` : ""}
       </section>
 
       <footer class="landing-footer">
@@ -3749,7 +3702,32 @@ function render() {
   // Update heartbeat display after render
   updateHeartbeatDisplay();
 
+  // Update slide dots for landing page
+  if (state.view === "landing") {
+    updateSlideDots();
+  }
+
   bindEvents();
+}
+
+// Update slide dots based on current slide (18s cycle, 6s per slide)
+function updateSlideDots() {
+  const dots = document.querySelectorAll(".landing-slide-dots .dot");
+  if (!dots.length) return;
+
+  // Calculate current slide based on time
+  const totalCycleTime = 18000; // 18 seconds total animation
+  const slideTime = 6000; // 6 seconds per slide
+  const currentTime = Date.now() % totalCycleTime;
+  const currentSlide = Math.floor(currentTime / slideTime);
+
+  dots.forEach((dot, index) => {
+    if (index === currentSlide) {
+      dot.classList.add("active");
+    } else {
+      dot.classList.remove("active");
+    }
+  });
 }
 
 function bindEvents() {

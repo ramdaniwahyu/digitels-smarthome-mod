@@ -47,6 +47,10 @@ static void dimmer_on_recv(const uint8_t *mac, const char *json_str) {
 static void dimmer_rf_task(void *arg) {
     (void)arg;
 
+    // Drain semua stale events yang masuk saat startup
+    // Ini mencegah race condition dan queue overflow
+    rf_receiver_drain_startup();
+
     ESP_LOGI(TAG, "RF Receiver Task Started. Menunggu sinyal...");
 
     while (1) {

@@ -61,7 +61,7 @@ static void nextion_rx_task(void *arg) {
                 } else if (str_len > 0 && first_byte >= 0x20 && first_byte <= 0x7E) {
                     // String data - null terminate before 0xFF
                     data[buffer_index - 2] = '\0';
-                    ESP_LOGW(TAG, "String (0xFF term): '%s' (len=%d)", (char*)data, str_len);
+                    // ESP_LOGW(TAG, "String (0xFF term): '%s' (len=%d)", (char*)data, str_len);
                     if (s_str_cb) s_str_cb((char*)data);
                 }
                 buffer_index = 0;
@@ -71,7 +71,7 @@ static void nextion_rx_task(void *arg) {
             // Check for newline terminator (\r or \n)
             if (buffer_index > 0 && (data[buffer_index] == '\n' || data[buffer_index] == '\r')) {
                 data[buffer_index] = '\0';
-                ESP_LOGW(TAG, "String (newline): '%s'", (char*)data);
+                // ESP_LOGW(TAG, "String (newline): '%s'", (char*)data);
                 if (s_str_cb) s_str_cb((char*)data);
                 buffer_index = 0;
                 continue;

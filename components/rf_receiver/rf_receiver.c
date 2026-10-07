@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "freertos/queue.h"
 
 #include "esp_err.h"
@@ -25,6 +26,12 @@
 static QueueHandle_t s_events = NULL;
 static rf_event_t s_last_event;
 static bool s_has_event = false;
+
+// Startup warmup: Jangan terima event sampai RF selesai warmup
+// Ini mencegah race condition dimana ISR aktif sebelum task siap consume
+static volatile bool s_rf_warmed_up = false;
+static uint32_t s_rf_warmup_start_ms = 0;
+#define RF_WARMUP_DELAY_MS 100  // Tunda 100ms sebelum mulai terima events
 
 bool rf_receiver_init(void) {
     rf_config_t cfg = {
@@ -56,8 +63,39 @@ bool rf_receiver_init(void) {
     s_has_event = false;
     memset(&s_last_event, 0, sizeof(s_last_event));
 
-    ESP_LOGI(TAG, "RF receiver siap di GPIO %d", RF_GPIO);
+    // Set warmup state - RF belum siap terima events sampai warmup selesai
+    s_rf_warmed_up = false;
+    s_rf_warmup_start_ms = xTaskGetTickCount() * portTICK_PERIOD_MS;
+
+    ESP_LOGI(TAG, "RF receiver siap di GPIO %d (warmup %ums)", RF_GPIO, RF_WARMUP_DELAY_MS);
     return true;
+}
+
+// Drain semua event di driver queue saat startup
+// Ini mencegah stale events dari menumpuk saat inisialisasi
+void rf_receiver_drain_startup(void) {
+    if (!s_events) return;
+
+    int drained = 0;
+    rf_event_t tmp;
+    // Drain semua event yang sudah ada di queue
+    while (xQueueReceive(s_events, &tmp, 0) == pdPASS) {
+        drained++;
+    }
+    if (drained > 0) {
+        ESP_LOGI(TAG, "RF startup drain: %d stale events dibuang", drained);
+    }
+
+    // Tunda sedikit sebelum mulai terima events
+    // Beri waktu RF module untuk stabil setelah power-on
+    vTaskDelay(pdMS_TO_TICKS(RF_WARMUP_DELAY_MS));
+
+    // Tandai RF sudah warmup dan siap terima events
+    s_rf_warmed_up = true;
+    s_has_event = false;
+    memset(&s_last_event, 0, sizeof(s_last_event));
+
+    ESP_LOGI(TAG, "RF warmup selesai, mulai terima events");
 }
 
 bool rf_receiver_available(void) {

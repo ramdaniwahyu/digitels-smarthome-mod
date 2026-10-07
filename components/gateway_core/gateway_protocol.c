@@ -414,8 +414,34 @@ bool gw_protocol_send_json_with_ack(const uint8_t *mac, cJSON *root) {
     return ok;
 }
 
+// Clear all pending commands when WiFi disconnects - fail fast instead of retrying
+static void clear_all_pending_commands(const char *reason) {
+    int cleared = 0;
+    for (int i = 0; i < MAX_PENDING; i++) {
+        if (s_pending[i].used) {
+            cleared++;
+            log_packet_status("wifi_offline", s_pending[i].id, s_pending[i].mac, false,
+                              s_pending[i].retry, s_pending[i].summary);
+            s_pending[i].used = false;
+        }
+    }
+    if (cleared > 0) {
+        ESP_LOGW(TAG, "WiFi offline: %d command dibatalkan", cleared);
+        gw_protocol_hmi_logf("WiFi offline: %d cmd dibatalkan", cleared);
+    }
+}
+
+void gw_protocol_on_wifi_disconnect(void) {
+    clear_all_pending_commands("wifi_disconnect");
+}
+
 static void retry_pending_tick(void) {
     uint32_t now = radio_link_now_ms();
+
+    // Skip retry when WiFi is disconnected - commands will be cleared on disconnect
+    if (!gw_sync_is_wifi_connected()) {
+        return;
+    }
 
     for (int i = 0; i < MAX_PENDING; i++) {
         if (!s_pending[i].used) continue;

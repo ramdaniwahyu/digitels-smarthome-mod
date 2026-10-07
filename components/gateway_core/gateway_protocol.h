@@ -24,6 +24,7 @@ void gw_protocol_send_channel_announce_beacon(uint8_t new_channel);  // Beacon e
 void gw_protocol_set_hmi_log_callback(gw_protocol_hmi_log_cb_t cb);
 void gw_protocol_set_lamp_state_callback(gw_protocol_lamp_state_cb_t cb);
 void gw_protocol_hmi_logf(const char *fmt, ...);
+void gw_protocol_on_wifi_disconnect(void);  // Clear pending commands when WiFi disconnects
 
 #ifdef __cplusplus
 }

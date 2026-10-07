@@ -7,11 +7,70 @@
 
 static const char *TAG = "lcd_store";
 
+// Firmware version untuk detect firmware baru saat flash
+// Jika firmware version berbeda dari yang tersimpan di NVS, lakukan factory reset
+#define FW_VERSION_KEY "fw_ver"
+
+// Gunakan build timestamp sebagai version identifier
+// Ini unik untuk setiap compile firmware
+static void get_fw_version_str(char *buf, size_t buf_size) {
+    snprintf(buf, buf_size, "%s_%s", __DATE__, __TIME__);
+}
+
+static bool is_firmware_changed(void) {
+    nvs_handle_t h;
+    char stored_ver[32] = {0};
+    char current_ver[32] = {0};
+    size_t len = sizeof(stored_ver);
+
+    get_fw_version_str(current_ver, sizeof(current_ver));
+
+    if (nvs_open("fw", NVS_READONLY, &h) == ESP_OK) {
+        esp_err_t err = nvs_get_blob(h, FW_VERSION_KEY, stored_ver, &len);
+        nvs_close(h);
+
+        if (err == ESP_OK && strcmp(stored_ver, current_ver) == 0) {
+            return false;  // Version sama, bukan firmware baru
+        }
+    }
+    return true;  // Version berbeda atau belum ada
+}
+
+static void save_firmware_version(void) {
+    nvs_handle_t h;
+    char current_ver[32] = {0};
+    get_fw_version_str(current_ver, sizeof(current_ver));
+
+    if (nvs_open("fw", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_blob(h, FW_VERSION_KEY, current_ver, strlen(current_ver) + 1);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
 void lcd_store_init(void) {
-    esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        nvs_flash_erase();
+    // Cek apakah firmware berubah (firmware baru di-flash)
+    if (is_firmware_changed()) {
+        ESP_LOGI(TAG, "Firmware baru detected, melakukan factory reset...");
+
+        // Hapus partisi NVS
+        nvs_flash_deinit();
+        esp_err_t err = nvs_flash_erase();
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "NVS erase gagal: %d", err);
+        }
         nvs_flash_init();
+
+        // Simpan version firmware baru
+        save_firmware_version();
+        ESP_LOGI(TAG, "Factory reset selesai, version disimpan");
+    } else {
+        // Firmware sama, init normal
+        esp_err_t err = nvs_flash_init();
+        if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+            nvs_flash_erase();
+            nvs_flash_init();
+        }
     }
     ESP_LOGD(TAG, "LCD Storage Initialized");
 }
