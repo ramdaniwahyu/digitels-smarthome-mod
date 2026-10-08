@@ -26,6 +26,15 @@ extern void gw_protocol_set_pairing(bool enable);
 
 static const char *TAG = "GW_MQTT";
 static bool s_heartbeat_started = false;
+static volatile bool s_mqtt_connected = false;
+static bool s_mqtt_started = false;
+static bool s_mqtt_start_requested = false;
+static uint32_t s_last_mqtt_disconnect_time = 0;
+static gw_mqtt_room_update_cb_t s_room_update_cb = NULL;
+
+// MQTT reconnection state
+static TaskHandle_t s_mqtt_reconnect_task = NULL;
+static volatile bool s_mqtt_reconnect_requested = false;
 
 // Pastikan wajib ada awalan "mqtt://" agar library tahu protokol apa yang digunakan
 #ifndef DIGITELS_MQTT_URI
@@ -38,11 +47,11 @@ static bool s_heartbeat_started = false;
 #define MQTT_CMD_TOPIC      "cmd"
 
 static esp_mqtt_client_handle_t s_mqtt = NULL;
-static volatile bool s_mqtt_connected = false;
-static bool s_mqtt_started = false;
-static gw_mqtt_room_update_cb_t s_room_update_cb = NULL;
 
 static void mqtt_subscribe_room_topics(void);
+
+// Forward declaration for reconnect task
+static void mqtt_reconnect_task(void *arg);
 
 static void gateway_mac_token(char *out, size_t out_sz) {
     if (!out || out_sz == 0) return;
@@ -1159,7 +1168,14 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
 
         case MQTT_EVENT_DISCONNECTED:
             s_mqtt_connected = false;
-            ESP_LOGW(TAG, "MQTT disconnected");
+            s_mqtt_started = false;  // Mark as not started so start() can be called again
+            s_last_mqtt_disconnect_time = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+            ESP_LOGW(TAG, "MQTT disconnected, requesting reconnect...");
+            // Request MQTT reconnect via task (non-blocking)
+            s_mqtt_reconnect_requested = true;
+            if (s_mqtt_reconnect_task != NULL) {
+                xTaskNotifyGive(s_mqtt_reconnect_task);
+            }
             break;
 
         case MQTT_EVENT_ERROR:
@@ -1207,6 +1223,15 @@ void gw_mqtt_init(void) {
     ESP_LOGW(TAG, "MQTT broker URI: %s", MQTT_URI);
     esp_mqtt_client_config_t cfg = {
         .broker.address.uri = MQTT_URI,
+        // Enable auto-reconnect features
+        .session = {
+            .keepalive = 30,
+            .disable_clean_session = false,
+        },
+        .network = {
+            .timeout_ms = 10000,
+            .refresh_connection_after_ms = 60000,
+        },
     };
 
     s_mqtt = esp_mqtt_client_init(&cfg);
@@ -1221,12 +1246,79 @@ void gw_mqtt_init(void) {
         .status_cb = gateway_ota_status_cb,
     };
     digitels_ota_init(&ota_ctx);
+
+    // Create MQTT reconnect task for robust reconnection handling
+    xTaskCreate(mqtt_reconnect_task, "mqtt_reconnect", 4096, NULL, 2, &s_mqtt_reconnect_task);
+}
+
+// MQTT reconnect task - handles automatic reconnection with exponential backoff
+static void mqtt_reconnect_task(void *arg) {
+    (void)arg;
+    uint8_t attempts = 0;
+
+    while (1) {
+        // Wait for reconnect request
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+
+        if (!s_mqtt_reconnect_requested) continue;
+
+        // Reset attempts if last disconnect was long ago (> 60 seconds)
+        uint32_t now = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+        if (s_last_mqtt_disconnect_time > 0 && (now - s_last_mqtt_disconnect_time) > 60000) {
+            attempts = 0;
+        }
+        s_last_mqtt_disconnect_time = now;
+
+        attempts++;
+        if (attempts > 10) attempts = 10;  // Cap at max
+
+        // Calculate delay with exponential backoff (1s, 2s, 4s, 8s, ... max 30s)
+        uint32_t delay_ms = 1000 << (attempts - 1);
+        if (delay_ms > 30000) delay_ms = 30000;
+
+        ESP_LOGI(TAG, "MQTT reconnect attempt %u, waiting %ums", attempts, delay_ms);
+
+        // Small delay before attempting reconnect
+        vTaskDelay(pdMS_TO_TICKS(500));
+
+        // Check if MQTT is already connected
+        if (s_mqtt_connected) {
+            ESP_LOGI(TAG, "MQTT already connected, skipping reconnect");
+            s_mqtt_reconnect_requested = false;
+            continue;
+        }
+
+        // Try to restart MQTT client if it was stopped
+        if (s_mqtt && !s_mqtt_started) {
+            esp_err_t err = esp_mqtt_client_start(s_mqtt);
+            if (err == ESP_OK) {
+                s_mqtt_started = true;
+                ESP_LOGI(TAG, "MQTT client restarted successfully");
+            } else {
+                ESP_LOGW(TAG, "Failed to restart MQTT client: %d", err);
+            }
+        }
+
+        // Reset request flag
+        s_mqtt_reconnect_requested = false;
+
+        // Wait before allowing next reconnect attempt
+        vTaskDelay(pdMS_TO_TICKS(delay_ms));
+
+        // Check if still disconnected, request another reconnect if needed
+        if (!s_mqtt_connected && !s_mqtt_reconnect_requested && s_mqtt_started) {
+            s_mqtt_reconnect_requested = true;
+            xTaskNotifyGive(s_mqtt_reconnect_task);
+        }
+    }
 }
 
 void gw_mqtt_start(void) {
     if (s_mqtt && !s_mqtt_started) {
         esp_mqtt_client_start(s_mqtt);
         s_mqtt_started = true;
+        s_mqtt_start_requested = true;
+        ESP_LOGI(TAG, "MQTT client started");
     }
 }
 

@@ -2963,15 +2963,75 @@ static void on_nextion_str(const char *str) {
     } else if (!handled) {
         ESP_LOGE(TAG, "Format CMD tidak valid atau argumen kurang: %s", cmd_str);
     }
-    
+
     cJSON_Delete(cmd);
 }
 
+// Task health monitoring state
+static volatile uint32_t s_last_task_heartbeat = 0;
+static volatile uint32_t s_task_stuck_count = 0;
+static TaskHandle_t s_lcd_tick_task_handle = NULL;
+
+// Watchdog task to detect if main tick task is stuck
+static void lcd_watchdog_task(void *arg) {
+    (void)arg;
+    uint32_t last_heartbeat = 0;
+    uint32_t missed_heartbeats = 0;
+
+    ESP_LOGI(TAG, "LCD watchdog task started");
+
+    while (1) {
+        vTaskDelay(pdMS_TO_TICKS(5000));  // Check every 5 seconds
+
+        uint32_t current_heartbeat = s_last_task_heartbeat;
+
+        if (last_heartbeat == current_heartbeat && current_heartbeat != 0) {
+            missed_heartbeats++;
+            ESP_LOGW(TAG, "LCD tick task stuck detected! missed=%u", missed_heartbeats);
+
+            if (missed_heartbeats >= 3) {
+                // Task is stuck for too long, trigger recovery
+                ESP_LOGE(TAG, "LCD tick task stuck for %u intervals, triggering recovery...", missed_heartbeats);
+
+                // Reset the task heartbeat
+                s_last_task_heartbeat = 0;
+                s_task_stuck_count++;
+                missed_heartbeats = 0;
+
+                // Force resync with gateway if integrated
+                if (s_integrated_gateway) {
+                    // Re-initialize LCD display state
+                    sync_all_hmi_state();
+                    ESP_LOGI(TAG, "LCD display resynced after stuck recovery");
+                } else if (s_gw_paired) {
+                    // Request fresh data from gateway
+                    request_node_list_from_gateway();
+                    request_all_lamp_maps_from_gateway();
+                    ESP_LOGI(TAG, "Requested gateway data after stuck recovery");
+                }
+            }
+        } else {
+            if (missed_heartbeats > 0) {
+                ESP_LOGI(TAG, "LCD tick task recovered, missed_heartbeats=%u", missed_heartbeats);
+            }
+            missed_heartbeats = 0;
+        }
+
+        last_heartbeat = current_heartbeat;
+    }
+}
+
 static void lcd_tick_task(void *arg) {
+    (void)arg;
     uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
     uint32_t last_local_time_ms = 0;
 
+    s_lcd_tick_task_handle = xTaskGetCurrentTaskHandle();
+
     while (1) {
+        // Update heartbeat for watchdog monitoring
+        s_last_task_heartbeat = xTaskGetTickCount();
+
         retry_pending_tick();
         digitels_power_watchdog_set_pairing_indicator(s_gw_pairing_mode || s_node_pairing_mode);
 
@@ -3142,10 +3202,15 @@ void lcd_logic_init(bool integrated_gateway) {
         .status_cb = publish_ota_status,
     };
     digitels_ota_init(&ota_ctx);
-    
+
+    // Initialize heartbeat counter
+    s_last_task_heartbeat = 0;
+    s_task_stuck_count = 0;
+
     xTaskCreate(lcd_tick_task, "lcd_tick", 4096, NULL, 5, NULL);
     xTaskCreate(lcd_pairing_button_task, "lcd_pair_btn", LCD_PAIRING_BUTTON_STACK, NULL, 5, NULL);
-    
+    xTaskCreate(lcd_watchdog_task, "lcd_watchdog", 3072, NULL, 3, NULL);  // Watchdog task with lower priority
+
     ESP_LOGD(TAG, "lcd logic initialized");
 }
 
