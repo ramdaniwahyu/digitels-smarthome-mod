@@ -10,8 +10,8 @@
     0xDE, 0xEF, 0x12, 0x34  \
 }
 
-#define DIGITELS_WIFI_SSID      "smarthome"
-#define DIGITELS_WIFI_PASSWORD  "Engineering2026"
+#define DIGITELS_WIFI_SSID      "Mi TV"
+#define DIGITELS_WIFI_PASSWORD  "803612016"
 
 #define DIGITELS_DEFAULT_ROOM_NAME ""
 
@@ -43,12 +43,16 @@ typedef enum {
 #define DIGITELS_DEFAULT_LCD_ZONE DIGITELS_LCD_ZONE_MASTER
 #endif
 
+// Backend server URL for HTTP OTA status
+#define DIGITELS_OTA_BACKEND_URL   "http://172.16.0.75:3001"
+
 typedef struct {
     uint8_t aes_key[16];
     char wifi_ssid[33];
     char wifi_password[65];
     char room_name[64];
     char timezone[32];
+    char backend_url[128];  // HTTP backend for OTA status
     int node_id;
     uint8_t gw_channel;
     digitels_lcd_zone_t lcd_zone;

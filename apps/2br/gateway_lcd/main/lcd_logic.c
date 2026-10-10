@@ -2,6 +2,7 @@
 #include "esp_wifi.h"
 #include "radio_link.h"
 #include "nextion_uart.h"
+#include "driver/uart.h"
 #include "cJSON.h"
 #include "lcd_store.h"
 #include "digitels_config.h"
@@ -58,6 +59,7 @@
 #define HMI_CMD_REQUEST_GATEWAY_MAPS 902
 #define NEXTION_OTA_CHUNK_SIZE 4096
 #define NEXTION_OTA_TASK_STACK 8192
+// Use 115200 - same as ESPNexUpload library which works!
 #define NEXTION_OTA_BAUD 115200
 #define NEXTION_OTA_HTTP_RETRY_MAX 5
 #define LCD_PAIRING_BUTTON_GPIO GPIO_NUM_0
@@ -787,8 +789,16 @@ static bool nextion_upload_begin_default(size_t file_size) {
     char msg[64];
     snprintf(msg, sizeof(msg), "Nextion baud %d", NEXTION_OTA_BAUD);
     publish_ota_status("nextion_progress", msg);
+
+    // Reset Nextion to ensure it's ready for upload mode
+    ESP_LOGW(TAG, "NextionOTA: Resetting Nextion before upload...");
+    nextion_reset_for_upload();
+
+    // Try to verify Nextion is responsive after reset
+    ESP_LOGW(TAG, "NextionOTA: Verifying Nextion is responsive...");
     nextion_reset_baud();
-    vTaskDelay(pdMS_TO_TICKS(300));
+    vTaskDelay(pdMS_TO_TICKS(500));
+
     return nextion_upload_begin(file_size, NEXTION_OTA_BAUD, pdMS_TO_TICKS(30000));
 }
 
@@ -820,6 +830,7 @@ static void nextion_ota_task(void *arg) {
     }
 
     int content_length = stream.content_length;
+    ESP_LOGW(TAG, "NextionOTA: HTTP Content-Length: %d bytes (%d MB)", content_length, content_length / 1024 / 1024);
     if (content_length <= 0) {
         publish_ota_status("nextion_failed", "Content-Length .tft kosong");
         nextion_http_close(&stream);
@@ -846,12 +857,35 @@ static void nextion_ota_task(void *arg) {
     int zero_reads = 0;
     int http_retries = 0;
 
+    // Reset Nextion BEFORE taking exclusive mode (reset doesn't need mutex)
+    ESP_LOGW(TAG, "NextionOTA: Resetting Nextion...");
+    nextion_reset_for_upload();
+    vTaskDelay(pdMS_TO_TICKS(500));
+
     if (!nextion_begin_exclusive(pdMS_TO_TICKS(2000))) {
         publish_ota_status("nextion_failed", "UART Nextion sibuk");
         goto done;
     }
 
-    if (!nextion_upload_begin_default((size_t)content_length)) {
+    // Test UART communication before upload
+    ESP_LOGW(TAG, "NextionOTA: Testing UART communication...");
+    uart_flush_input(NEXTION_UART_NUM);
+    nextion_send_nolock("connect");
+    vTaskDelay(pdMS_TO_TICKS(500));
+    uint8_t buf[64];
+    int rlen = uart_read_bytes(NEXTION_UART_NUM, buf, sizeof(buf)-1, pdMS_TO_TICKS(200));
+    if (rlen > 0) {
+        buf[rlen] = 0;
+        ESP_LOGW(TAG, "NextionOTA: UART test received: %d bytes", rlen);
+        for (int i = 0; i < rlen && i < 20; i++) {
+            ESP_LOGW(TAG, "  byte[%d] = 0x%02X '%c'", i, buf[i], (buf[i] >= 32 && buf[i] < 127) ? buf[i] : '.');
+        }
+    } else {
+        ESP_LOGW(TAG, "NextionOTA: No response to 'connect' command");
+    }
+    uart_flush_input(NEXTION_UART_NUM);
+
+    if (!nextion_upload_begin((size_t)content_length, NEXTION_OTA_BAUD, pdMS_TO_TICKS(30000))) {
         publish_ota_status("nextion_failed", "Nextion tidak ACK mode upload");
         nextion_end_exclusive();
         goto done;
@@ -928,26 +962,35 @@ done:
 }
 
 static bool start_nextion_ota_from_json(cJSON *root) {
-    if (!root) return false;
+    if (!root) {
+        ESP_LOGE(TAG, "NextionOTA: root is NULL");
+        return false;
+    }
     if (s_nextion_ota_running) {
+        ESP_LOGW(TAG, "NextionOTA: Already running, rejecting");
         publish_ota_status("nextion_busy", "Nextion OTA masih berjalan");
         return false;
     }
 
     cJSON *jid = cJSON_GetObjectItem(root, "id");
-    if (cJSON_IsNumber(jid) && jid->valueint != lcd_node_id()) {
-        ESP_LOGD(TAG, "Nextion OTA ignored target=%d local=%d", jid->valueint, lcd_node_id());
+    int local_id = lcd_node_id();
+    ESP_LOGW(TAG, "NextionOTA: local_id=%d, target_id=%d", local_id, jid ? jid->valueint : -1);
+    if (cJSON_IsNumber(jid) && jid->valueint != local_id) {
+        ESP_LOGW(TAG, "NextionOTA: ID mismatch, ignored");
         return false;
     }
 
     cJSON *jurl = cJSON_GetObjectItem(root, "url");
     if (!cJSON_IsString(jurl) || jurl->valuestring[0] == '\0') {
+        ESP_LOGE(TAG, "NextionOTA: URL is empty");
         publish_ota_status("nextion_failed", "URL .tft kosong");
         return false;
     }
+    ESP_LOGW(TAG, "NextionOTA: URL=%s", jurl->valuestring);
 
     nextion_ota_job_t *job = calloc(1, sizeof(*job));
     if (!job) {
+        ESP_LOGE(TAG, "NextionOTA: Memory alloc failed");
         publish_ota_status("nextion_failed", "Memori job tidak cukup");
         return false;
     }
@@ -958,13 +1001,42 @@ static bool start_nextion_ota_from_json(cJSON *root) {
     job->node_id = lcd_node_id();
 
     s_nextion_ota_running = true;
+    ESP_LOGW(TAG, "NextionOTA: Starting task...");
     if (xTaskCreate(nextion_ota_task, "nextion_ota", NEXTION_OTA_TASK_STACK, job, 5, NULL) != pdPASS) {
         s_nextion_ota_running = false;
         free(job);
+        ESP_LOGE(TAG, "NextionOTA: Task creation failed");
         publish_ota_status("nextion_failed", "Task Nextion OTA gagal");
         return false;
     }
+    ESP_LOGW(TAG, "NextionOTA: Task started successfully");
     return true;
+}
+
+// Public function for gateway MQTT to trigger integrated LCD Nextion OTA
+// For integrated LCD, skip ID check (id=0 means integrated LCD)
+void lcd_logic_trigger_nextion_ota(const char *url, const char *type) {
+    if (!url || url[0] == '\0') {
+        ESP_LOGE(TAG, "LCD_NextionOTA: URL is empty");
+        publish_ota_status("nextion_failed", "URL kosong");
+        return;
+    }
+
+    cJSON *cmd = cJSON_CreateObject();
+    if (!cmd) {
+        ESP_LOGE(TAG, "LCD_NextionOTA: JSON create failed");
+        publish_ota_status("nextion_failed", "Memori tidak cukup");
+        return;
+    }
+
+    // For integrated LCD, use actual node_id (not 0) so ID check passes
+    cJSON_AddNumberToObject(cmd, "id", lcd_node_id());
+    cJSON_AddStringToObject(cmd, "url", url);
+    if (type) cJSON_AddStringToObject(cmd, "nextion_type", type);
+
+    ESP_LOGW(TAG, "LCD_NextionOTA: Triggering for integrated LCD id=%d url=%s", lcd_node_id(), url);
+    start_nextion_ota_from_json(cmd);
+    // start_nextion_ota_from_json takes ownership of cmd
 }
 
 static void retry_pending_tick(void) {
@@ -2297,6 +2369,7 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
     if (from_gateway &&
         cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0 &&
         cJSON_IsString(jcmd) && strcmp(jcmd->valuestring, "nextion_ota") == 0) {
+        ESP_LOGW(TAG, "GW-LCD: Received nextion_ota command from gateway");
         start_nextion_ota_from_json(root);
         cJSON_Delete(root);
         return;
@@ -3201,7 +3274,7 @@ void lcd_logic_init(bool integrated_gateway) {
         .node_id = lcd_node_id(),
         .status_cb = publish_ota_status,
     };
-    digitels_ota_init(&ota_ctx);
+    digitels_ota_gateway_init(&ota_ctx);
 
     // Initialize heartbeat counter
     s_last_task_heartbeat = 0;

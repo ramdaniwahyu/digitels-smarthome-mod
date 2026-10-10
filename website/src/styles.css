@@ -233,8 +233,8 @@ button {
 .landing-hero-copy {
   position: relative;
   z-index: 1;
-  width: min(640px, calc(100% - 48px));
-  margin-left: max(48px, calc((100vw - 1200px) / 2 + 48px));
+  width: min(600px, calc(100% - 80px));
+  margin-left: 40px;
   text-align: left;
 }
 
@@ -248,7 +248,7 @@ button {
 
 .landing-hero-copy p {
   max-width: 520px;
-  margin: 0;
+  margin: 0 0 24px;
   color: rgba(255, 255, 255, 0.88);
   font-size: 17px;
   line-height: 1.6;
@@ -317,6 +317,16 @@ button {
 }
 
 .landing-schedule .landing-section-head {
+  padding: 0 24px;
+}
+
+.landing-overhandle {
+  padding-right: 0;
+  padding-left: 0;
+  background: #f7f9fb;
+}
+
+.landing-overhandle .landing-section-head {
   padding: 0 24px;
 }
 
@@ -3603,3 +3613,530 @@ button:disabled {
   width: 95%;
 }
 
+/* ========== OTA Update Animations ========== */
+
+/* Progress Bar Animations */
+@keyframes ota-progress-stripe {
+  0% { background-position: 0 0; }
+  100% { background-position: 40px 0; }
+}
+
+@keyframes ota-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.7; transform: scale(0.98); }
+}
+
+@keyframes ota-glow {
+  0%, 100% { box-shadow: 0 0 5px rgba(59, 130, 246, 0.3); }
+  50% { box-shadow: 0 0 20px rgba(59, 130, 246, 0.6); }
+}
+
+@keyframes ota-shimmer {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(100%); }
+}
+
+@keyframes ota-spin-slow {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes ota-bounce {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-5px); }
+}
+
+@keyframes ota-fade-in-up {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes ota-scale-in {
+  from { opacity: 0; transform: scale(0.9); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes ota-success-burst {
+  0% { transform: scale(0); opacity: 1; }
+  50% { transform: scale(1.2); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+/* OTA Card Container */
+.ota-card {
+  position: relative;
+  overflow: hidden;
+  transition: all 0.3s ease;
+}
+
+/* Only animate when explicitly set via JS */
+.ota-card.active {
+  animation: ota-glow 2s ease-in-out infinite;
+  border-color: rgba(59, 130, 246, 0.5);
+}
+
+.ota-card.success {
+  animation: none;
+  border-color: rgba(16, 185, 129, 0.5);
+}
+
+.ota-card.error {
+  animation: none;
+  border-color: rgba(239, 68, 68, 0.5);
+}
+
+/* OTA Progress Bar */
+.ota-progress-bar {
+  position: relative;
+  height: 12px;
+  background: linear-gradient(to bottom, #e5e7eb, #f3f4f6);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.ota-progress-bar::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 10px,
+    rgba(255,255,255,0.3) 10px,
+    rgba(255,255,255,0.3) 20px
+  );
+  animation: ota-progress-stripe 1s linear infinite;
+}
+
+.ota-progress-fill {
+  position: relative;
+  height: 100%;
+  border-radius: 6px;
+  transition: width 0.5s ease-out;
+  z-index: 1;
+}
+
+.ota-progress-fill.downloading {
+  background: linear-gradient(90deg, #3b82f6, #60a5fa);
+}
+
+.ota-progress-fill.installing {
+  background: linear-gradient(90deg, #8b5cf6, #a78bfa);
+}
+
+.ota-progress-fill.success {
+  background: linear-gradient(90deg, #10b981, #34d399);
+}
+
+.ota-progress-fill.error {
+  background: linear-gradient(90deg, #ef4444, #f87171);
+}
+
+/* OTA Status Badge */
+.ota-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: 20px;
+  font-weight: 600;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  transition: all 0.3s ease;
+}
+
+.ota-status-badge.starting {
+  background: linear-gradient(135deg, #fbbf24, #f59e0b);
+  color: #78350f;
+  animation: ota-pulse 1.5s ease-in-out infinite;
+}
+
+.ota-status-badge.downloading {
+  background: linear-gradient(135deg, #3b82f6, #2563eb);
+  color: white;
+  animation: ota-pulse 1.5s ease-in-out infinite;
+}
+
+.ota-status-badge.installing {
+  background: linear-gradient(135deg, #8b5cf6, #7c3aed);
+  color: white;
+  animation: ota-pulse 1.5s ease-in-out infinite;
+}
+
+.ota-status-badge.success {
+  background: linear-gradient(135deg, #10b981, #059669);
+  color: white;
+  animation: ota-success-burst 0.5s ease-out;
+}
+
+.ota-status-badge.error {
+  background: linear-gradient(135deg, #ef4444, #dc2626);
+  color: white;
+}
+
+.ota-status-badge.idle {
+  background: #e5e7eb;
+  color: #6b7280;
+}
+
+/* OTA Timeline */
+.ota-timeline {
+  position: relative;
+  padding-left: 28px;
+}
+
+.ota-timeline::before {
+  content: '';
+  position: absolute;
+  left: 11px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #e5e7eb;
+}
+
+.ota-timeline-item {
+  position: relative;
+  padding-bottom: 16px;
+  animation: ota-fade-in-up 0.4s ease-out;
+}
+
+.ota-timeline-item:last-child {
+  padding-bottom: 0;
+}
+
+.ota-timeline-dot {
+  position: absolute;
+  left: -22px;
+  top: 4px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #e5e7eb;
+  border: 2px solid #f3f4f6;
+  transition: all 0.3s ease;
+}
+
+.ota-timeline-item.completed .ota-timeline-dot {
+  background: #10b981;
+  border-color: #10b981;
+}
+
+.ota-timeline-item.active .ota-timeline-dot {
+  background: #3b82f6;
+  border-color: #3b82f6;
+  animation: ota-pulse 1.5s ease-in-out infinite;
+}
+
+.ota-timeline-item.pending .ota-timeline-dot {
+  background: #e5e7eb;
+  border: 2px dashed #d1d5db;
+}
+
+.ota-timeline-content {
+  background: #f9fafb;
+  border-radius: 8px;
+  padding: 12px;
+  transition: all 0.3s ease;
+}
+
+.ota-timeline-item.completed .ota-timeline-content {
+  background: #ecfdf5;
+}
+
+.ota-timeline-item.active .ota-timeline-content {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+}
+
+/* OTA Icon Animations */
+.ota-icon {
+  width: 48px;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  font-size: 24px;
+  transition: all 0.3s ease;
+}
+
+.ota-icon.downloading {
+  animation: ota-spin-slow 2s linear infinite;
+}
+
+.ota-icon.success {
+  animation: ota-bounce 0.6s ease-out;
+}
+
+.ota-icon.error {
+  animation: ota-scale-in 0.3s ease-out;
+}
+
+/* OTA Flash Effect */
+.ota-flash {
+  position: fixed;
+  inset: 0;
+  background: white;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 9999;
+}
+
+.ota-flash.active {
+  animation: ota-flash-effect 0.5s ease-out;
+}
+
+@keyframes ota-flash-effect {
+  0% { opacity: 0.8; }
+  100% { opacity: 0; }
+}
+
+/* OTA Spinner */
+.ota-spinner {
+  width: 20px;
+  height: 20px;
+  border: 2px solid transparent;
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: ota-spin-slow 0.8s linear infinite;
+}
+
+/* OTA Step Indicator */
+.ota-steps {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ota-step {
+  flex: 1;
+  text-align: center;
+  padding: 8px 4px;
+  border-radius: 8px;
+  background: #f3f4f6;
+  transition: all 0.3s ease;
+}
+
+.ota-step.completed {
+  background: #d1fae5;
+  color: #065f46;
+}
+
+.ota-step.active {
+  background: #dbeafe;
+  color: #1e40af;
+  animation: ota-pulse 1.5s ease-in-out infinite;
+}
+
+.ota-step.error {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.ota-step-label {
+  font-size: 0.625rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  margin-top: 4px;
+}
+
+/* OTA Compact Display */
+.ota-compact {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  background: linear-gradient(135deg, #f8fafc, #f1f5f9);
+  border-radius: 12px;
+  border: 1px solid #e2e8f0;
+}
+
+.ota-compact.active {
+  background: linear-gradient(135deg, #eff6ff, #dbeafe);
+  border-color: #93c5fd;
+}
+
+.ota-compact.success {
+  background: linear-gradient(135deg, #ecfdf5, #d1fae5);
+  border-color: #6ee7b7;
+}
+
+.ota-compact.error {
+  background: linear-gradient(135deg, #fef2f2, #fee2e2);
+  border-color: #fca5a5;
+}
+
+/* OTA Progress Ring */
+.ota-progress-ring {
+  position: relative;
+  width: 64px;
+  height: 64px;
+}
+
+.ota-progress-ring svg {
+  transform: rotate(-90deg);
+}
+
+.ota-progress-ring-circle-bg {
+  fill: none;
+  stroke: #e5e7eb;
+  stroke-width: 6;
+}
+
+.ota-progress-ring-circle {
+  fill: none;
+  stroke: #3b82f6;
+  stroke-width: 6;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.5s ease;
+}
+
+.ota-progress-ring-text {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: #1e40af;
+}
+
+/* OTA Toast Notification */
+.ota-toast {
+  position: fixed;
+  top: 20px;
+  right: 20px;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px;
+  background: white;
+  border-radius: 12px;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.15), 0 4px 12px rgba(0, 0, 0, 0.1);
+  animation: ota-toast-in 0.4s cubic-bezier(0.34, 1.56, 0.64, 1);
+  max-width: 360px;
+}
+
+.ota-toast.fade-out {
+  animation: ota-toast-out 0.3s ease-out forwards;
+}
+
+@keyframes ota-toast-in {
+  from {
+    opacity: 0;
+    transform: translateX(100px) scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes ota-toast-out {
+  from {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(100px) scale(0.9);
+  }
+}
+
+.ota-toast-icon {
+  font-size: 24px;
+  flex-shrink: 0;
+}
+
+.ota-toast-message {
+  font-size: 14px;
+  font-weight: 500;
+  color: #1f2937;
+  line-height: 1.4;
+}
+
+.ota-toast-close {
+  background: none;
+  border: none;
+  font-size: 20px;
+  color: #9ca3af;
+  cursor: pointer;
+  padding: 0;
+  margin-left: 8px;
+  line-height: 1;
+  transition: color 0.2s;
+}
+
+.ota-toast-close:hover {
+  color: #6b7280;
+}
+
+.ota-toast-success {
+  border-left: 4px solid #10b981;
+}
+
+.ota-toast-success .ota-toast-icon {
+  color: #10b981;
+}
+
+.ota-toast-error {
+  border-left: 4px solid #ef4444;
+}
+
+.ota-toast-error .ota-toast-icon {
+  color: #ef4444;
+}
+
+.ota-toast-info {
+  border-left: 4px solid #3b82f6;
+}
+
+.ota-toast-info .ota-toast-icon {
+  color: #3b82f6;
+}
+
+.ota-toast-progress {
+  border-left: 4px solid #f59e0b;
+}
+
+.ota-toast-progress .ota-toast-icon {
+  color: #f59e0b;
+}
+
+/* Mobile Responsive */
+@media (max-width: 640px) {
+  .ota-toast {
+    top: auto;
+    bottom: 20px;
+    left: 16px;
+    right: 16px;
+    max-width: none;
+  }
+
+  @keyframes ota-toast-in {
+    from {
+      opacity: 0;
+      transform: translateY(100px) scale(0.9);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  @keyframes ota-toast-out {
+    from {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+    to {
+      opacity: 0;
+      transform: translateY(100px) scale(0.9);
+    }
+  }
+}

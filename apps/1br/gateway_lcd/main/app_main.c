@@ -7,6 +7,7 @@
 
 #include "crypto_port.h"
 #include "digitels_config.h"
+#include "digitels_ota.h"
 #include "digitels_power.h"
 #include "esp_event.h"
 #include "esp_log.h"
@@ -96,26 +97,68 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
             }
         }
     } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
-        // Mark WiFi as disconnected first
-        gw_sync_set_wifi_connected(false);
-        radio_link_set_wifi_connected(false);
-        gw_protocol_on_wifi_disconnect();  // Clear pending commands immediately
+        // During active OTA download, do NOT interfere with WiFi state
+        // The OTA manager handles WiFi connection for the download
+        if (digitels_ota_is_running() && !digitels_ota_is_download_complete()) {
+            ESP_LOGW(TAG, "WiFi disconnected during OTA download - letting OTA handle it");
+            // Don't mark WiFi as disconnected or schedule reconnect
+            // The OTA process will handle this
+        } else {
+            // Normal behavior when not during OTA download
+            gw_sync_set_wifi_connected(false);
+            radio_link_set_wifi_connected(false);
+            gw_protocol_on_wifi_disconnect();  // Clear pending commands immediately
 
-        // Update LCD immediately about wifi status
-        gw_sync_send_time_to_lcds();
+            // Update LCD immediately about wifi status
+            gw_sync_send_time_to_lcds();
 
-        ESP_LOGW(TAG, "WiFi disconnected, scheduling reconnect...");
-
-        // ESP-IDF WiFi stack handles auto-reconnect internally
-        // No manual reconnect needed
+            ESP_LOGW(TAG, "WiFi disconnected, scheduling reconnect...");
+            // ESP-IDF WiFi stack handles auto-reconnect internally
+            // No manual reconnect needed
+        }
 
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
-        gw_sync_set_wifi_connected(true);
-        radio_link_set_wifi_connected(true);
-        ip_event_got_ip_t *event = (ip_event_got_ip_t *)event_data;
-        ESP_LOGI(TAG, "WiFi connected, IP " IPSTR, IP2STR(&event->ip_info.ip));
-        gw_sync_send_time_to_lcds();
-        gw_mqtt_start();
+        // During active OTA download, let OTA handle WiFi state
+        if (!digitels_ota_is_running() || digitels_ota_is_download_complete()) {
+            gw_sync_set_wifi_connected(true);
+            radio_link_set_wifi_connected(true);
+            ip_event_got_ip_t *event = (ip_event_got_ip_t *)event_data;
+            ESP_LOGI(TAG, "WiFi connected, IP " IPSTR, IP2STR(&event->ip_info.ip));
+
+            // Check and sync ESP-NOW channel with WiFi channel
+            uint8_t wifi_channel = 1;
+            wifi_second_chan_t second;
+            if (esp_wifi_get_channel(&wifi_channel, &second) == ESP_OK) {
+                ESP_LOGI(TAG, "WiFi channel=%d, ESP-NOW channel=%d", wifi_channel, s_current_gw_channel);
+                if (wifi_channel != s_current_gw_channel) {
+                    ESP_LOGI(TAG, "Channel mismatch! Restarting ESP-NOW on channel %d", wifi_channel);
+                    // Broadcast channel change before switching
+                    gw_protocol_broadcast_channel_change(wifi_channel);
+                    vTaskDelay(pdMS_TO_TICKS(100));  // Let broadcasts propagate
+
+                    s_current_gw_channel = wifi_channel;
+                    if (radio_link_restart(wifi_channel)) {
+                        // Refresh all peers with new channel
+                        radio_link_refresh_all_peers();
+                        radio_link_add_peer(s_broadcast_mac);
+                        for (int i = 0; i < gw_node_count(); i++) {
+                            node_entry_t *n = gw_node_at(i);
+                            if (n && n->active) radio_link_add_peer(n->mac);
+                        }
+                        gw_protocol_send_channel_announce_beacon(wifi_channel);
+                    }
+                }
+            }
+
+            gw_sync_send_time_to_lcds();
+
+            // Small delay before starting MQTT to ensure WiFi is fully stable
+            // This helps especially after a reboot when connections need to stabilize
+            vTaskDelay(pdMS_TO_TICKS(500));
+            gw_mqtt_start();
+        } else {
+            ESP_LOGW(TAG, "WiFi got IP during OTA - letting OTA handle it");
+        }
     }
 }
 

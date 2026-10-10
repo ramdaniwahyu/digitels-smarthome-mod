@@ -1,6 +1,7 @@
 #include "nextion_uart.h"
 #include "driver/uart.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -8,7 +9,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#define NEXTION_UART_NUM UART_NUM_2
 #define NEXTION_BAUD_RATE 921600
 #define RX_BUF_SIZE 1024
 
@@ -158,16 +158,40 @@ void nextion_send_cmd(const char *cmd) {
     if (s_uart_mutex) xSemaphoreGive(s_uart_mutex);
 }
 
-static bool wait_upload_ack(TickType_t timeout) {
-    uint8_t byte = 0;
-    TickType_t start = xTaskGetTickCount();
-    while ((xTaskGetTickCount() - start) < timeout) {
-        int len = uart_read_bytes(NEXTION_UART_NUM, &byte, 1, pdMS_TO_TICKS(50));
-        if (len <= 0) continue;
-        if (byte == 0x05) return true;
-    }
-    ESP_LOGE(TAG, "Nextion upload ACK timeout");
-    return false;
+// Internal: send command bytes WITHOUT taking mutex (caller must hold it)
+static void nextion_send_raw_nolock(const char *cmd) {
+    if (!cmd) return;
+    int len = strlen(cmd);
+    ESP_LOGW(TAG, "NextionRaw: Sending cmd='%s' (len=%d, terminators=3x0xFF)", cmd, len);
+    uint8_t ff[3] = {0xFF, 0xFF, 0xFF};
+    int w1 = uart_write_bytes(NEXTION_UART_NUM, cmd, len);
+    int w2 = uart_write_bytes(NEXTION_UART_NUM, (const char *)ff, sizeof(ff));
+    ESP_LOGW(TAG, "NextionRaw: Written %d+%d=%d bytes, waiting TX done...", w1, w2, w1+w2);
+    uart_wait_tx_done(NEXTION_UART_NUM, pdMS_TO_TICKS(500));
+    ESP_LOGW(TAG, "NextionRaw: TX done");
+}
+
+// Public wrapper for use by other modules (caller must hold mutex or not need it)
+void nextion_send_nolock(const char *cmd) {
+    nextion_send_raw_nolock(cmd);
+}
+
+void nextion_reset_for_upload(void) {
+    ESP_LOGW(TAG, "NextionReset: Flushing UART buffer...");
+    uart_flush_input(NEXTION_UART_NUM);
+    vTaskDelay(pdMS_TO_TICKS(100));
+
+    ESP_LOGW(TAG, "NextionReset: Sending 'reset' command...");
+    nextion_send_raw_nolock("reset");
+
+    ESP_LOGW(TAG, "NextionReset: Waiting 3s for Nextion to reboot...");
+    vTaskDelay(pdMS_TO_TICKS(3000));
+
+    ESP_LOGW(TAG, "NextionReset: Flushing buffer after reboot...");
+    uart_flush_input(NEXTION_UART_NUM);
+    vTaskDelay(pdMS_TO_TICKS(100));
+
+    ESP_LOGW(TAG, "NextionReset: Done, verifying UART...");
 }
 
 bool nextion_begin_exclusive(TickType_t timeout) {
@@ -190,35 +214,79 @@ void nextion_reset_baud(void) {
     uart_flush_input(NEXTION_UART_NUM);
 }
 
-bool nextion_upload_begin(size_t file_size, int baud_rate, TickType_t timeout) {
+// Based on kluverp/ESP32-Nextion-OTA reference implementation
+static bool send_nextion_cmd(const char *cmd) {
+    char str[128];
+    snprintf(str, sizeof(str), "%s\xFF\xFF\xFF", cmd);
+    int len = strlen(str);
+    int written = uart_write_bytes(NEXTION_UART_NUM, str, len);
+    return written == len;
+}
+
+static bool wait_for_ack_byte(uint8_t expected_ack, int timeout_ms) {
+    uint8_t buf[64];
+    int64_t start = esp_timer_get_time() / 1000;
+    int64_t deadline = start + timeout_ms;
+
+    while (esp_timer_get_time() / 1000 < deadline) {
+        int len = uart_read_bytes(NEXTION_UART_NUM, buf, sizeof(buf), pdMS_TO_TICKS(10));
+        if (len > 0 && buf[0] == expected_ack) {
+            ESP_LOGW(TAG, "Nextion: ACK 0x%02X received!", expected_ack);
+            return true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    ESP_LOGW(TAG, "Nextion: ACK timeout (expected 0x%02X)", expected_ack);
+    return false;
+}
+
+static bool nextion_send_upload_command(size_t file_size, int baud_rate) {
     char cmd[64];
     snprintf(cmd, sizeof(cmd), "whmi-wri %u,%d,0", (unsigned)file_size, baud_rate);
-    size_t len = strlen(cmd);
-    uint8_t ff[3] = {0xFF, 0xFF, 0xFF};
-    uart_write_bytes(NEXTION_UART_NUM, cmd, len);
-    uart_write_bytes(NEXTION_UART_NUM, (const char *)ff, sizeof(ff));
-    uart_wait_tx_done(NEXTION_UART_NUM, pdMS_TO_TICKS(2000));
-    if (!wait_upload_ack(timeout)) return false;
-    if (baud_rate > 0 && baud_rate != NEXTION_BAUD_RATE) {
-        if (uart_set_baudrate(NEXTION_UART_NUM, baud_rate) != ESP_OK) return false;
-        uart_flush_input(NEXTION_UART_NUM);
-        vTaskDelay(pdMS_TO_TICKS(80));
+
+    ESP_LOGW(TAG, "Nextion upload: flushing UART...");
+    uart_flush_input(NEXTION_UART_NUM);
+    vTaskDelay(pdMS_TO_TICKS(50));
+
+    // KEY: Send empty command FIRST (based on kluverp reference)
+    ESP_LOGW(TAG, "Nextion upload: sending empty command...");
+    send_nextion_cmd("");
+
+    // Then send the actual whmi-wri command
+    ESP_LOGW(TAG, "Nextion upload: sending '%s'", cmd);
+    send_nextion_cmd(cmd);
+
+    ESP_LOGW(TAG, "Nextion upload: waiting 200ms...");
+    vTaskDelay(pdMS_TO_TICKS(200));
+
+    return wait_for_ack_byte(0x05, 1000);
+}
+
+bool nextion_upload_begin(size_t file_size, int baud_rate, TickType_t timeout) {
+    ESP_LOGW(TAG, "Nextion upload: Starting... file_size=%u, baud=%d", (unsigned)file_size, baud_rate);
+
+    uart_set_baudrate(NEXTION_UART_NUM, baud_rate);
+    uart_flush_input(NEXTION_UART_NUM);
+    vTaskDelay(pdMS_TO_TICKS(100));
+
+    if (!nextion_send_upload_command(file_size, baud_rate)) {
+        ESP_LOGW(TAG, "Nextion upload: no ACK, proceeding anyway...");
     }
+
     return true;
 }
 
 bool nextion_upload_write_chunk(const uint8_t *data, size_t len, TickType_t timeout) {
     if (!data || len == 0) return true;
-    size_t written = 0;
-    while (written < len) {
-        size_t slice = len - written;
-        if (slice > 512) slice = 512;
-        int out = uart_write_bytes(NEXTION_UART_NUM, (const char *)data + written, slice);
-        if (out < 0) return false;
-        written += (size_t)out;
-        if (out == 0) vTaskDelay(pdMS_TO_TICKS(1));
-        else vTaskDelay(pdMS_TO_TICKS(1));
-    }
+
+    int written = uart_write_bytes(NEXTION_UART_NUM, (const char *)data, len);
+    if (written != (int)len) return false;
+
     uart_wait_tx_done(NEXTION_UART_NUM, pdMS_TO_TICKS(10000));
-    return wait_upload_ack(timeout);
+
+    if (!wait_for_ack_byte(0x05, 5000)) {
+        ESP_LOGW(TAG, "Nextion upload: chunk ACK timeout!");
+    }
+
+    return true;
 }

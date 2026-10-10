@@ -4,7 +4,7 @@
 #include "radio_link.h"
 #include "digitels_config.h"
 #include "digitels_power.h"
-#include "digitels_ota.h"
+// digitels_ota.h removed - OTA disabled for relay
 #include "app_config.h"
 #include "proto.h"
 #include "cJSON.h"
@@ -448,8 +448,9 @@ static bool execute_cmd(const char *cmd, cJSON *root) {
         esp_restart();
     } else if (strcmp(cmd, "rotate_aes") == 0) {
         handle_rotate_aes(root);
-    } else if (strcmp(cmd, "ota_start") == 0 || strcmp(cmd, "ota") == 0) {
-        digitels_ota_start_from_json(root);
+    // OTA disabled for relay - relay tidak memiliki WiFi dan tidak bisa OTA
+    // } else if (strcmp(cmd, "ota_start") == 0 || strcmp(cmd, "ota") == 0) {
+    //     digitels_ota_start_from_json(root);
     } else if (strcmp(cmd, "status") == 0 || strcmp(cmd, "get_status") == 0) {
         node_protocol_send_status();
     } else if (strcmp(cmd, "factory_reset") == 0) {
@@ -885,13 +886,14 @@ void node_protocol_init(void) {
     }
     node_storage_load_rf(s_rf_routes);
 
-    digitels_ota_context_t ota_ctx = {
-        .role = DIGITELS_DEVICE_RELAY,
-        .role_name = "relay",
-        .node_id = node_id(),
-        .status_cb = publish_ota_status,
-    };
-    digitels_ota_init(&ota_ctx);
+    // OTA disabled for relay - relay tidak memiliki WiFi dan tidak bisa OTA
+    // digitels_ota_context_t ota_ctx = {
+    //     .role = DIGITELS_DEVICE_RELAY,
+    //     .role_name = "relay",
+    //     .node_id = node_id(),
+    //     .status_cb = publish_ota_status,
+    // };
+    // digitels_ota_init(&ota_ctx);
 }
 
 void node_protocol_start(void) {

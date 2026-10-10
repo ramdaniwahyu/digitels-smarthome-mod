@@ -569,6 +569,12 @@ export class SmartHomeBackend {
     this._roomTopicMap = {}; // Track which topic identifier was used to match each room
     this._autoSwitchedRooms = new Set(); // Track rooms that have been auto-switched this session
     this.pb = POCKETBASE_URL ? new PocketBase(POCKETBASE_URL) : null;
+    this.mqttStats = {
+      messagesReceived: 0,
+      lastMessageAt: null,
+      lastOtaMessageAt: null,
+      lastError: null,
+    };
     this.database = {
       mode: this.pb ? "pocketbase" : "local",
       status: this.pb ? "connecting" : "local",
@@ -1132,7 +1138,11 @@ export class SmartHomeBackend {
   }
 
   pocketBaseFileUrl(collectionName, record, fileName) {
-    return `${POCKETBASE_PUBLIC_URL}/api/files/${collectionName}/${record.id}/${encodeURIComponent(fileName)}`;
+    // For firmware downloads, use HTTP for ESP32 compatibility
+    // PocketBase typically runs on same network, HTTPS not needed
+    const pbUrl = POCKETBASE_PUBLIC_URL || POCKETBASE_URL || "";
+    const httpUrl = pbUrl.replace(/^https:/, "http:");
+    return `${httpUrl}/api/files/${collectionName}/${record.id}/${encodeURIComponent(fileName)}`;
   }
 
   firmwareFileUrl(record, fileName) {
@@ -1148,9 +1158,10 @@ export class SmartHomeBackend {
     const version = String(input.version || "").trim();
     const fileName = String(input.file_name || "").trim();
     const rawBase64 = String(input.file_base64 || "").replace(/^data:.*?;base64,/, "");
-    const allowedRoles = ["gateway", "dimmer", "relay", "lcd", "nextion_a", "nextion_b"];
-    if (!allowedRoles.includes(role)) throw new Error("role firmware tidak valid");
-    const isNextion = role.startsWith("nextion_");
+    // Support both "nextion" (legacy) and "nextion_gateway"/"nextion_pure" (new slots)
+    const allowedRoles = ["gateway", "lcd", "nextion", "nextion_gateway", "nextion_pure"];
+    if (!allowedRoles.includes(role)) throw new Error("role firmware tidak valid: " + role);
+    const isNextion = role === "nextion" || role.startsWith("nextion_");
     if (isNextion && !fileName.toLowerCase().endsWith(".tft")) throw new Error("file Nextion harus .tft");
     if (!isNextion && !fileName.toLowerCase().endsWith(".bin")) throw new Error("file firmware harus .bin");
     if (!rawBase64) throw new Error("file firmware kosong");
@@ -1167,6 +1178,20 @@ export class SmartHomeBackend {
     const url = this.firmwareFileUrl(record, storedFile || fileName);
     this.addLog("firmware", "Firmware uploaded", `${role}: ${url}`);
     return { role, version, file: storedFile || fileName, url, record };
+  }
+
+  async listFirmwares() {
+    if (!this.pb) throw new Error("PocketBase belum dikonfigurasi");
+    await this.ensurePocketBaseAuth();
+    const records = await this.pb.collection(POCKETBASE_FIRMWARES_COLLECTION).getFullList({ sort: "-created" });
+    return records.map((record) => ({
+      id: record.id,
+      role: record.role,
+      version: record.version,
+      file_name: Array.isArray(record.file) ? record.file[0] : record.file,
+      url: this.firmwareFileUrl(record, Array.isArray(record.file) ? record.file[0] : record.file),
+      created: record.created,
+    }));
   }
 
   async loadPocketBaseState() {
@@ -1266,6 +1291,20 @@ export class SmartHomeBackend {
   }
 
   roomFromTopic(topicName = "") {
+    // FIRST: Check if selected room's base_topic matches
+    const selectedRoom = this.activeRoom();
+    if (selectedRoom && selectedRoom.base_topic) {
+      // Check if topic starts with selected room's base_topic
+      if (topicName === selectedRoom.base_topic || topicName.startsWith(`${selectedRoom.base_topic}/`)) {
+        return selectedRoom;
+      }
+      // Also check with room_id (e.g., "3308")
+      const topicParts = topicName.split('/');
+      if (topicParts.length >= 2 && topicParts[1]?.toLowerCase() === selectedRoom.room_id?.toLowerCase()) {
+        return selectedRoom;
+      }
+    }
+
     // Build lookup map: room_id and room_slug (normalized) -> room
     if (!this._topicRoomMap) {
       this._topicRoomMap = new Map();
@@ -1332,14 +1371,10 @@ export class SmartHomeBackend {
     const room = this.activeRoom();
     if (!room) throw new Error("belum ada room di database");
 
-    // Use the stored topic identifier if available (from heartbeat match)
-    // This allows commands to be sent to the same topic format the gateway uses
-    let topicRoot = room.base_topic;
-    if (this._roomTopicMap?.[room.id]) {
-      topicRoot = `${DEFAULT_TOPIC_ROOT}/${this._roomTopicMap[room.id]}`;
-    }
-
-    return `${topicRoot}/${pathValue}`.replaceAll("//", "/");
+    // Always use room.base_topic (built from room_id/room_short like "1205", "3308")
+    // This ensures consistency with gateway's mqtt_base_topic()
+    // Previously used _roomTopicMap which could be set from heartbeat and cause mismatch
+    return `${room.base_topic}/${pathValue}`.replaceAll("//", "/");
   }
 
   // Extract the room identifier from a topic string
@@ -1364,6 +1399,47 @@ export class SmartHomeBackend {
 
     // Cleanup old command ACKs periodically
     this.cleanupStaleData();
+  }
+
+  // HTTP OTA status update from ESP32 (no auth required)
+  updateOtaStatus(data) {
+    this.mqttStats.lastOtaMessageAt = Date.now();
+    const roomId = data.room_id || this.config.selectedRoomId || 'unknown';
+
+    // Update progress tracking if provided
+    const currentStatus = this.lastOtaStatus || {};
+    const newProgress = data.progress !== undefined ? Number(data.progress) : currentStatus.progress;
+    const newTotalBytes = data.total_bytes !== undefined ? Number(data.total_bytes) : currentStatus.total_bytes;
+
+    this.lastOtaStatus = {
+      role: data.role || 'unknown',
+      node: data.node || 0,
+      status: data.status || 'unknown',
+      message: data.message || '',
+      progress: newProgress,
+      total_bytes: newTotalBytes,
+      topic: `http-post/${roomId}/state/ota`,
+      topicRoomId: roomId,
+      room_name: data.room_name || roomId,
+      received_at: Date.now(),
+      source: 'http',
+    };
+
+    this.addLog("ota-status", `OTA [HTTP:${roomId}] <- ${data.status}`, `${data.message || ''} | progress=${newProgress}% | role=${data.role || 'unknown'}`);
+    return { ok: true };
+  }
+
+  // Get current OTA status
+  getOtaStatus() {
+    // Check if status is stale (older than 5 minutes)
+    const now = Date.now();
+    const isStale = this.lastOtaStatus?.received_at && (now - this.lastOtaStatus.received_at) > 300000;
+
+    return {
+      status: this.lastOtaStatus,
+      isStale,
+      lastUpdated: this.lastOtaStatus?.received_at ? new Date(this.lastOtaStatus.received_at).toISOString() : null,
+    };
   }
 
   cleanupStaleData() {
@@ -1430,6 +1506,13 @@ export class SmartHomeBackend {
       // Keep all mappings in a separate field for the database view
       allLampMappings: this.lampMappings,
       database: this.database,
+      // MQTT statistics for debugging connection issues
+      mqttStats: {
+        ...this.mqttStats,
+        connected: this.client?.connected || false,
+        lastMessageAge: this.mqttStats.lastMessageAt ? Date.now() - this.mqttStats.lastMessageAt : null,
+        lastOtaMessageAge: this.mqttStats.lastOtaMessageAt ? Date.now() - this.mqttStats.lastOtaMessageAt : null,
+      },
     };
   }
 
@@ -1748,27 +1831,49 @@ export class SmartHomeBackend {
 
     this.client = mqtt.connect(this.config.brokerUrl || this.activeRoom()?.broker_url || DEFAULT_BROKER_URL, {
       clientId: `engineeringTus-backend-${Math.random().toString(16).slice(2)}`,
-      reconnectPeriod: 5000, // Increased from 2000ms
+      reconnectPeriod: 2000,
       connectTimeout: 10000,
+      keepalive: 30,
+      clean: true,
     });
 
     this.client.on("connect", () => {
       this.connection = "online";
-      this.client.subscribe(`${DEFAULT_TOPIC_ROOT}/#`);
-      this.addLog("mqtt", "Connected and subscribed", `${DEFAULT_TOPIC_ROOT}/#`);
+      // Re-subscribe to ensure we're listening after reconnect
+      this.client.subscribe(`${DEFAULT_TOPIC_ROOT}/#`, { qos: 1 }, (err) => {
+        if (err) {
+          this.addLog("mqtt", "Subscribe error", err.message);
+        } else {
+          this.addLog("mqtt", "Connected and subscribed", `${DEFAULT_TOPIC_ROOT}/#`);
+        }
+      });
     });
 
-    this.client.on("message", (topicName, message) => this.handleMqttMessage(topicName, message.toString()));
+    this.client.on("message", (topicName, message) => {
+      // Track MQTT statistics
+      this.mqttStats.messagesReceived++;
+      this.mqttStats.lastMessageAt = Date.now();
+
+      // Log all incoming MQTT messages for debugging
+      this.addLog("mqtt-receive", topicName, message.toString().substring(0, 200));
+      this.handleMqttMessage(topicName, message.toString());
+    });
     this.client.on("error", (error) => {
       this.connection = "error";
-      this.addLog("error", "MQTT error", error.message);
+      this.mqttStats.lastError = error.message;
+      this.addLog("mqtt-error", "MQTT error", error.message);
+      console.error("[mqtt-error]", error);
     });
     this.client.on("close", () => {
-      this.addLog("mqtt", "MQTT connection closed", "Will reconnect on next publish");
+      this.addLog("mqtt", "MQTT connection closed", "Will reconnect automatically");
       if (this.connection !== "error") this.connection = "offline";
     });
     this.client.on("reconnect", () => {
+      this.connection = "reconnecting";
       this.addLog("mqtt", "MQTT reconnecting...", "");
+    });
+    this.client.on("offline", () => {
+      this.addLog("mqtt", "MQTT offline", "");
     });
 
     return this.snapshot();
@@ -1776,28 +1881,24 @@ export class SmartHomeBackend {
 
   handleMqttMessage(topicName, payload) {
     this.addLog("subscribe", topicName, payload);
-    const topicRoom = this.roomFromTopic(topicName);
-    const topicIdentifier = this.extractTopicIdentifier(topicName);
-    if (topicRoom) {
-      this.addLog("mqtt-debug", "Topic matched to room", `${topicName} -> ${topicRoom.room_name}[${topicRoom.room_id}]`);
 
-      // Auto-switch selected room if heartbeat comes from a different topic format
-      // Only auto-switch once per room per session to avoid confusion
-      if (topicName.endsWith("/state/gateway/heartbeat")) {
-        const shouldAutoSwitch = !this._autoSwitchedRooms.has(topicRoom.id) && topicRoom.id !== this.config.selectedRoomId;
-        if (shouldAutoSwitch) {
-          this.addLog("mqtt-debug", "AUTO-SWITCH: Changing selected room", `from=${this.config.selectedRoomId} to=${topicRoom.id}`);
-          this.config.selectedRoomId = topicRoom.id;
-          this._autoSwitchedRooms.add(topicRoom.id);
-          // Also update lamps array for the new room
-          this.loadLampMappings();
-        }
-        // Always update the topic identifier when we receive heartbeat
-        this._roomTopicMap = this._roomTopicMap || {};
-        this._roomTopicMap[topicRoom.id] = topicIdentifier;
-      }
-    } else {
-      this.addLog("mqtt-debug", "Topic NO room match", topicName);
+    // ALWAYS check if this is an OTA status topic first (for any room)
+    // Extract room identifier from topic directly (format: wrart/<room_id>/...)
+    const topicParts = topicName.split('/');
+    const topicRoomId = topicParts.length >= 2 ? topicParts[1] : null;
+
+    // Find room by topic room_id OR use selected room as fallback
+    let topicRoom = null;
+    if (topicRoomId) {
+      topicRoom = this.config.rooms.find(r =>
+        r.room_id?.toLowerCase() === topicRoomId.toLowerCase() ||
+        r.room_slug?.toLowerCase() === topicRoomId.toLowerCase()
+      );
+    }
+
+    // Fallback to selected room if no match
+    if (!topicRoom) {
+      topicRoom = this.activeRoom();
     }
 
     const lampMatch = topicName.match(/state\/lamp\/(\d+)/);
@@ -1805,9 +1906,37 @@ export class SmartHomeBackend {
     const mapMatch = topicName.match(/state\/map\/lamp\/(\d+)/);
     const mapAllMatch = topicName.match(/state\/map\/lamp\/all/);
     const ackMatch = topicName.match(/state\/ack\/([^/]+)$/);
+    const otaMatch = topicName.match(/state\/ota$/);
 
     try {
       const data = JSON.parse(payload);
+
+      // Handle ALL OTA status topics - extract room from topic directly
+      if (otaMatch) {
+        this.mqttStats.lastOtaMessageAt = Date.now();
+        // Update progress tracking if provided
+        const currentStatus = this.lastOtaStatus || {};
+        const newProgress = data.progress !== undefined ? Number(data.progress) : currentStatus.progress;
+        const newTotalBytes = data.total_bytes !== undefined ? Number(data.total_bytes) : currentStatus.total_bytes;
+
+        this.lastOtaStatus = {
+          role: data.role || 'unknown',
+          node: data.node || 0,
+          status: data.status || 'unknown',
+          message: data.message || '',
+          progress: newProgress,
+          total_bytes: newTotalBytes,
+          topic: topicName,
+          topicRoomId: topicRoomId,
+          room_name: topicRoom?.room_name || topicRoomId,
+          received_at: Date.now(),
+          cmd_id: data.cmd_id || null,  // Track cmd_id for OTA completion detection
+        };
+        this.addLog("ota-status", `OTA [${topicRoom?.room_name || topicRoomId}] <- ${data.status}`, `${data.message || ''} | progress=${newProgress}% | role=${data.role || 'unknown'}`);
+        return;
+      }
+
+      // Handle heartbeat - also update auto-switch tracking
       if (topicRoom && topicName.endsWith("/state/gateway/heartbeat")) {
         this.addLog("mqtt-debug", "Heartbeat processing", `room=${topicRoom.room_name}, selected=${this.config.selectedRoomId}`);
         const presence = {
@@ -1823,18 +1952,9 @@ export class SmartHomeBackend {
         }
         return;
       }
-      if (topicRoom && topicName.endsWith("/state/ota")) {
-        this.lastOtaStatus = {
-          ...data,
-          room_id: topicRoom.id,
-          room_name: topicRoom.room_name,
-          received_at: Date.now(),
-          topic: topicName,
-        };
-        return;
-      }
-      // Only filter non-selected room for non-lamp messages (keep lamp updates from all rooms)
-      if (topicRoom && topicRoom.id !== this.config.selectedRoomId && !lampMatch && !groupMatch && !mapMatch) return;
+
+      // Only filter non-selected room for non-lamp/non-ack messages
+      if (topicRoom && topicRoom.id !== this.config.selectedRoomId && !lampMatch && !groupMatch && !mapMatch && !ackMatch) return;
 
       if (ackMatch && data.cmd_id) {
         this.commandAcks[data.cmd_id] = { ...(this.commandAcks[data.cmd_id] || {}), stage: data.stage, ok: Boolean(data.ok), message: data.message, at: Date.now() };

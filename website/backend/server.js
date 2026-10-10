@@ -146,6 +146,21 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, cleared: before, message: `Cleared ${before} mappings from memory` });
     }
 
+    // OTA status endpoints (public - ESP32 can POST without auth) - must be before requireAuth!
+    if (url.pathname === "/api/ota/status" && req.method === "POST") {
+      const body = await readJson(req);
+      console.log(`[OTA] POST status from ${req.socket.remoteAddress}:`, JSON.stringify(body));
+      app.updateOtaStatus(body);
+      return sendJson(res, 200, { ok: true });
+    }
+    if (url.pathname === "/api/ota/status" && req.method === "GET") {
+      const status = app.getOtaStatus();
+      if (status.status) {
+        console.log(`[OTA] GET status:`, JSON.stringify(status.status));
+      }
+      return sendJson(res, 200, status);
+    }
+
     const user = requireAuth(req, res);
     if (!user) return;
 
@@ -241,7 +256,13 @@ const server = http.createServer(async (req, res) => {
       if (!requireAdmin(user, res)) return;
       return sendJson(res, 201, await app.uploadFirmware(await readJson(req, { maxBytes: FIRMWARE_JSON_LIMIT })));
     }
+    if (url.pathname === "/api/firmwares" && req.method === "GET") {
+      if (!requireAdmin(user, res)) return;
+      const firmwares = await app.listFirmwares();
+      return sendJson(res, 200, { firmwares });
+    }
     if (url.pathname === "/api/mqtt/toggle" && req.method === "POST") return sendJson(res, 200, app.connectMqtt());
+
     if (url.pathname === "/api/commands" && req.method === "POST") {
       const body = await readJson(req);
       const result = await app.publish(body.path, body.payload ?? "", body.options ?? {});
@@ -298,6 +319,18 @@ const server = http.createServer(async (req, res) => {
         selectedRoom: selectedRoom ? { id: selectedRoom.id, room_name: selectedRoom.room_name, base_topic: selectedRoom.base_topic } : null,
         mqttConnected,
         recentLogs: app.logs?.slice(-10) || [],
+      });
+    }
+
+    // Debug endpoint for MQTT connection status
+    if (url.pathname === "/api/debug/mqtt" && req.method === "GET") {
+      return sendJson(res, 200, {
+        connection: app.connection,
+        mqttStats: app.mqttStats,
+        clientConnected: app.client?.connected || false,
+        brokerUrl: app.config.brokerUrl,
+        activeRoom: app.activeRoom()?.base_topic || null,
+        recentLogs: app.logs?.slice(-20) || [],
       });
     }
 

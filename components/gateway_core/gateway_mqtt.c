@@ -24,6 +24,9 @@
 
 extern void gw_protocol_set_pairing(bool enable);
 
+// Forward declaration for LCD logic Nextion OTA (called from app's lcd_logic.c)
+extern void lcd_logic_trigger_nextion_ota(const char *url, const char *type);
+
 static const char *TAG = "GW_MQTT";
 static bool s_heartbeat_started = false;
 static volatile bool s_mqtt_connected = false;
@@ -35,6 +38,9 @@ static gw_mqtt_room_update_cb_t s_room_update_cb = NULL;
 // MQTT reconnection state
 static TaskHandle_t s_mqtt_reconnect_task = NULL;
 static volatile bool s_mqtt_reconnect_requested = false;
+
+// OTA cmd_id tracking
+static char s_ota_cmd_id[64] = {0};
 
 // Pastikan wajib ada awalan "mqtt://" agar library tahu protokol apa yang digunakan
 #ifndef DIGITELS_MQTT_URI
@@ -256,12 +262,41 @@ static void mqtt_publish_aes_rotate_state(const char *status, int nodes, const c
     cJSON_Delete(root);
 }
 
-void gw_mqtt_publish_ota_status(const char *role, int node_id, const char *status, const char *message) {
+void gw_mqtt_publish_ota_status_ex(const char *role, int node_id, const char *status, const char *message,
+                                    int progress, const char *from_version, const char *to_version) {
     cJSON *root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "role", role ? role : "gateway");
     cJSON_AddNumberToObject(root, "node", node_id);
     cJSON_AddStringToObject(root, "status", status ? status : "unknown");
     if (message) cJSON_AddStringToObject(root, "message", message);
+    if (progress >= 0) cJSON_AddNumberToObject(root, "progress", progress);
+    if (from_version) cJSON_AddStringToObject(root, "from_version", from_version);
+    if (to_version) cJSON_AddStringToObject(root, "to_version", to_version);
+    if (s_ota_cmd_id[0]) cJSON_AddStringToObject(root, "cmd_id", s_ota_cmd_id);
+    cJSON_AddNumberToObject(root, "timestamp", esp_timer_get_time() / 1000ULL);
+
+    char topic[192];
+    mqtt_topic(topic, sizeof(topic), "state/ota");
+    mqtt_publish_json(topic, root);
+    cJSON_Delete(root);
+}
+
+void gw_mqtt_publish_ota_status(const char *role, int node_id, const char *status, const char *message) {
+    gw_mqtt_publish_ota_status_ex(role, node_id, status, message, -1, NULL, NULL);
+}
+
+// Publish online status with specific cmd_id (used after OTA reboot to indicate completion)
+void gw_mqtt_publish_ota_online_with_cmd_id(const char *cmd_id) {
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "role", "gateway");
+    cJSON_AddNumberToObject(root, "node", 0);
+    cJSON_AddStringToObject(root, "status", "online");
+    cJSON_AddStringToObject(root, "message", "Gateway online - OTA selesai");
+    if (cmd_id && cmd_id[0] != '\0') {
+        cJSON_AddStringToObject(root, "cmd_id", cmd_id);
+        ESP_LOGI(TAG, "Publishing online status with OTA cmd_id: %s", cmd_id);
+    }
+    cJSON_AddNumberToObject(root, "timestamp", esp_timer_get_time() / 1000ULL);
 
     char topic[192];
     mqtt_topic(topic, sizeof(topic), "state/ota");
@@ -271,6 +306,11 @@ void gw_mqtt_publish_ota_status(const char *role, int node_id, const char *statu
 
 static void gateway_ota_status_cb(const char *status, const char *message) {
     gw_mqtt_publish_ota_status("gateway", 0, status, message);
+}
+
+// Get current OTA command ID (for OTA manager to use before reboot)
+const char* gw_mqtt_get_current_cmd_id(void) {
+    return s_ota_cmd_id;
 }
 
 static void mqtt_publish_gateway_heartbeat(void) {
@@ -607,11 +647,21 @@ static bool ota_firmware_for_role(cJSON *root, const char *role, const char **ur
     *url = NULL;
     if (sha) *sha = NULL;
 
+    // First check: direct URL at root level (from website)
+    cJSON *jurl = cJSON_GetObjectItem(root, "url");
+    if (cJSON_IsString(jurl) && jurl->valuestring[0] != '\0') {
+        *url = jurl->valuestring;
+        cJSON *jsha = cJSON_GetObjectItem(root, "sha256");
+        if (sha && cJSON_IsString(jsha)) *sha = jsha->valuestring;
+        return true;
+    }
+
+    // Second check: nested firmware.role.url structure
     cJSON *firmware = cJSON_GetObjectItem(root, "firmware");
     cJSON *role_fw = cJSON_IsObject(firmware) ? cJSON_GetObjectItem(firmware, role) : NULL;
     if (!cJSON_IsObject(role_fw)) return false;
 
-    cJSON *jurl = cJSON_GetObjectItem(role_fw, "url");
+    jurl = cJSON_GetObjectItem(role_fw, "url");
     if (!cJSON_IsString(jurl) || jurl->valuestring[0] == '\0') return false;
 
     *url = jurl->valuestring;
@@ -625,9 +675,16 @@ static bool ota_target_matches_node(cJSON *root, const char *role, int node_id) 
     if (!cJSON_IsString(jtarget) || jtarget->valuestring[0] == '\0') return true;
     if (strcmp(jtarget->valuestring, "all") == 0) return true;
 
+    const char *target = jtarget->valuestring;
+
+    // Jika target hanya nama role (tanpa node_id), cocokkan berdasarkan role saja
+    // Contoh: target="lcd" akan cocok dengan semua LCD (master dan guest)
+    if (strcmp(target, role) == 0) return true;
+
+    // Exact match dengan node_id: role:node_id
     char expected[32];
     snprintf(expected, sizeof(expected), "%s:%d", role ? role : "", node_id);
-    return strcmp(jtarget->valuestring, expected) == 0;
+    return strcmp(target, expected) == 0;
 }
 
 static bool ota_nextion_url(cJSON *root, const char **url, const char **type) {
@@ -668,18 +725,43 @@ typedef struct {
 static void gateway_ota_delayed_task(void *arg) {
     gateway_ota_task_arg_t *task_arg = (gateway_ota_task_arg_t *)arg;
     if (!task_arg) {
+        ESP_LOGW(TAG, "OTA: gateway_ota_delayed_task called with NULL arg!");
         vTaskDelete(NULL);
         return;
     }
 
-    vTaskDelay(pdMS_TO_TICKS(task_arg->delay_ms));
-    digitels_ota_start_from_json(task_arg->manifest);
-    cJSON_Delete(task_arg->manifest);
-    free(task_arg);
+    cJSON *manifest = task_arg->manifest;
+    uint32_t delay_ms = task_arg->delay_ms;
+    free(task_arg);  // Free task arg early
+
+    ESP_LOGW(TAG, "OTA: gateway_ota_delayed_task starting, delay=%lu ms", (unsigned long)delay_ms);
+    vTaskDelay(pdMS_TO_TICKS(delay_ms));
+    ESP_LOGW(TAG, "OTA: delay done, calling digitels_ota_start_from_json");
+
+    digitels_ota_start_from_json(manifest);
+    cJSON_Delete(manifest);
+
+    ESP_LOGW(TAG, "OTA: delayed task completed");
     vTaskDelete(NULL);
 }
 
 static void handle_mqtt_ota_start(const char *payload) {
+    int plen = payload ? strlen(payload) : 0;
+    ESP_LOGW(TAG, "OTA: handle_mqtt_ota_start called, payload_len=%d", plen);
+    if (payload) {
+        ESP_LOGW(TAG, "OTA: payload=%.*s", plen > 200 ? 200 : plen, payload);
+    }
+
+    // Check if OTA is already running (using OTA module's internal flag)
+    if (digitels_ota_is_running()) {
+        ESP_LOGW(TAG, "OTA: rejected - another OTA already in progress");
+        gw_mqtt_publish_ota_status("gateway", 0, "busy", "OTA sedang berjalan - tunggu selesai");
+        return;
+    }
+
+    // Clear previous cmd_id
+    s_ota_cmd_id[0] = '\0';
+
     cJSON *root = cJSON_Parse(payload);
     if (!root || !cJSON_IsObject(root)) {
         gw_mqtt_publish_ota_status("gateway", 0, "rejected", "Manifest OTA bukan JSON object");
@@ -687,37 +769,104 @@ static void handle_mqtt_ota_start(const char *payload) {
         return;
     }
 
-    int sent = 0;
+    // Extract cmd_id from payload if present
+    cJSON *jcmdid = cJSON_GetObjectItem(root, "cmd_id");
+    if (cJSON_IsString(jcmdid) && jcmdid->valuestring) {
+        strncpy(s_ota_cmd_id, jcmdid->valuestring, sizeof(s_ota_cmd_id) - 1);
+        s_ota_cmd_id[sizeof(s_ota_cmd_id) - 1] = '\0';
+        ESP_LOGW(TAG, "OTA: cmd_id=%s", s_ota_cmd_id);
+    }
+
+    // Extract target to validate
+    cJSON *jtarget = cJSON_GetObjectItem(root, "target");
+    const char *target = cJSON_IsString(jtarget) ? jtarget->valuestring : NULL;
+
+    // Extract firmware info for logging
+    cJSON *jrole = cJSON_GetObjectItem(root, "role");
+    cJSON *jversion = cJSON_GetObjectItem(root, "version");
+    const char *role = cJSON_IsString(jrole) ? jrole->valuestring : "unknown";
+    const char *version = cJSON_IsString(jversion) ? jversion->valuestring : "?";
+
+    // Publish "received" status immediately to confirm command was received
+    char recv_msg[128];
+    snprintf(recv_msg, sizeof(recv_msg), "Cmd OTA diterima [%s v%s], target=%s", role, version, target ? target : "gateway");
+    gw_mqtt_publish_ota_status("gateway", 0, "received", recv_msg);
+
+    ESP_LOGW(TAG, "OTA: Received command - role=%s, version=%s, target=%s, cmd_id=%s",
+              role, version, target ? target : "gateway", s_ota_cmd_id);
+
+    // Debug: log target and module
     cJSON *jmodule = cJSON_GetObjectItem(root, "module");
+    const char *module_str = jmodule ? jmodule->valuestring : "(null)";
+    ESP_LOGD(TAG, "OTA: target=%s module=%s", target ? target : "gateway", module_str);
+
+    int sent = 0;
     const char *module = cJSON_IsString(jmodule) ? jmodule->valuestring : "all";
+
+    ESP_LOGW(TAG, "OTA: Processing module=%s target=%s", module, target ? target : "gateway");
+
+    // ============================================================
+    // Handle Nextion OTA - Simple direct targeting
+    // ============================================================
+    if (strcmp(module, "nextion") == 0) {
+        const char *url = NULL;
+        const char *type = NULL;
+        if (!ota_nextion_url(root, &url, &type)) {
+            ESP_LOGW(TAG, "OTA: Nextion URL not found in manifest");
+            gw_mqtt_publish_ota_status("gateway", 0, "failed", "Nextion URL tidak ditemukan");
+            cJSON_Delete(root);
+            return;
+        }
+        ESP_LOGW(TAG, "OTA: Nextion url=%s type=%s", url, type ? type : "?");
+
+        // target="gateway" -> integrated gateway LCD (handled internally, not via ESP-NOW)
+        // target="lcd" or "all" -> LCD pure devices via ESP-NOW
+        if (target && (strcmp(target, "lcd") == 0 || strcmp(target, "all") == 0)) {
+            // Send to all LCD pure nodes (node_id > 0, role = lcd)
+            for (int i = 0; i < gw_node_count(); i++) {
+                node_entry_t *n = gw_node_at(i);
+                if (!n || !n->active) continue;
+                if (strcmp(n->role, "lcd") != 0) continue;
+                if (n->node_id <= 0) continue;  // Skip integrated gateway LCD (node_id=0)
+
+                cJSON *cmd = cJSON_CreateObject();
+                if (!cmd) continue;
+                json_put_string(cmd, "type", "cmd");
+                json_put_string(cmd, "from", "gw");
+                json_put_string(cmd, "to", n->role);
+                json_put_number(cmd, "id", n->node_id);
+                json_put_string(cmd, "cmd", "nextion_ota");
+                json_put_string(cmd, "url", url);
+                if (type) json_put_string(cmd, "nextion_type", type);
+
+                ESP_LOGW(TAG, "OTA: Sending nextion to LCD node=%d", n->node_id);
+                if (gw_protocol_send_json_with_ack(n->mac, cmd)) sent++;
+                cJSON_Delete(cmd);
+            }
+        }
+
+        if (target && strcmp(target, "gateway") == 0) {
+            // For integrated gateway LCD, call lcd_logic directly
+            ESP_LOGW(TAG, "OTA: Nextion gateway target - triggering integrated LCD");
+            lcd_logic_trigger_nextion_ota(url, type);
+            sent++;
+        }
+
+        char status_msg[64];
+        snprintf(status_msg, sizeof(status_msg), "Nextion OTA dikirim ke %d LCD", sent);
+        gw_mqtt_publish_ota_status("gateway", 0, sent > 0 ? "nextion_sent" : "no_lcd", status_msg);
+        ESP_LOGW(TAG, "OTA: Nextion sent=%d", sent);
+        cJSON_Delete(root);
+        return;
+    }
+
+    // ============================================================
+    // Handle Firmware OTA (gateway, relay, dimmer, lcd)
+    // ============================================================
 
     for (int i = 0; i < gw_node_count(); i++) {
         node_entry_t *n = gw_node_at(i);
         if (!n || !n->active) continue;
-
-        if (strcmp(module, "nextion") == 0) {
-            if (strcmp(n->role, "lcd") != 0) continue;
-            const char *url = NULL;
-            const char *type = NULL;
-            if (!ota_nextion_url(root, &url, &type)) continue;
-            int target_node = ota_nextion_target_node(root);
-            if (target_node <= 0) continue;
-
-            cJSON *cmd = cJSON_CreateObject();
-            if (!cmd) continue;
-            json_put_string(cmd, "type", "cmd");
-            json_put_string(cmd, "from", "gw");
-            json_put_string(cmd, "to", n->role);
-            json_put_number(cmd, "id", target_node);
-            json_put_string(cmd, "cmd", "nextion_ota");
-            json_put_string(cmd, "module", "nextion");
-            json_put_string(cmd, "url", url);
-            if (type) json_put_string(cmd, "nextion_type", type);
-
-            if (gw_protocol_send_json_with_ack(n->mac, cmd)) sent++;
-            cJSON_Delete(cmd);
-            continue;
-        }
 
         if (!ota_target_matches_node(root, n->role, n->node_id)) continue;
         if (strcmp(module, "all") != 0 && strcmp(module, n->role) != 0) continue;
@@ -725,6 +874,8 @@ static void handle_mqtt_ota_start(const char *payload) {
         const char *url = NULL;
         const char *sha = NULL;
         if (!ota_firmware_for_role(root, n->role, &url, &sha)) continue;
+
+        ESP_LOGW(TAG, "OTA: Forwarding firmware to %s:%d", n->role, n->node_id);
 
         cJSON *cmd = cJSON_CreateObject();
         if (!cmd) continue;
@@ -747,7 +898,13 @@ static void handle_mqtt_ota_start(const char *payload) {
 
     gw_mqtt_publish_ota_status("gateway", 0, "nodes_notified", sent > 0 ? "Manifest OTA dikirim ke node aktif" : "Tidak ada node target aktif");
 
+    ESP_LOGW(TAG, "OTA: nodes_notified sent=%d", sent);
+    ESP_LOGW(TAG, "OTA: checking gateway OTA conditions...");
+    ESP_LOGW(TAG, "OTA: ota_module_includes_gateway=%d", ota_module_includes_gateway(root));
+    ESP_LOGW(TAG, "OTA: ota_target_includes_gateway=%d", ota_target_includes_gateway(root));
+
     if (ota_module_includes_gateway(root) && ota_target_includes_gateway(root)) {
+        ESP_LOGW(TAG, "OTA: Creating gateway OTA task...");
         gateway_ota_task_arg_t *task_arg = calloc(1, sizeof(*task_arg));
         if (!task_arg) {
             gw_mqtt_publish_ota_status("gateway", 0, "failed", "Memori task OTA gateway tidak cukup");
@@ -755,15 +912,26 @@ static void handle_mqtt_ota_start(const char *payload) {
             return;
         }
         task_arg->manifest = root;
-        task_arg->delay_ms = 10000 + (sent * 750);
-        if (xTaskCreate(gateway_ota_delayed_task, "gw_ota_delay", 4096, task_arg, 4, NULL) != pdPASS) {
-            gw_mqtt_publish_ota_status("gateway", 0, "failed", "Task OTA gateway gagal dibuat");
+        task_arg->delay_ms = 100 + (sent * 50);  // Minimal delay, just for task scheduling
+        ESP_LOGW(TAG, "OTA: delay_ms=%lu", (unsigned long)task_arg->delay_ms);
+
+        // Create task with sufficient stack and run directly (no delayed task)
+        // Just call OTA directly - the ota_task handles everything
+        ESP_LOGW(TAG, "OTA: Calling digitels_ota_start_from_json directly...");
+        bool started = digitels_ota_start_from_json(root);
+        if (!started) {
+            gw_mqtt_publish_ota_status("gateway", 0, "failed", "OTA start gagal");
             cJSON_Delete(root);
+            free(task_arg);
+        } else {
+            ESP_LOGW(TAG, "OTA: digitels_ota_start_from_json returned success");
+            // Don't delete root - OTA task will do it
             free(task_arg);
         }
         return;
     }
 
+    ESP_LOGW(TAG, "OTA: Gateway OTA skipped - conditions not met");
     cJSON_Delete(root);
 }
 
@@ -775,6 +943,8 @@ static void handle_mqtt_room_name(const char *payload) {
 
     char room_name[64];
     room_name[0] = '\0';
+    char new_base_topic[128];
+    new_base_topic[0] = '\0';
 
     cJSON *root = cJSON_Parse(payload);
     if (root) {
@@ -791,6 +961,13 @@ static void handle_mqtt_room_name(const char *payload) {
                 strncpy(room_name, jname->valuestring, sizeof(room_name) - 1);
                 room_name[sizeof(room_name) - 1] = '\0';
             }
+
+            // Extract base_topic if provided (format: wrart/1205 or wrart/3308)
+            cJSON *jbase = cJSON_GetObjectItem(root, "base_topic");
+            if (cJSON_IsString(jbase) && jbase->valuestring && jbase->valuestring[0] != '\0') {
+                strncpy(new_base_topic, jbase->valuestring, sizeof(new_base_topic) - 1);
+                new_base_topic[sizeof(new_base_topic) - 1] = '\0';
+            }
         }
         cJSON_Delete(root);
     }
@@ -801,9 +978,16 @@ static void handle_mqtt_room_name(const char *payload) {
     }
 
     gw_store_save_room_name(room_name);
-    // Clear base_topic so mqtt_base_topic() regenerates it from new room_name
-    gw_store_clear_base_topic();
-    ESP_LOGD(TAG, "Room name updated to: %s", room_name);
+
+    // Save base_topic if provided, otherwise clear so it regenerates from room_name
+    if (new_base_topic[0] != '\0') {
+        gw_store_save_base_topic(new_base_topic);
+        ESP_LOGD(TAG, "Room name updated to: %s, base_topic: %s", room_name, new_base_topic);
+    } else {
+        gw_store_clear_base_topic();
+        ESP_LOGD(TAG, "Room name updated to: %s", room_name);
+    }
+
     mqtt_subscribe_room_topics();
     mqtt_publish_room_name_state(room_name);
     if (strcmp(old_base, MQTT_LEGACY_BASE_TOPIC) == 0) {
@@ -1158,6 +1342,18 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
             gw_mqtt_publish_lamp_catalog();
             mqtt_publish_gateway_heartbeat();
 
+            // Check if there was an OTA command that completed (cmd_id saved in NVS before reboot)
+            const char *saved_cmd_id = digitels_ota_get_last_cmd_id();
+            if (saved_cmd_id && saved_cmd_id[0] != '\0') {
+                // This is a post-OTA reboot - publish online with cmd_id to indicate completion
+                gw_mqtt_publish_ota_online_with_cmd_id(saved_cmd_id);
+                // Note: We don't erase cmd_id from NVS - next OTA will overwrite it
+                ESP_LOGI(TAG, "Published OTA completion status with cmd_id: %s", saved_cmd_id);
+            } else {
+                // Normal boot - publish regular online status
+                gw_mqtt_publish_ota_status("gateway", 0, "online", "Gateway online");
+            }
+
             if (!s_heartbeat_started) {
                 s_heartbeat_started = true;
                 ESP_LOGW(TAG, "Starting heartbeat task...");
@@ -1170,8 +1366,19 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
             s_mqtt_connected = false;
             s_mqtt_started = false;  // Mark as not started so start() can be called again
             s_last_mqtt_disconnect_time = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
-            ESP_LOGW(TAG, "MQTT disconnected, requesting reconnect...");
+            ESP_LOGW(TAG, "MQTT disconnected");
+
+            // If OTA download is in progress, DON'T request reconnect
+            // The OTA process needs stable WiFi and will handle MQTT restart itself
+            // Only request reconnect if download is complete (cleanup phase) or no OTA at all
+            if (digitels_ota_is_running() && !digitels_ota_is_download_complete()) {
+                ESP_LOGW(TAG, "OTA download in progress, skipping MQTT reconnect to preserve WiFi stability");
+                s_mqtt_reconnect_requested = false;
+                break;
+            }
+
             // Request MQTT reconnect via task (non-blocking)
+            ESP_LOGW(TAG, "Requesting MQTT reconnect...");
             s_mqtt_reconnect_requested = true;
             if (s_mqtt_reconnect_task != NULL) {
                 xTaskNotifyGive(s_mqtt_reconnect_task);
@@ -1245,7 +1452,7 @@ void gw_mqtt_init(void) {
         .node_id = 0,
         .status_cb = gateway_ota_status_cb,
     };
-    digitels_ota_init(&ota_ctx);
+    digitels_ota_gateway_init(&ota_ctx);
 
     // Create MQTT reconnect task for robust reconnection handling
     xTaskCreate(mqtt_reconnect_task, "mqtt_reconnect", 4096, NULL, 2, &s_mqtt_reconnect_task);
@@ -1306,7 +1513,14 @@ static void mqtt_reconnect_task(void *arg) {
         vTaskDelay(pdMS_TO_TICKS(delay_ms));
 
         // Check if still disconnected, request another reconnect if needed
+        // IMPORTANT: During active OTA download, do NOT attempt reconnection
+        // because we want to keep the WiFi connection stable for the download
         if (!s_mqtt_connected && !s_mqtt_reconnect_requested && s_mqtt_started) {
+            if (digitels_ota_is_running() && !digitels_ota_is_download_complete()) {
+                ESP_LOGW(TAG, "OTA download in progress, not auto-reconnecting to preserve WiFi stability");
+                vTaskDelay(pdMS_TO_TICKS(10000));  // Wait 10 seconds before checking again
+                continue;
+            }
             s_mqtt_reconnect_requested = true;
             xTaskNotifyGive(s_mqtt_reconnect_task);
         }
@@ -1319,6 +1533,63 @@ void gw_mqtt_start(void) {
         s_mqtt_started = true;
         s_mqtt_start_requested = true;
         ESP_LOGI(TAG, "MQTT client started");
+    }
+}
+
+void gw_mqtt_stop(void) {
+    if (s_mqtt) {
+        if (s_mqtt_started) {
+            esp_mqtt_client_stop(s_mqtt);
+            s_mqtt_started = false;
+        }
+        s_mqtt_connected = false;
+        ESP_LOGI(TAG, "MQTT client stopped");
+    }
+}
+
+void gw_mqtt_restart(void) {
+    ESP_LOGI(TAG, "MQTT restart requested");
+
+    // Stop MQTT if running
+    if (s_mqtt_started) {
+        esp_mqtt_client_stop(s_mqtt);
+        vTaskDelay(pdMS_TO_TICKS(200));  // Wait for clean stop
+        s_mqtt_started = false;
+        s_mqtt_connected = false;
+    }
+
+    // Destroy old client and create new one
+    if (s_mqtt) {
+        esp_mqtt_client_destroy(s_mqtt);
+        s_mqtt = NULL;
+    }
+
+    // Small delay
+    vTaskDelay(pdMS_TO_TICKS(100));
+
+    // Create new MQTT client
+    ESP_LOGI(TAG, "Creating new MQTT client with URI: %s", MQTT_URI);
+
+    esp_mqtt_client_config_t mqtt_cfg = {
+        .broker.address.uri = MQTT_URI,
+    };
+
+    s_mqtt = esp_mqtt_client_init(&mqtt_cfg);
+    if (s_mqtt == NULL) {
+        ESP_LOGE(TAG, "Failed to create MQTT client");
+        return;
+    }
+
+    // Register event handler
+    esp_mqtt_client_register_event(s_mqtt, ESP_EVENT_ANY_ID, mqtt_event_handler, NULL);
+
+    // Start MQTT
+    esp_err_t err = esp_mqtt_client_start(s_mqtt);
+    if (err == ESP_OK) {
+        s_mqtt_started = true;
+        ESP_LOGI(TAG, "MQTT client restarted successfully");
+    } else {
+        ESP_LOGW(TAG, "Failed to start MQTT client: %s", esp_err_to_name(err));
     }
 }
 

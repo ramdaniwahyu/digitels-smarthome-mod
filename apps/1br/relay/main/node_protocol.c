@@ -534,7 +534,7 @@ void node_protocol_init(void) {
         .node_id = node_id(),
         .status_cb = publish_ota_status,
     };
-    digitels_ota_init(&ota_ctx);
+    digitels_ota_gateway_init(&ota_ctx);
 }
 
 void node_protocol_start(void) {

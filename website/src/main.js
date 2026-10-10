@@ -110,6 +110,8 @@ const defaultState = {
   connection: "offline",
   pbStatus: "local",
   pbMessage: "JSON lokal",
+  backendServer: "192.168.55.6",  // Your computer's local IP on Mi TV network
+  backendPort: 3001,
   selectedRoomId: "",
   brokerUrl: DEFAULT_BROKER_URL,
   rooms: [],
@@ -138,14 +140,21 @@ const defaultState = {
   commandAcks: {},
   lastHeartbeat: null,
   lastOtaStatus: null,
+  pendingOtaCmdId: null,  // Track pending OTA command ID for completion detection
   lastMappingResponse: null,
   otaUrls: {
     gateway: "",
-    dimmer: "",
-    relay: "",
     lcd: "",
-    nextion_a: "",
-    nextion_b: "",
+    nextion_gateway: "",
+    nextion_pure: "",
+  },
+  uploadedFirmwares: {}, // Store uploaded firmware info from PocketBase
+  mqttStats: {
+    messagesReceived: 0,
+    lastMessageAge: null,
+    lastOtaMessageAge: null,
+    connected: false,
+    lastError: null,
   },
   roomPresence: {},
   roomLampStates: {}, // Store lamp states per room: { roomId: { lampId: { value, name, alias } } }
@@ -250,12 +259,23 @@ function escapeHtml(value) {
     .replaceAll("'", "&#39;");
 }
 
+// Format bytes to human readable string
+function formatBytes(bytes) {
+  if (!bytes || bytes === 0) return '0 B';
+  const k = 1024;
+  const sizes = ['B', 'KB', 'MB', 'GB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+}
+
 function normalizeBrokerState(nextState) {
   const lamps = mergeLampState(nextState.lamps);
   const rooms = Array.isArray(nextState.rooms) ? nextState.rooms.filter((room) => !isLegacyDefaultRoom(room)) : [];
   return {
     ...nextState,
     brokerUrl: normalizeBrokerUrl(nextState.brokerUrl),
+    backendServer: nextState.backendServer || defaultState.backendServer,
+    backendPort: Number(nextState.backendPort) || defaultState.backendPort,
     rooms: rooms.map((room) => ({
       ...room,
       broker_url: normalizeBrokerUrl(room.broker_url),
@@ -278,6 +298,7 @@ function normalizeBrokerState(nextState) {
       ...defaultState.otaUrls,
       ...(nextState.otaUrls ?? {}),
     },
+    uploadedFirmwares: nextState.uploadedFirmwares ?? {},
     roomPresence: nextState.roomPresence ?? {},
     landingContent: normalizeLandingContent(nextState.landingContent),
     electricityRooms: normalizeElectricityRooms(nextState.electricityRooms),
@@ -764,6 +785,12 @@ function applyBackendState(data = {}, options = {}) {
   if (data.electricityRooms) state.electricityRooms = normalizeElectricityRooms(data.electricityRooms);
   if (Array.isArray(data.lampMappings)) state.lampMappings = data.lampMappings;
   if (Array.isArray(data.allLampMappings)) state.allLampMappings = data.allLampMappings;
+  if (data.mqttStats) {
+    state.mqttStats = {
+      ...state.mqttStats,
+      ...data.mqttStats,
+    };
+  }
   saveState();
 }
 
@@ -853,18 +880,247 @@ async function syncStateFromBackend(options = {}) {
   const background = options.background !== false;
   try {
     const backendState = await apiRequest("/state");
+    const prevOtaStatus = state.lastOtaStatus?.status;
+    const prevOtaCmdId = state.lastOtaStatus?.cmd_id;
+    const prevOtaProgress = state.lastOtaStatus?.progress;
     applyBackendState(backendState, { liveOnly: background });
+
+    const newStatus = state.lastOtaStatus?.status;
+    const newProgress = state.lastOtaStatus?.progress;
+
+    // Manage OTA card active state
+    const otaCard = document.querySelector('.ota-card');
+    if (otaCard) {
+      if (isOtaActive(newStatus)) {
+        otaCard.classList.add('active');
+      } else {
+        otaCard.classList.remove('active');
+      }
+    }
+
+    // Trigger animation on significant OTA status change
+    const statusKey = `${state.lastOtaStatus?.role}-${newStatus}-${newProgress}`;
+    if (statusKey !== lastOtaStatusKey && (newStatus !== prevOtaStatus || newProgress !== prevOtaProgress)) {
+      triggerOtaAnimation(newStatus);
+      lastOtaStatusKey = statusKey;
+    }
+
+    // Check if this is OTA completion (online status with matching cmd_id)
+    if (state.pendingOtaCmdId && state.lastOtaStatus?.status === 'online' && state.lastOtaStatus?.cmd_id === state.pendingOtaCmdId) {
+      // This is the post-OTA reboot confirmation
+      addLog("ota", "OTA SELESAI ✅", `cmd_id: ${state.pendingOtaCmdId} - Firmware berhasil di-update`);
+      state.pendingOtaCmdId = null;  // Clear pending OTA
+      // Remove active state after completion
+      if (otaCard) otaCard.classList.remove('active');
+    }
+
+    // Auto-render OTA page when OTA status changes
+    if (state.view === "ota" && (state.lastOtaStatus?.status !== prevOtaStatus || state.lastOtaStatus?.cmd_id !== prevOtaCmdId)) {
+      render();
+    }
+
     if (background && typeof updateProvisioningGatewayDom === "function") updateProvisioningGatewayDom();
   } catch (error) {
     if (error.message === "unauthorized") {
       authToken = "";
       sessionStorage.removeItem(AUTH_STORAGE_KEY);
       state.loggedIn = false;
-      state.view = "login";
-      render();
+      navigateTo("login");
       return;
     }
     addLog("backend-error", "Gagal sinkron backend", error.message);
+  }
+}
+
+// Poll OTA status via HTTP (separate from MQTT)
+let otaHttpPollTimer = null;
+let lastOtaStatusKey = null; // Track last status for change detection
+
+// Active OTA statuses that should show animation
+const OTA_ACTIVE_STATUSES = ['received', 'wifi_connecting', 'checking', 'downloading', 'installing', 'nextion_started', 'nextion_progress', 'rebooting'];
+
+// Check if status is an active OTA status
+function isOtaActive(status) {
+  return OTA_ACTIVE_STATUSES.includes(status);
+}
+
+// Check if status is a terminal status (success/failure)
+function isOtaTerminal(status) {
+  return ['online', 'success', 'downloaded', 'failed', 'skipped', 'rejected'].includes(status);
+}
+
+// Trigger OTA animation based on status
+function triggerOtaAnimation(status) {
+  if (typeof document === 'undefined') return;
+
+  // Only trigger for active or terminal statuses
+  if (!status || (!isOtaActive(status) && !isOtaTerminal(status))) return;
+
+  // Remove any existing flash
+  const existingFlash = document.querySelector('.ota-flash');
+  if (existingFlash) existingFlash.remove();
+
+  // Add flash effect only for terminal statuses
+  if (isOtaTerminal(status)) {
+    const flash = document.createElement('div');
+    flash.className = 'ota-flash active';
+    document.body.appendChild(flash);
+    setTimeout(() => flash.remove(), 500);
+  }
+
+  // Update OTA card animation state
+  const otaCard = document.querySelector('.ota-card');
+  if (otaCard) {
+    // Remove all animation states
+    otaCard.classList.remove('active', 'success', 'error');
+
+    if (status === 'online' || status === 'success' || status === 'downloaded') {
+      otaCard.classList.add('success');
+      playOtaSound('success');
+      showOtaToast('success', 'OTA Berhasil! Firmware berhasil di-update.');
+    } else if (status?.includes('failed') || status === 'rejected') {
+      otaCard.classList.add('error');
+      playOtaSound('error');
+      showOtaToast('error', 'OTA Gagal! ' + (status || 'Unknown error'));
+    } else if (isOtaActive(status)) {
+      otaCard.classList.add('active');
+      if (status === 'rebooting') {
+        showOtaToast('info', 'Device rebooting...');
+      }
+    }
+  }
+}
+
+// Play OTA sound feedback
+function playOtaSound(type) {
+  try {
+    const audioContext = new (window.AudioContext || window.webkitAudioContext)();
+    const oscillator = audioContext.createOscillator();
+    const gainNode = audioContext.createGain();
+
+    oscillator.connect(gainNode);
+    gainNode.connect(audioContext.destination);
+
+    if (type === 'success') {
+      // Success chime: two ascending tones
+      oscillator.frequency.setValueAtTime(523.25, audioContext.currentTime); // C5
+      oscillator.frequency.setValueAtTime(659.25, audioContext.currentTime + 0.1); // E5
+      oscillator.frequency.setValueAtTime(783.99, audioContext.currentTime + 0.2); // G5
+      gainNode.gain.setValueAtTime(0.3, audioContext.currentTime);
+      gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.4);
+      oscillator.start(audioContext.currentTime);
+      oscillator.stop(audioContext.currentTime + 0.4);
+    } else if (type === 'error') {
+      // Error tone: descending
+      oscillator.frequency.setValueAtTime(440, audioContext.currentTime);
+      oscillator.frequency.setValueAtTime(330, audioContext.currentTime + 0.15);
+      gainNode.gain.setValueAtTime(0.3, audioContext.currentTime);
+      gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.3);
+      oscillator.start(audioContext.currentTime);
+      oscillator.stop(audioContext.currentTime + 0.3);
+    }
+  } catch (e) {
+    // Silently ignore audio errors
+  }
+}
+
+// Show floating toast notification for OTA
+function showOtaToast(type, message) {
+  if (typeof document === 'undefined') return;
+
+  // Remove existing toast
+  const existingToast = document.querySelector('.ota-toast');
+  if (existingToast) existingToast.remove();
+
+  const toast = document.createElement('div');
+  toast.className = `ota-toast ota-toast-${type}`;
+
+  const icons = {
+    success: '✅',
+    error: '❌',
+    info: 'ℹ️',
+    progress: '⏳'
+  };
+
+  toast.innerHTML = `
+    <span class="ota-toast-icon">${icons[type] || icons.info}</span>
+    <span class="ota-toast-message">${message}</span>
+    <button class="ota-toast-close" onclick="this.parentElement.remove()">×</button>
+  `;
+
+  document.body.appendChild(toast);
+
+  // Auto remove after delay
+  if (type === 'success' || type === 'error') {
+    setTimeout(() => {
+      if (toast.parentElement) {
+        toast.classList.add('fade-out');
+        setTimeout(() => toast.remove(), 300);
+      }
+    }, 5000);
+  }
+}
+
+async function pollOtaHttpStatus() {
+  if (!authToken) return;
+  try {
+    const resp = await apiRequest("/ota/status");
+    if (resp.status) {
+      // Check if this is a new update
+      const existingStatus = state.lastOtaStatus;
+      const isNew = !existingStatus ||
+                    resp.status.status !== existingStatus.status ||
+                    resp.status.received_at !== existingStatus.received_at;
+
+      if (isNew) {
+        const prevStatus = state.lastOtaStatus?.status;
+        const statusKey = `${resp.status.role}-${resp.status.status}-${resp.status.progress}`;
+
+        // Trigger animation on status change
+        if (statusKey !== lastOtaStatusKey) {
+          triggerOtaAnimation(resp.status.status);
+          lastOtaStatusKey = statusKey;
+        }
+
+        state.lastOtaStatus = resp.status;
+        // Also update the source indicator
+        if (resp.status.source !== 'http') {
+          state.lastOtaStatus.source = 'http-poll';
+        }
+
+        // Check if this is OTA completion (online status with matching cmd_id)
+        if (state.pendingOtaCmdId && resp.status.status === 'online' && resp.status.cmd_id === state.pendingOtaCmdId) {
+          // This is the post-OTA reboot confirmation
+          addLog("ota", "OTA SELESAI ✅", `cmd_id: ${state.pendingOtaCmdId} - Firmware berhasil di-update`);
+          state.pendingOtaCmdId = null;  // Clear pending OTA
+        }
+
+        // Log if there's an OTA status change
+        if (resp.status.status && resp.status.status !== prevStatus) {
+          addLog("ota-http", `OTA HTTP: ${resp.status.status}`, resp.status.message || '');
+        }
+
+        // Re-render if on OTA page
+        if (state.view === "ota") {
+          render();
+        }
+      }
+    }
+  } catch (err) {
+    // Silently ignore HTTP poll errors - MQTT is the primary source
+  }
+}
+
+function startOtaHttpPolling() {
+  if (otaHttpPollTimer) return;
+  // Poll every 1 second for fast OTA updates
+  otaHttpPollTimer = setInterval(pollOtaHttpStatus, 1000);
+}
+
+function stopOtaHttpPolling() {
+  if (otaHttpPollTimer) {
+    clearInterval(otaHttpPollTimer);
+    otaHttpPollTimer = null;
   }
 }
 
@@ -1120,6 +1376,9 @@ function startBackendPolling() {
     updateHeartbeatDisplay();
     heartbeatDisplayTimer = setInterval(updateHeartbeatDisplay, 100);
   }
+
+  // Start OTA HTTP polling for status updates via HTTP
+  startOtaHttpPolling();
 }
 
 function stopBackendPolling() {
@@ -1130,6 +1389,22 @@ function stopBackendPolling() {
   if (heartbeatDisplayTimer) {
     clearInterval(heartbeatDisplayTimer);
     heartbeatDisplayTimer = null;
+  }
+  // Stop OTA HTTP polling
+  stopOtaHttpPolling();
+}
+
+async function reconnectMqtt() {
+  addLog("mqtt", "Reconnecting MQTT...", "");
+  try {
+    const result = await apiRequest("/mqtt/toggle", { method: "POST" });
+    if (result.connection) {
+      state.connection = result.connection;
+      addLog("mqtt", "MQTT reconnected", result.connection);
+    }
+    await syncStateFromBackend({ background: false });
+  } catch (err) {
+    addLog("mqtt-error", "Failed to reconnect", err.message);
   }
 }
 
@@ -1199,7 +1474,7 @@ async function updateRoomFromForm() {
   if (!currentRoom) return;
   const slug = roomSlug(data.room_name);
   const roomId = data.room_id || currentRoom.room_id || slug;
-  const baseTopic = `wrart/${roomSlug(roomId)}`;
+  const baseTopic = `wrart/${roomId.toLowerCase()}`;
   const room = {
     ...currentRoom,
     site_id: "wrart",
@@ -1220,6 +1495,8 @@ async function updateRoomFromForm() {
   saveState();
   render();
   await saveRoomToBackend(room);
+  // Also notify gateway about the room name and base_topic update
+  publish("cmd/gateway/room", { name: room.room_name, base_topic: room.base_topic });
 }
 
 async function saveRoomToBackend(room = activeRoom()) {
@@ -1229,16 +1506,17 @@ async function saveRoomToBackend(room = activeRoom()) {
     applyBackendState(await apiRequest("/config", {
       method: "POST",
       body: JSON.stringify({
-      room_name: room.room_name,
-      room_slug: room.room_slug,
-      site_id: room.site_id,
-      floor_id: room.floor_id,
-      room_id: room.room_id,
-      aes_key: room.aes_key,
-      broker_url: room.broker_url,
-      lamp_count: room.lamp_count,
-      group_count: room.group_count,
-    }),
+        room_name: room.room_name,
+        room_slug: room.room_slug,
+        site_id: room.site_id,
+        floor_id: room.floor_id,
+        room_id: room.room_id,
+        base_topic: room.base_topic,
+        aes_key: room.aes_key,
+        broker_url: room.broker_url,
+        lamp_count: room.lamp_count,
+        group_count: room.group_count,
+      }),
     }));
     state.pbStatus = "synced";
     addLog("backend", "Room saved to backend", room.room_name);
@@ -1801,29 +2079,71 @@ async function uploadFirmwareFile(role, version, file) {
       file_base64: await fileToBase64(file),
     }),
   });
+  // Store firmware URL for OTA
   state.otaUrls = {
     ...defaultState.otaUrls,
     ...(state.otaUrls ?? {}),
     [result.role]: result.url,
   };
+  // Store full firmware info for display
+  state.uploadedFirmwares = {
+    ...(state.uploadedFirmwares ?? {}),
+    [result.role]: {
+      role: result.role,
+      version: result.version || version,
+      file_name: result.file || file.name,
+      url: result.url,
+      uploaded_at: new Date().toISOString(),
+    },
+  };
   return result;
 }
 
-async function uploadNextionTft(role) {
-  const input = document.querySelector(`[data-nextion-file="${role}"]`);
+async function loadFirmwares() {
+  try {
+    const data = await apiRequest("/firmwares");
+    const firmwares = Array.isArray(data) ? data : (data.firmwares || []);
+    if (firmwares.length > 0) {
+      // Convert array to object keyed by role
+      const fwMap = {};
+      for (const fw of firmwares) {
+        // Keep only the latest version for each role
+        if (!fwMap[fw.role] || new Date(fw.created) > new Date(fwMap[fw.role].uploaded_at)) {
+          fwMap[fw.role] = {
+            role: fw.role,
+            version: fw.version,
+            file_name: fw.file_name,
+            url: fw.url,
+            uploaded_at: fw.created,
+          };
+        }
+      }
+      state.uploadedFirmwares = fwMap;
+    }
+  } catch (error) {
+    console.log("Could not load firmwares:", error.message);
+  }
+}
+
+async function uploadNextionTft(slot) {
+  const input = document.querySelector(`[data-nextion-file="nextion"][data-slot="${slot}"]`);
   const file = input?.files?.[0];
   if (!file) {
-    addLog("ota-error", "Pilih file .tft terlebih dahulu", role);
+    addLog("ota-error", `Pilih file .tft untuk slot ${slot} terlebih dahulu`, "");
     render();
     return;
   }
+  // Extract version from filename (e.g., "nextion_v1.0.tft" -> "1.0")
+  const versionMatch = file.name.match(/[_\-]v?(\d+[\d.]*)/i);
+  const version = versionMatch ? versionMatch[1] : file.name.replace(/\.tft$/i, "").replace(/[_\-]/g, ".");
+  const role = `nextion_${slot}`;
   try {
-    const result = await uploadFirmwareFile(role, "nextion", file);
-    addLog("firmware", "Nextion TFT uploaded", `${role}: ${result.url}`);
+    const result = await uploadFirmwareFile(role, version, file);
+    addLog("firmware", `Nextion TFT (${slot}) uploaded`, result.url);
     saveState();
     render();
   } catch (error) {
-    addLog("firmware-error", "Upload TFT gagal", error.message);
+    addLog("firmware-error", `Upload TFT (${slot}) gagal`, error.message);
     render();
   }
 }
@@ -1939,6 +2259,7 @@ function renderLanding() {
               <button class="nav-link" data-view="electricity">Electricity</button>
               <button class="nav-link" data-view="tus-database">Database</button>
             </div>
+            <button class="btn-primary btn-sm" data-login>${icon("login")}Login</button>
           </div>
 
           <div class="md:hidden flex items-center gap-3">
@@ -1954,6 +2275,8 @@ function renderLanding() {
             <div class="mt-4">${dashboardButton}</div>
         </div>
       </nav>
+
+      <!-- Hero Slider Section -->
       <section id="home" class="landing-hero">
         <div class="landing-slider" aria-hidden="true">
           ${landing.slides.map((slide, index) => `<img class="landing-slide landing-slide-${index + 1}" src="${escapeHtml(slide.image)}" alt="">`).join("")}
@@ -1968,10 +2291,21 @@ function renderLanding() {
         </div>
       </section>
 
+      <!-- Schedule Section -->
       <section id="schedule" class="landing-section landing-schedule">
         <div class="landing-section-head">
           <p class="label">Jadwal Operasional</p>
           <h2>${escapeHtml(landing.schedule.title)}</h2>
+          <p>${escapeHtml(landing.schedule.text)}</p>
+        </div>
+        ${landing.schedule.image ? `<img class="schedule-image" src="${escapeHtml(landing.schedule.image)}" alt="Jadwal">` : ""}
+      </section>
+
+      <!-- Overhandle / Handover Section -->
+      <section id="overhandle" class="landing-section landing-overhandle">
+        <div class="landing-section-head">
+          <p class="label">Overhandle / Handover</p>
+          <h2>Informasi shift dan handover</h2>
         </div>
         <div class="handover-list clean">
           ${visibleHandovers.map(({ time, title, text }) => `
@@ -1985,7 +2319,6 @@ function renderLanding() {
           `).join("")}
           ${hiddenHandoverCount ? `<div class="handover-hidden-note">+${hiddenHandoverCount} informasi lain</div>` : ""}
         </div>
-        ${landing.schedule.image ? `<img class="schedule-image" src="${escapeHtml(landing.schedule.image)}" alt="Jadwal">` : ""}
       </section>
 
       <footer class="landing-footer">
@@ -2773,94 +3106,760 @@ function renderRoomTargetSelector(label = "Pilih Room untuk Subscribe/Publish", 
   `;
 }
 
+// Helper function to format OTA message for display
+function formatOtaMessage(ota) {
+  if (!ota.message) return '-';
+
+  const msg = ota.message;
+
+  // Status-based messages (Indonesian)
+  const statusMessages = {
+    'queued': 'OTA masuk antrian...',
+    'busy': 'OTA sedang berjalan - tunggu selesai',
+    'nodes_notified': 'OTA command dikirim ke node target',
+    'rejected': 'OTA command ditolak - format tidak valid',
+    'started': 'OTA dimulai - menghubungkan ke WiFi...',
+    'wifi_connecting': 'Menyambungkan ke WiFi...',
+    'wifi_connected': 'WiFi tersambung - download firmware',
+    'wifi_failed': 'WiFi gagal tersambung - cek SSID/password',
+    'downloading': 'Download firmware...',
+    'download_failed': 'Download firmware gagal',
+    'flashing': 'Flash firmware ke ESP32...',
+    'flash_failed': 'Flash firmware gagal',
+    'rebooting': 'Reboot device...',
+    'online': 'Device online - update berhasil!',
+    'success': 'Update berhasil!',
+    'done': 'Update selesai!',
+    'skipped': 'Sudah menggunakan versi terbaru - tidak perlu update',
+    'failed': 'OTA gagal',
+    'retrying': 'Mencoba lagi...',
+    // Nextion OTA messages
+    'nextion_started': 'Download TFT ke LCD...',
+    'nextion_progress': 'Upload TFT ke Nextion...',
+    'nextion_done': 'Nextion TFT update selesai!',
+    'nextion_failed': 'Nextion TFT update gagal',
+    'nextion_busy': 'Nextion OTA sedang berjalan',
+  };
+
+  if (statusMessages[ota.status]) {
+    return statusMessages[ota.status];
+  }
+
+  // If downloading status, append progress percentage if available
+  if (ota.status === 'downloading' && ota.progress !== undefined && ota.progress !== null) {
+    return `${msg} ${ota.progress}%`;
+  }
+
+  // If message contains version info, format nicely
+  if (msg.includes('->') || msg.includes('Sukses')) {
+    const parts = msg.split(/->|\s+/);
+    if (parts.length >= 2) {
+      return `Update firmware ${msg}`;
+    }
+  }
+
+  return msg;
+}
+
+// Helper function to format OTA error for display
+function formatOtaError(ota) {
+  const msg = ota.message || '';
+  const err = ota.err || '';
+
+  // Common ESP32 OTA errors
+  const errorMap = {
+    'ESP_ERR_OTA_VALIDATE_FAILED': 'Firmware tidak valid - checksum gagal',
+    'ESP_ERR_OTA_PARTITION_CONFLICT': 'Partition conflict - reboot device',
+    'ESP_ERR_OTA_SELECT_NEW_PARTITION': 'Partition error - factory reset diperlukan',
+    'ESP_FAIL': 'Download gagal - server tidak responsif',
+    'ESP_ERR_INVALID_SIZE': 'Ukuran firmware tidak sesuai',
+    'ERR_CONNECTION_REFUSED': 'Server menolak koneksi',
+    'ERR_CONNECTION_TIMED_OUT': 'Koneksi timeout - server tidak reachable',
+    'ERR_NAME_NOT_RESOLVED': 'DNS error - hostname tidak ditemukan',
+  };
+
+  // Check for known errors
+  for (const [key, value] of Object.entries(errorMap)) {
+    if (msg.includes(key) || err.includes(key)) {
+      return value;
+    }
+  }
+
+  // Extract URL or specific error
+  if (msg.includes('http')) {
+    const urlMatch = msg.match(/https?:\/\/[^\s]+/);
+    if (urlMatch) {
+      return `URL: ${urlMatch[0]}`;
+    }
+  }
+
+  // Generic error
+  if (msg.includes('gagal') || msg.includes('failed') || msg.includes('error')) {
+    return msg;
+  }
+
+  return 'Error tidak dikenal - cek serial log device';
+}
+
+// Helper to get OTA status icon
+function getOtaStatusIcon(status) {
+  const icons = {
+    'received': '📥',
+    'queued': '⏳',
+    'checking': '🔍',
+    'version_checked': '📋',
+    'wifi_connecting': '📡',
+    'wifi_connected': '✅',
+    'wifi_failed': '❌',
+    'downloading': '⬇️',
+    'download_failed': '❌',
+    'installing': '💾',
+    'success': '✅',
+    'done': '✅',
+    'downloaded': '✅',
+    'rebooting': '🔄',
+    'online': '✅',
+    'failed': '❌',
+    'busy': '⏳',
+    'skipped': '⏭️',
+    'rejected': '🚫',
+    // Nextion OTA statuses (from LCD)
+    'nextion_started': '📺',
+    'nextion_progress': '📺',
+    'nextion_done': '📺',
+    'nextion_failed': '📺',
+    'nextion_busy': '📺',
+  };
+  return icons[status] || '📦';
+}
+
+// Check if OTA status is stale (older than 30 seconds)
+function isOtaStatusStale(ota) {
+  if (!ota?.received_at) return true;
+  return Date.now() - ota.received_at > 30000;
+}
+
+// Get stale warning message
+function getOtaStaleWarning(ota) {
+  if (!ota?.received_at) return null;
+  const age = Date.now() - ota.received_at;
+  const ageSec = Math.round(age / 1000);
+  if (ageSec < 30) return null;
+
+  if (ageSec < 60) return `${ageSec}d ago`;
+  if (ageSec < 3600) return `${Math.round(ageSec / 60)}m ago`;
+  return `${Math.round(ageSec / 3600)}h ago`;
+}
+
+// Get OTA progress label based on status
+function getOtaProgressLabel(ota) {
+  const status = ota?.status || '';
+  const labels = {
+    'received': 'Menerima perintah...',
+    'wifi_connecting': 'Sambungkan WiFi...',
+    'wifi_connected': 'WiFi tersambung',
+    'checking': 'Cek versi firmware...',
+    'version_checked': 'Versi OK!',
+    'downloading': 'Download firmware...',
+    'installing': 'Install ke flash...',
+    'downloaded': 'Download selesai!',
+    'rebooting': 'Reboot...',
+    // Nextion OTA labels
+    'nextion_started': 'Download TFT Nextion...',
+    'nextion_progress': 'Upload TFT ke Nextion...',
+    'nextion_done': 'Nextion Update selesai!',
+  };
+
+  let label = labels[status] || 'Processing...';
+
+  // Show actual download progress if available
+  if (status === 'downloading' && ota?.progress !== undefined && ota?.progress !== null) {
+    label = `Download firmware... ${ota.progress}%`;
+  }
+
+  return label;
+}
+
+// Get formatted bytes for display
+function formatBytesOta(bytes) {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+// Get download details for display
+function getOtaDownloadDetails(ota) {
+  if (!ota || ota.status !== 'downloading') return '';
+  const total = ota.total_bytes;
+  const downloaded = total ? Math.round(total * (ota.progress || 0) / 100) : 0;
+  return `${formatBytesOta(downloaded)} / ${formatBytesOta(total)}`;
+}
+
+// Get OTA progress percentage based on status or actual progress value
+function getOtaProgressPercent(ota) {
+  // Prioritas: Gunakan progress dari backend jika tersedia
+  if (ota?.progress !== undefined && ota?.progress !== null && ota?.progress >= 0) {
+    return Math.min(100, Math.max(0, Number(ota.progress)));
+  }
+
+  // Fallback: berdasarkan status
+  const progress = {
+    'received': 5,
+    'wifi_connecting': 15,
+    'wifi_connected': 20,
+    'checking': 25,
+    'version_checked': 30,
+    'downloading': 50,
+    'installing': 80,
+    'downloaded': 95,
+    'rebooting': 98,
+    // Nextion OTA progress
+    'nextion_started': 20,
+    'nextion_progress': 60,
+    'nextion_done': 100,
+  };
+  return progress[ota?.status] || 0;
+}
+
+// Get OTA status class for styling
+function getOtaStatusClass(ota) {
+  const status = ota?.status || '';
+  if (status === 'online' || status === 'success' || status === 'done' || status === 'downloaded') return 'success';
+  if (status === 'downloading' || status === 'received' || status === 'wifi_connecting' || status === 'checking' || status === 'nextion_started') return 'starting';
+  if (status === 'installing' || status === 'nextion_progress') return 'installing';
+  if (status.includes('failed') || status === 'rejected' || status === 'wifi_failed' || status === 'nextion_failed') return 'error';
+  return 'idle';
+}
+
+// Get OTA status display name
+function getOtaStatusName(ota) {
+  const status = ota?.status || '';
+  const names = {
+    'received': 'Memulai',
+    'wifi_connecting': 'Koneksi',
+    'wifi_connected': 'Tersambung',
+    'checking': 'Verifikasi',
+    'version_checked': 'Versi OK',
+    'downloading': 'Download',
+    'installing': 'Install',
+    'downloaded': 'Selesai',
+    'rebooting': 'Reboot',
+    'success': 'Berhasil',
+    'online': 'Online',
+    'failed': 'Gagal',
+    'busy': 'Sibuk',
+    'skipped': 'Skip',
+    'rejected': 'Ditolak',
+    'wifi_failed': 'WiFi Gagal',
+    'nextion_started': 'Nextion',
+    'nextion_progress': 'Nextion',
+    'nextion_done': 'Nextion OK',
+    'nextion_failed': 'Nextion Gagal',
+    'nextion_busy': 'Nextion Sibuk',
+  };
+  return names[status] || status;
+}
+
+// Get OTA status icon
+function getOtaStatusIconNew(ota) {
+  const status = ota?.status || '';
+  const icons = {
+    'received': '📡',
+    'wifi_connecting': '📶',
+    'wifi_connected': '✅',
+    'checking': '🔍',
+    'version_checked': '📋',
+    'downloading': '⬇️',
+    'installing': '⚡',
+    'downloaded': '💾',
+    'rebooting': '🔄',
+    'success': '🎉',
+    'online': '🟢',
+    'failed': '❌',
+    'busy': '⏳',
+    'skipped': '⏭️',
+    'rejected': '🚫',
+    'wifi_failed': '📵',
+    'nextion_started': '📺',
+    'nextion_progress': '📺',
+    'nextion_done': '📺',
+    'nextion_failed': '📺',
+    'nextion_busy': '📺',
+  };
+  return icons[status] || '📦';
+}
+
+// Get OTA step list based on status
+function getOtaSteps(ota) {
+  const status = ota?.status || '';
+  const progress = getOtaProgressPercent(ota);
+
+  const steps = [
+    { id: 'received', label: 'Start', icon: '📡' },
+    { id: 'wifi_connected', label: 'WiFi', icon: '📶' },
+    { id: 'downloading', label: 'Download', icon: '⬇️' },
+    { id: 'installing', label: 'Install', icon: '⚡' },
+    { id: 'rebooting', label: 'Reboot', icon: '🔄' },
+    { id: 'online', label: 'Online', icon: '🟢' },
+  ];
+
+  const statusOrder = ['received', 'wifi_connecting', 'wifi_connected', 'checking', 'version_checked', 'downloading', 'installing', 'downloaded', 'rebooting', 'success', 'online', 'nextion_started', 'nextion_progress', 'nextion_done'];
+
+  steps.forEach(step => {
+    const stepIndex = statusOrder.indexOf(step.id);
+    const currentIndex = statusOrder.indexOf(status);
+
+    if (status === 'success' || status === 'online' || status === 'downloaded') {
+      step.state = 'completed';
+    } else if (currentIndex >= stepIndex) {
+      step.state = 'completed';
+    } else if (currentIndex === stepIndex - 1) {
+      step.state = 'active';
+    } else {
+      step.state = 'pending';
+    }
+  });
+
+  return steps;
+}
+
+// Render modern OTA status card
+function renderOtaStatusCard(ota) {
+  const statusClass = getOtaStatusClass(ota);
+  const statusName = getOtaStatusName(ota);
+  const statusIcon = getOtaStatusIconNew(ota);
+  const progress = getOtaProgressPercent(ota);
+  const steps = getOtaSteps(ota);
+  const isActive = ['received', 'wifi_connecting', 'checking', 'downloading', 'installing', 'nextion_started', 'nextion_progress'].includes(ota?.status);
+
+  return `
+    <div class="ota-card ${isActive ? 'active' : ''} p-6 bg-white rounded-2xl shadow-lg border border-gray-100">
+      <!-- Header -->
+      <div class="flex items-center justify-between mb-6">
+        <div class="flex items-center gap-4">
+          <div class="ota-icon ${statusClass === 'success' ? 'success' : isActive ? 'downloading' : ''} bg-${statusClass === 'success' ? 'green' : statusClass === 'error' ? 'red' : statusClass === 'installing' ? 'purple' : 'blue'}-100">
+            ${isActive ? `<div class="ota-spinner text-${statusClass === 'installing' ? 'purple' : 'blue'}-600"></div>` : statusIcon}
+          </div>
+          <div>
+            <span class="ota-status-badge ${statusClass}">
+              ${isActive ? `<div class="ota-spinner" style="width:12px;height:12px;"></div>` : ''}
+              ${statusIcon} ${statusName}
+            </span>
+          </div>
+        </div>
+        ${ota?.timestamp ? `<span class="text-xs text-gray-400">${formatTimeAgo(ota.timestamp)}</span>` : ''}
+      </div>
+
+      <!-- Progress Ring -->
+      <div class="flex items-center gap-6 mb-6">
+        <div class="ota-progress-ring flex-shrink-0">
+          <svg width="64" height="64">
+            <circle class="ota-progress-ring-circle-bg" cx="32" cy="32" r="28"></circle>
+            <circle class="ota-progress-ring-circle" cx="32" cy="32" r="28"
+              stroke-dasharray="${28 * 2 * Math.PI}"
+              stroke-dashoffset="${28 * 2 * Math.PI * (1 - progress / 100)}"
+              style="stroke: ${statusClass === 'success' ? '#10b981' : statusClass === 'error' ? '#ef4444' : statusClass === 'installing' ? '#8b5cf6' : '#3b82f6'}">
+            </circle>
+          </svg>
+          <div class="ota-progress-ring-text">${progress}%</div>
+        </div>
+        <div class="flex-1">
+          <div class="ota-progress-bar mb-2">
+            <div class="ota-progress-fill ${statusClass === 'success' ? 'success' : statusClass === 'error' ? 'error' : statusClass === 'installing' ? 'installing' : 'downloading'}"
+              style="width: ${progress}%">
+            </div>
+          </div>
+          <p class="text-sm text-gray-600">${getOtaProgressLabel(ota)}</p>
+        </div>
+      </div>
+
+      <!-- Steps -->
+      <div class="ota-steps mb-6">
+        ${steps.map(step => `
+          <div class="ota-step ${step.state}">
+            <div class="text-lg">${step.icon}</div>
+            <div class="ota-step-label">${step.label}</div>
+          </div>
+        `).join('')}
+      </div>
+
+      <!-- Message -->
+      ${ota?.message ? `
+        <div class="bg-gray-50 rounded-lg p-3 text-sm">
+          <p class="text-gray-600">${ota.message}</p>
+        </div>
+      ` : ''}
+
+      <!-- Role/Node Info -->
+      <div class="flex items-center gap-4 mt-4 text-xs text-gray-500">
+        ${ota?.role ? `<span>Target: <strong>${ota.role.toUpperCase()}</strong></span>` : ''}
+        ${ota?.node ? `<span>Node: <strong>#${ota.node}</strong></span>` : ''}
+        ${ota?.source === 'http' ? `<span class="px-2 py-0.5 bg-blue-100 text-blue-700 rounded">HTTP</span>` : ''}
+        ${ota?.source === 'mqtt' ? `<span class="px-2 py-0.5 bg-green-100 text-green-700 rounded">MQTT</span>` : ''}
+      </div>
+    </div>
+  `;
+}
+
+// Render OTA idle state
+function renderOtaIdleState() {
+  return `
+    <div class="ota-card p-6 bg-white rounded-2xl shadow-lg border border-gray-100 text-center">
+      <div class="w-16 h-16 mx-auto mb-4 rounded-full bg-gray-100 flex items-center justify-center">
+        <span class="text-3xl">📦</span>
+      </div>
+      <h3 class="text-lg font-semibold text-gray-700 mb-2">Siap Update Firmware</h3>
+      <p class="text-sm text-gray-500">Upload firmware dan mulai proses OTA untuk update perangkat ESP32 atau Nextion</p>
+    </div>
+  `;
+}
+
 function renderOtaUpdate() {
   const room = activeRoom();
   if (!room) return renderNoRoomState("OTA Update");
   const ota = state.lastOtaStatus;
-  const otaUrls = { ...defaultState.otaUrls, ...(state.otaUrls ?? {}) };
+  const uploadedFirmwares = state.uploadedFirmwares || {};
+
+  // Get detected LCD nodes from room registry
+  const lcdNodes = [];
+  if (state.roomRegistry && state.roomRegistry[room.base_topic]) {
+    const registry = state.roomRegistry[room.base_topic];
+    for (const [key, node] of Object.entries(registry)) {
+      if (node.role === 'lcd' || key.startsWith('lcd:')) {
+        const id = parseInt(key.split(':')[1]) || node.node_id || 1;
+        lcdNodes.push({ id, label: `LCD ${id}` });
+      }
+    }
+  }
+  const lcdOptions = lcdNodes.length > 0
+    ? lcdNodes.map(n => `<option value="${n.id}">${n.label}</option>`).join('')
+    : `<option value="1">LCD 1</option><option value="2">LCD 2</option><option value="3">LCD 3</option>`;
+
+  // All active OTA statuses (ESP32 sends: received, wifi_connecting, wifi_connected, checking, version_checked, downloading, installing, downloaded, rebooting, busy, failed, skipped, wifi_failed, rejected)
+  // Nextion statuses: nextion_started, nextion_progress, nextion_done, nextion_failed, nextion_busy
+  const activeStatuses = ['received', 'wifi_connecting', 'wifi_connected', 'checking', 'version_checked', 'downloading', 'installing', 'downloaded', 'rebooting', 'busy', 'failed', 'skipped', 'wifi_failed', 'rejected', 'nextion_started', 'nextion_progress', 'nextion_done', 'nextion_busy'];
+  const isOtaRunning = activeStatuses.includes(ota?.status);
+  const statusColor = ota?.status === 'success' || ota?.status === 'done' || ota?.status === 'online' || ota?.status === 'wifi_connected' || ota?.status === 'downloaded' || ota?.status === 'nextion_done' ? 'text-green-500'
+    : ota?.status === 'failed' || ota?.status === 'wifi_failed' || ota?.status === 'rejected' || ota?.status === 'nextion_failed' ? 'text-red-500'
+    : ota?.status === 'rebooting' || ota?.status === 'busy' || ota?.status === 'nextion_busy' ? 'text-orange-500'
+    : ota?.status === 'skipped' ? 'text-blue-500'
+    : 'text-gray-500';
+
+  // Firmware info
+  const gatewayFw = uploadedFirmwares.gateway;
+  const lcdFw = uploadedFirmwares.lcd;
+
+  // Status progress percentage
+  const progressPct = ota?.message?.match(/(\d+)%/) ? ota.message.match(/(\d+)%/)[1] : '0';
+
+  // Count detected devices
+  const gatewayDetected = state.roomRegistry && state.roomRegistry[room.base_topic] &&
+    Object.values(state.roomRegistry[room.base_topic]).some(n => n.role === 'gateway');
+  const lcdCount = lcdNodes.length;
+
   return renderShell(
     `
-      <section class="grid grid-cols-1 gap-6 xl:grid-cols-12">
-        ${renderRoomTargetSelector("Pilih Room target OTA", "data-ota-room-select")}
-        <form class="panel xl:col-span-5" data-firmware-upload-form>
-          <div class="panel-head"><div><p class="label">Upload</p><h2>Firmware Bin</h2></div></div>
-          <div class="space-y-4">
-            <label class="field-label">Role Firmware
-              <select class="input" name="role">
-                <option value="gateway">Gateway</option>
-                <option value="dimmer">Dimmer</option>
-                <option value="relay">Relay</option>
-                <option value="lcd">LCD</option>
-                <option value="nextion_a">Nextion Type A</option>
-                <option value="nextion_b">Nextion Type B</option>
-              </select>
-            </label>
-            <label class="field-label">Version Label<input class="input" name="version" placeholder="2026.05.11-1"></label>
-            <label class="field-label">File .bin / .tft<input class="input" name="file" type="file" accept=".bin,.tft,application/octet-stream"></label>
-            <button class="btn-secondary w-full" type="submit">${icon("upload_file")}Upload & Generate URL</button>
+      <!-- Page Header -->
+      <div class="mb-6">
+        <div class="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h1 class="text-2xl font-bold text-gray-900">OTA Update</h1>
+            <p class="text-sm text-gray-500 mt-1">Update firmware ESP32 dan Nextion over-the-air</p>
           </div>
-        </form>
-        <form class="panel xl:col-span-7" data-ota-form>
-          <div class="panel-head"><div><p class="label">Firmware</p><h2>OTA Manifest</h2></div></div>
-          <div class="space-y-4">
-            <label class="field-label">Target Module
-              <select class="input" name="module">
-                <option value="all">All devices</option>
-                <option value="gateway">Gateway only</option>
-                <option value="dimmer">Dimmer nodes</option>
-                <option value="relay">Relay nodes</option>
-                <option value="lcd">LCD panels</option>
-              </select>
-            </label>
-            <label class="field-label">Version Label<input class="input" name="version" placeholder="2026.05.11-1"></label>
-            <label class="field-label">Gateway .bin URL<input class="input" name="gateway_url" value="${otaUrls.gateway}" placeholder="http://server.local/firmware/gateway.bin"></label>
-            <label class="field-label">Dimmer .bin URL<input class="input" name="dimmer_url" value="${otaUrls.dimmer}" placeholder="http://server.local/firmware/dimmer.bin"></label>
-            <label class="field-label">Relay .bin URL<input class="input" name="relay_url" value="${otaUrls.relay}" placeholder="http://server.local/firmware/relay.bin"></label>
-            <label class="field-label">LCD .bin URL<input class="input" name="lcd_url" value="${otaUrls.lcd}" placeholder="http://server.local/firmware/lcd.bin"></label>
-            <button class="btn-primary w-full" type="submit">${icon("system_update_alt")}Start OTA</button>
-          </div>
-        </form>
-        <form class="panel xl:col-span-12" data-nextion-ota-form>
-          <div class="panel-head"><div><p class="label">Nextion</p><h2>TFT OTA by LCD Node ID</h2></div></div>
-          <div class="grid grid-cols-1 gap-4 lg:grid-cols-3">
-            <label class="field-label">LCD Node ID
-              <select class="input" name="node_id">
-                <option value="1">LCD 1 - Type A</option>
-                <option value="2">LCD 2 - Type B</option>
-                <option value="3">LCD 3 - Type B</option>
-              </select>
-            </label>
-            <div class="control-form compact-form">
-              <label class="field-label">Nextion Type A .tft<input class="input" type="file" accept=".tft,application/octet-stream" data-nextion-file="nextion_a"></label>
-              <button class="btn-secondary" type="button" data-upload-nextion="nextion_a">${icon("upload_file")}Upload Type A</button>
-              <code class="text-xs break-all">${otaUrls.nextion_a || "belum ada file Type A"}</code>
+          <div class="flex items-center gap-3">
+            <div class="flex items-center gap-2 text-xs bg-gray-100 rounded px-2 py-1">
+              <span class="text-gray-500">Targeting:</span>
+              <span class="${gatewayDetected ? 'text-green-600' : 'text-gray-400'}">Gateway</span>
+              <span>|</span>
+              <span class="${lcdCount > 0 ? 'text-green-600' : 'text-gray-400'}">LCD: ${lcdCount}</span>
             </div>
-            <div class="control-form compact-form">
-              <label class="field-label">Nextion Type B .tft<input class="input" type="file" accept=".tft,application/octet-stream" data-nextion-file="nextion_b"></label>
-              <button class="btn-secondary" type="button" data-upload-nextion="nextion_b">${icon("upload_file")}Upload Type B</button>
-              <code class="text-xs break-all">${otaUrls.nextion_b || "belum ada file Type B"}</code>
+            <div class="flex items-center gap-2 text-sm">
+              <span class="text-gray-500">MQTT:</span>
+              <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${
+                state.connection === 'online' ? 'bg-green-100 text-green-800' :
+                state.connection === 'error' ? 'bg-red-100 text-red-800' :
+                state.connection === 'reconnecting' ? 'bg-yellow-100 text-yellow-800' :
+                'bg-gray-100 text-gray-800'
+              }">
+                ${state.connection === 'online' ? '🟢' :
+                  state.connection === 'error' ? '🔴' :
+                  state.connection === 'reconnecting' ? '🟡' : '⚪'} ${state.connection || 'offline'}
+              </span>
+              ${(() => {
+                const stats = state.mqttStats || {};
+                const age = stats.lastOtaMessageAge;
+                if (age !== null && age !== undefined) {
+                  const secs = Math.round(age / 1000);
+                  const mins = Math.round(secs / 60);
+                  const ageStr = mins > 0 ? `${mins}m` : `${secs}s`;
+                  return `<span class="text-xs text-gray-400 ml-1" title="Last OTA msg: ${ageStr} ago | ${stats.messagesReceived || 0} msgs total">📨${ageStr}</span>`;
+                }
+                return '';
+              })()}
+              ${state.connection !== 'online' ? `
+                <button class="btn-secondary text-xs" onclick="reconnectMqtt()" title="Reconnect MQTT">
+                  🔄 Reconnect
+                </button>
+              ` : ''}
             </div>
           </div>
-          <button class="btn-primary mt-4 w-full" type="submit">${icon("developer_board")}Update Nextion Target</button>
-          <p class="helper-text mt-4">Default target: LCD node 1 memakai Type A, sedangkan LCD node 2 dan 3 memakai Type B. Command tetap dikirim ke LCD node id yang dipilih.</p>
-        </form>
-        <section class="panel xl:col-span-12">
-          <div class="panel-head"><div><p class="label">Status</p><h2>OTA Monitor</h2></div></div>
-          <div class="room-db-meta">
-            <span>Room</span><code>${room.room_name}</code>
-            <span>Topic</span><code>${room.base_topic}/cmd/ota/start</code>
-            <span>Status</span><code>${ota?.status || "Belum ada status"}</code>
-            <span>Role</span><code>${ota?.role || "-"}</code>
-            <span>Node</span><code>${ota?.node ?? "-"}</code>
-            <span>Message</span><code>${ota?.message || "-"}</code>
+          ${renderRoomTargetSelectorMini()}
+        </div>
+      </div>
+
+      <!-- Main Content Grid -->
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+
+        <!-- Left Column: Firmware Upload -->
+        <div class="lg:col-span-2 space-y-6">
+
+          <!-- ESP32 Firmware Card -->
+          <div class="panel">
+            <div class="panel-head">
+              <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-lg bg-amber-100 flex items-center justify-center">
+                  <span class="text-xl">⚡</span>
+                </div>
+                <div>
+                  <p class="label">ESP32</p>
+                  <h2 class="text-lg">Firmware Update</h2>
+                </div>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <!-- Upload Section -->
+              <div class="space-y-4">
+                <h3 class="text-sm font-semibold text-gray-700 border-b pb-2">Upload Firmware</h3>
+
+                <!-- Gateway LCD Upload -->
+                <div class="bg-amber-50 rounded-lg p-4 border border-amber-100">
+                  <div class="flex items-center justify-between mb-3">
+                    <span class="font-medium text-sm text-gray-800">Gateway LCD</span>
+                    ${gatewayFw ? `<span class="chip chip-ok text-xs">v${gatewayFw.version || '1.0'}</span>` : ''}
+                  </div>
+                  <div class="space-y-2">
+                    <input type="file" accept=".bin" class="text-xs" id="fw-gateway-file" data-fw-file="gateway">
+                    <div class="flex gap-2">
+                      <input type="text" class="input flex-1 text-xs" placeholder="Version" id="fw-gateway-version" value="${gatewayFw?.version || ''}">
+                      <button class="btn-secondary text-xs px-3" type="button" data-upload-fw="gateway">
+                        ${icon("upload_file")} Upload
+                      </button>
+                    </div>
+                    ${gatewayFw ? `
+                      <div class="mt-2 p-2 bg-white rounded border border-green-200">
+                        <p class="text-xs text-green-700 truncate">${gatewayFw.file_name}</p>
+                        <code class="text-xs text-green-600 break-all">${gatewayFw.url}</code>
+                        <button class="btn-xs btn-secondary mt-2 w-full" type="button" data-ota-use-url="gateway">
+                          ${icon("link")} Gunakan untuk OTA
+                        </button>
+                      </div>
+                    ` : ''}
+                  </div>
+                </div>
+
+                <!-- LCD Pure Upload -->
+                <div class="bg-blue-50 rounded-lg p-4 border border-blue-100">
+                  <div class="flex items-center justify-between mb-3">
+                    <span class="font-medium text-sm text-gray-800">LCD (Pure)</span>
+                    ${lcdFw ? `<span class="chip chip-ok text-xs">v${lcdFw.version || '1.0'}</span>` : ''}
+                  </div>
+                  <div class="space-y-2">
+                    <input type="file" accept=".bin" class="text-xs" id="fw-lcd-file" data-fw-file="lcd">
+                    <div class="flex gap-2">
+                      <input type="text" class="input flex-1 text-xs" placeholder="Version" id="fw-lcd-version" value="${lcdFw?.version || ''}">
+                      <button class="btn-secondary text-xs px-3" type="button" data-upload-fw="lcd">
+                        ${icon("upload_file")} Upload
+                      </button>
+                    </div>
+                    ${lcdFw ? `
+                      <div class="mt-2 p-2 bg-white rounded border border-green-200">
+                        <p class="text-xs text-green-700 truncate">${lcdFw.file_name}</p>
+                        <code class="text-xs text-green-600 break-all">${lcdFw.url}</code>
+                        <button class="btn-xs btn-secondary mt-2 w-full" type="button" data-ota-use-url="lcd">
+                          ${icon("link")} Gunakan untuk OTA
+                        </button>
+                      </div>
+                    ` : ''}
+                  </div>
+                </div>
+              </div>
+
+              <!-- Start OTA Section -->
+              <div class="space-y-4">
+                <h3 class="text-sm font-semibold text-gray-700 border-b pb-2">Mulai OTA ESP32</h3>
+                <form class="space-y-3" data-esp32-ota-form>
+                  <label class="field-label">Target Device
+                    <select class="input" name="target" data-esp32-target>
+                      <option value="gateway">Gateway LCD</option>
+                      <option value="lcd">LCD (Pure - Master & Guest)</option>
+                    </select>
+                  </label>
+                  <p class="text-xs text-gray-500 -mt-2">Target "LCD (Pure)" akan mengirim OTA ke semua LCD yang terhubung</p>
+                  <label class="field-label">Firmware URL
+                    <input class="input" name="firmware_url" placeholder="http://server.local/firmware.bin">
+                  </label>
+                  <label class="field-label">Version
+                    <input class="input" name="version" placeholder="2026.05.11-1">
+                  </label>
+                  <button class="btn-primary w-full" type="submit" ${isOtaRunning ? 'disabled' : ''}>
+                    ${icon("system_update_alt")} Update ESP32
+                  </button>
+                </form>
+              </div>
+            </div>
           </div>
-          <p class="helper-text mt-4">ESP32 harus bisa mengakses URL firmware dari jaringan WiFi perangkat. Untuk server lokal, gunakan IP komputer/server, bukan localhost.</p>
-        </section>
-      </section>
+
+          <!-- Nextion Firmware Card -->
+          <div class="panel">
+            <div class="panel-head">
+              <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-lg bg-purple-100 flex items-center justify-center">
+                  <span class="text-xl">📺</span>
+                </div>
+                <div>
+                  <p class="label">Nextion Display</p>
+                  <h2 class="text-lg">TFT Update</h2>
+                </div>
+              </div>
+            </div>
+
+            <div class="space-y-4">
+              <h3 class="text-sm font-semibold text-gray-700 border-b pb-2">Upload Firmware Nextion</h3>
+              <p class="text-xs text-gray-500">2 slot firmware - untuk Gateway LCD dan Pure LCD</p>
+
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <!-- Nextion Slot 1: Gateway LCD -->
+                <div class="bg-amber-50 rounded-lg p-4 border border-amber-100">
+                  <div class="flex items-center justify-between mb-3">
+                    <span class="font-medium text-sm text-gray-800">📺 Gateway LCD</span>
+                    ${uploadedFirmwares.nextion_gateway ? `<span class="chip chip-ok text-xs">v${uploadedFirmwares.nextion_gateway.version || '1.0'}</span>` : ''}
+                  </div>
+                  <div class="space-y-2">
+                    <input type="file" accept=".tft" class="text-xs w-full" data-nextion-file="nextion" data-slot="gateway" id="fw-nextion-gateway-file">
+                    <div class="flex gap-2">
+                      <input type="text" class="input flex-1 text-xs" placeholder="Version" id="fw-nextion-gateway-version" value="${uploadedFirmwares.nextion_gateway?.version || ''}">
+                      <button class="btn-secondary text-xs px-3" type="button" data-upload-nextion="gateway">
+                        ${icon("upload_file")} Upload
+                      </button>
+                    </div>
+                    ${uploadedFirmwares.nextion_gateway ? `
+                      <div class="mt-2 p-2 bg-white rounded border border-green-200">
+                        <p class="text-xs text-green-700 truncate">${uploadedFirmwares.nextion_gateway.file_name}</p>
+                        <code class="text-xs text-green-600 break-all">${uploadedFirmwares.nextion_gateway.url}</code>
+                        <button class="btn-xs btn-secondary mt-2 w-full" type="button" data-ota-use-url="nextion_gateway">
+                          ${icon("link")} Gunakan
+                        </button>
+                      </div>
+                    ` : `
+                      <p class="text-xs text-gray-400 italic">Belum ada file .tft</p>
+                    `}
+                  </div>
+                </div>
+
+                <!-- Nextion Slot 2: Pure LCD -->
+                <div class="bg-blue-50 rounded-lg p-4 border border-blue-100">
+                  <div class="flex items-center justify-between mb-3">
+                    <span class="font-medium text-sm text-gray-800">📺 Pure LCD</span>
+                    ${uploadedFirmwares.nextion_pure ? `<span class="chip chip-ok text-xs">v${uploadedFirmwares.nextion_pure.version || '1.0'}</span>` : ''}
+                  </div>
+                  <div class="space-y-2">
+                    <input type="file" accept=".tft" class="text-xs w-full" data-nextion-file="nextion" data-slot="pure" id="fw-nextion-pure-file">
+                    <div class="flex gap-2">
+                      <input type="text" class="input flex-1 text-xs" placeholder="Version" id="fw-nextion-pure-version" value="${uploadedFirmwares.nextion_pure?.version || ''}">
+                      <button class="btn-secondary text-xs px-3" type="button" data-upload-nextion="pure">
+                        ${icon("upload_file")} Upload
+                      </button>
+                    </div>
+                    ${uploadedFirmwares.nextion_pure ? `
+                      <div class="mt-2 p-2 bg-white rounded border border-green-200">
+                        <p class="text-xs text-green-700 truncate">${uploadedFirmwares.nextion_pure.file_name}</p>
+                        <code class="text-xs text-green-600 break-all">${uploadedFirmwares.nextion_pure.url}</code>
+                        <button class="btn-xs btn-secondary mt-2 w-full" type="button" data-ota-use-url="nextion_pure">
+                          ${icon("link")} Gunakan
+                        </button>
+                      </div>
+                    ` : `
+                      <p class="text-xs text-gray-400 italic">Belum ada file .tft</p>
+                    `}
+                  </div>
+                </div>
+              </div>
+
+              <!-- Start OTA Section -->
+              <div class="pt-4 border-t">
+                <h3 class="text-sm font-semibold text-gray-700 mb-3">Mulai OTA Nextion</h3>
+                <form class="space-y-3" data-nextion-ota-form>
+                  <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <label class="field-label">Target
+                      <select class="input" name="target_device">
+                        <option value="gateway">Gateway LCD</option>
+                        <option value="lcd">Pure LCD (Master & Guest)</option>
+                      </select>
+                    </label>
+                    <label class="field-label">Slot TFT
+                      <select class="input" name="nextion_slot">
+                        <option value="gateway">Gateway</option>
+                        <option value="pure">Pure</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="flex gap-2">
+                    <input class="input flex-1 text-xs" name="firmware_url" placeholder="URL akan terisi otomatis jika firmware sudah diupload">
+                    <button class="btn-primary text-xs" type="submit" ${isOtaRunning ? 'disabled' : ''}>
+                      ${icon("developer_board")} Update
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Column: Status & Info -->
+        <div class="space-y-6">
+          <!-- Modern Status Panel -->
+          ${ota ? renderOtaStatusCard(ota) : renderOtaIdleState()}
+
+          <!-- Info Card -->
+          <div class="panel bg-blue-50 border-blue-100">
+            <div class="flex items-start gap-3">
+              <div class="w-8 h-8 rounded-full bg-blue-100 flex items-center justify-center flex-shrink-0">
+                <span>ℹ️</span>
+              </div>
+              <div>
+                <h3 class="font-semibold text-sm text-blue-800">Informasi</h3>
+                <ul class="mt-2 space-y-1 text-xs text-blue-700">
+                  <li>• ESP32 harus bisa akses URL firmware</li>
+                  <li>• Gunakan IP server, bukan localhost</li>
+                  <li>• Firmware disimpan di PocketBase</li>
+                  <li>• Link download otomatis di-generate</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+
+      </div>
     `,
     "OTA Update",
-    "Kirim manifest firmware ke gateway dan node pada room target.",
+    "Update firmware ESP32 dan Nextion over-the-air ke device pada room target.",
   );
+}
+
+function renderRoomTargetSelectorMini() {
+  const room = activeRoom();
+  if (!room) return '';
+  const roomOptions = state.rooms
+    .map((item) => `<option value="${item.id}" ${item.id === room.id ? "selected" : ""}>${item.room_name}</option>`)
+    .join("");
+  return `
+    <div class="flex items-center gap-2">
+      <label class="text-sm text-gray-600">Room:</label>
+      <select class="input py-1 px-2 text-sm min-w-[180px]" data-ota-room-select>${roomOptions}</select>
+    </div>
+  `;
 }
 
 function renderShell(content, title, subtitle) {
@@ -3743,14 +4742,10 @@ function bindEvents() {
           state.loggedIn = false;
           state.currentUser = null;
         }
-        state.view = "login";
+        navigateTo("login");
       } else {
-        state.authError = "";
-        state.authNotice = "";
-        state.view = nextView;
+        navigateTo(nextView);
       }
-      saveState();
-      render();
     });
   });
   document.querySelectorAll("[data-login]").forEach((button) => {
@@ -3759,10 +4754,7 @@ function bindEvents() {
       sessionStorage.removeItem(AUTH_STORAGE_KEY);
       state.loggedIn = false;
       state.currentUser = null;
-      state.authError = "";
-      state.authNotice = "";
-      state.view = state.setupRequired ? "setup" : "login";
-      render();
+      navigateTo(state.setupRequired ? "setup" : "login");
     });
   });
   document.querySelectorAll("[data-team-scroll]").forEach((button) => {
@@ -3773,18 +4765,10 @@ function bindEvents() {
     });
   });
   document.querySelector("[data-register-link]")?.addEventListener("click", () => {
-    state.authError = "";
-    state.authNotice = "";
-    state.view = "register";
-    saveState();
-    render();
+    navigateTo("register");
   });
   document.querySelector("[data-login-link]")?.addEventListener("click", () => {
-    state.authError = "";
-    state.authNotice = "";
-    state.view = state.setupRequired ? "setup" : "login";
-    saveState();
-    render();
+    navigateTo(state.setupRequired ? "setup" : "login");
   });
   document.querySelector("[data-setup-form]")?.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -3831,13 +4815,11 @@ function bindEvents() {
       state.authNotice = "";
       state.currentUser = result.user;
       state.loggedIn = true;
-      state.view = "dashboard";
       addLog("auth", "User signed in", result.user.email);
       await syncStateFromBackend({ background: false });
       if (isAdmin()) await loadUsers();
       startBackendPolling();
-      saveState();
-      render();
+      navigateTo("dashboard");
     } catch (error) {
       state.authError = humanizeAuthError(error.message);
       if (error.message === "setup_required") state.view = "setup";
@@ -3861,10 +4843,8 @@ function bindEvents() {
         : "Registrasi berhasil. Anda bisa login sekarang.";
       state.currentUser = null;
       state.loggedIn = false;
-      state.view = "login";
       addLog("auth", "User registered, verification email sent", result.user.email);
-      saveState();
-      render();
+      navigateTo("login");
     } catch (error) {
       state.authError = humanizeAuthError(error.message);
       if (error.message === "setup_required") state.view = "setup";
@@ -4076,10 +5056,6 @@ function bindEvents() {
   document.querySelector("[data-mapping-room-select]")?.addEventListener("change", (event) => {
     selectProvisioningRoom(event.currentTarget.value);
   });
-  document.querySelector("[data-firmware-upload-form]")?.addEventListener("submit", (event) => {
-    event.preventDefault();
-    uploadFirmwareFromForm(event.currentTarget);
-  });
   document.querySelectorAll("[data-select-room]").forEach((button) => {
     button.addEventListener("click", () => selectProvisioningRoom(button.dataset.selectRoom));
   });
@@ -4276,7 +5252,7 @@ function bindEvents() {
   });
   document.querySelector("[data-setup-room]")?.addEventListener("click", () => {
     const room = activeRoom();
-    if (room) publish("cmd/gateway/room", { name: room.room_name });
+    if (room) publish("cmd/gateway/room", { name: room.room_name, base_topic: room.base_topic });
   });
   document.querySelector("[data-sync]")?.addEventListener("click", () => {
     publish("cmd/gateway/lamp_catalog/get");
@@ -4470,40 +5446,169 @@ function bindEvents() {
   });
   document.querySelector("[data-mapping-multi-add]")?.addEventListener("click", () => updateMappingMultiChannels(1));
   document.querySelector("[data-mapping-multi-remove]")?.addEventListener("click", () => updateMappingMultiChannels(-1));
-  document.querySelector("[data-ota-form]")?.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const data = Object.fromEntries(new FormData(event.currentTarget));
-    const firmware = {};
-    if (data.gateway_url) firmware.gateway = { url: data.gateway_url };
-    if (data.dimmer_url) firmware.dimmer = { url: data.dimmer_url };
-    if (data.relay_url) firmware.relay = { url: data.relay_url };
-    if (data.lcd_url) firmware.lcd = { url: data.lcd_url };
-    publish("cmd/ota/start", {
-      target: "all",
-      module: data.module || "all",
-      version: data.version || "",
-      firmware,
+
+  // Firmware Upload Handler (generic for gateway, lcd, nextion)
+  document.querySelectorAll("[data-upload-fw]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const role = button.getAttribute("data-upload-fw");
+      const fileInput = document.querySelector(`[data-fw-file="${role}"]`);
+      const versionInput = document.querySelector(`[id="fw-${role}-version"]`);
+      const file = fileInput?.files?.[0];
+
+      if (!file) {
+        addLog("ota-error", "Pilih file terlebih dahulu", role);
+        render();
+        return;
+      }
+
+      const version = versionInput?.value || file.name.replace(/\.(bin|tft)$/i, "");
+      button.disabled = true;
+      button.innerHTML = `${icon("hourglass_empty")} Mengupload...`;
+
+      try {
+        await uploadFirmwareFile(role, version, file);
+        addLog("firmware", "Firmware uploaded", `${role}: ${file.name}`);
+        saveState();
+        render();
+      } catch (error) {
+        addLog("firmware-error", "Upload gagal", error.message);
+        render();
+      }
     });
   });
-  document.querySelector("[data-nextion-ota-form]")?.addEventListener("submit", (event) => {
+
+  // Nextion TFT Upload Handler (with slots)
+  document.querySelectorAll("[data-upload-nextion]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const slot = button.getAttribute("data-upload-nextion");
+      const role = `nextion_${slot}`;
+      const fileInput = document.querySelector(`[data-nextion-file="nextion"][data-slot="${slot}"]`);
+      const versionInput = document.querySelector(`[id="fw-nextion-${slot}-version"]`);
+      const file = fileInput?.files?.[0];
+
+      if (!file) {
+        addLog("ota-error", `Pilih file .tft untuk slot ${slot} terlebih dahulu`, "");
+        render();
+        return;
+      }
+
+      const version = versionInput?.value || file.name.replace(/\.tft$/i, "");
+      button.disabled = true;
+      button.innerHTML = `${icon("hourglass_empty")} Mengupload...`;
+
+      try {
+        await uploadFirmwareFile(role, version, file);
+        addLog("firmware", `Nextion TFT (${slot}) uploaded`, `${role}: ${file.name}`);
+        saveState();
+        render();
+      } catch (error) {
+        addLog("firmware-error", `Upload TFT (${slot}) gagal`, error.message);
+        render();
+      }
+    });
+  });
+
+  // ESP32 OTA Form Handler
+  document.querySelector("[data-esp32-ota-form]")?.addEventListener("submit", (event) => {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.currentTarget));
-    const nodeId = Number(data.node_id || 1);
-    const type = nodeId === 1 ? "a" : "b";
-    const url = type === "a" ? state.otaUrls?.nextion_a : state.otaUrls?.nextion_b;
-    if (!url) {
-      addLog("ota-error", "URL Nextion belum ada", `LCD ${nodeId} membutuhkan Type ${type.toUpperCase()}`);
+
+    if (!data.firmware_url) {
+      addLog("ota-error", "URL kosong", "Masukkan URL firmware terlebih dahulu");
       render();
       return;
     }
+
+    let target = data.target;
+    // Target by role: "gateway" or "lcd" (no node_id needed, all LCDs will receive)
+
     publish("cmd/ota/start", {
-      target: `lcd:${nodeId}`,
-      module: "nextion",
-      nextion: { url, type, node_id: nodeId },
+      target: target,
+      version: data.version || "",
+      url: data.firmware_url,
+    }).then(cmdId => {
+      // Track the cmd_id so we can detect OTA completion
+      if (cmdId) {
+        state.pendingOtaCmdId = cmdId;
+        addLog("ota", "OTA cmd_id disimpan", cmdId);
+      }
     });
+    addLog("ota", "OTA dimulai", `${target} - ${data.firmware_url}`);
+    render();
   });
-  document.querySelectorAll("[data-upload-nextion]").forEach((button) => {
-    button.addEventListener("click", () => uploadNextionTft(button.dataset.uploadNextion));
+
+  // Nextion OTA Form Handler
+  document.querySelector("[data-nextion-ota-form]")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(event.currentTarget));
+    const targetDevice = data.target_device || 'lcd';
+    const nextionSlot = data.nextion_slot || 'gateway';
+    const url = data.firmware_url || state.otaUrls?.[`nextion_${nextionSlot}`];
+
+    if (!url) {
+      addLog("ota-error", `URL Nextion (${nextionSlot}) belum ada`, "Upload file .tft terlebih dahulu");
+      render();
+      return;
+    }
+
+    // Target: "gateway" untuk gateway LCD, "lcd" untuk semua Pure LCD (Master & Guest)
+    const target = targetDevice;
+
+    publish("cmd/ota/start", {
+      target: target,
+      module: "nextion",
+      nextion: {
+        url: url,
+        type: nextionSlot,  // "gateway" atau "pure"
+      },
+    });
+    addLog("ota", "Nextion OTA dimulai", `${targetDevice === 'gateway' ? 'Gateway LCD' : 'Pure LCD (Master & Guest)'} - Slot ${nextionSlot}`);
+    render();
+  });
+
+  // Handler for "Gunakan URL ini" buttons
+  document.querySelectorAll("[data-ota-use-url]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const role = button.getAttribute("data-ota-use-url");
+      const fw = state.uploadedFirmwares?.[role];
+      if (!fw) {
+        addLog("ota-error", "Firmware tidak ditemukan", role);
+        return;
+      }
+
+      // Check if it's a Nextion slot
+      if (role.startsWith('nextion_')) {
+        const slot = role.replace('nextion_', '');
+        // Update the Nextion OTA form URL input
+        const urlInput = document.querySelector("[data-nextion-ota-form] input[name='firmware_url']");
+        if (urlInput) {
+          urlInput.value = fw.url;
+        }
+        // Update the Nextion slot select
+        const slotSelect = document.querySelector("[data-nextion-ota-form] select[name='nextion_slot']");
+        if (slotSelect) {
+          slotSelect.value = slot;
+        }
+        addLog("ota", "URL Nextion digunakan", `${role}: ${fw.url}`);
+      } else {
+        // Update the ESP32 firmware URL input
+        const urlInput = document.querySelector("[data-esp32-ota-form] input[name='firmware_url']");
+        if (urlInput) {
+          urlInput.value = fw.url;
+        }
+        // Update version input
+        const versionInput = document.querySelector("[data-esp32-ota-form] input[name='version']");
+        if (versionInput) {
+          versionInput.value = fw.version || '';
+        }
+        // Update target dropdown
+        const targetSelect = document.querySelector("[data-esp32-target]");
+        if (targetSelect) {
+          targetSelect.value = role;
+        }
+        addLog("ota", "URL firmware digunakan", `${role}: ${fw.url}`);
+      }
+    });
   });
   document.querySelector("[data-channel-on]")?.addEventListener("click", () => publishLiveChannel(255));
   document.querySelector("[data-channel-off]")?.addEventListener("click", () => publishLiveChannel(0));
@@ -4517,6 +5622,42 @@ render();
 loadLandingContent();
 loadElectricityRooms();
 loadTusDatabase();
+loadFirmwares();
+
+// Initialize browser history for back button navigation
+if (!window.history.state) {
+  window.history.replaceState({ view: state.view }, "", window.location.href);
+}
+
+// Handle browser back/forward button
+window.addEventListener("popstate", (event) => {
+  if (event.state && event.state.view) {
+    state.view = event.state.view;
+    state.authError = "";
+    state.authNotice = "";
+    // Clear login state if going to public views
+    if (["landing", "electricity", "tus-database"].includes(state.view)) {
+      // Keep current auth state
+    }
+    saveState();
+    render();
+  }
+});
+
+// Function to navigate with browser history
+function navigateTo(view, replace = false) {
+  state.view = view;
+  state.authError = "";
+  state.authNotice = "";
+  saveState();
+  if (replace) {
+    window.history.replaceState({ view }, "", window.location.href);
+  } else {
+    window.history.pushState({ view }, "", window.location.href);
+  }
+  render();
+}
+
 if (authToken) {
   loadCurrentUser().then(() => {
     if (isAdmin()) loadUsers();

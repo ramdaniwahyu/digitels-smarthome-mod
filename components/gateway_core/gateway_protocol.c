@@ -1279,6 +1279,17 @@ void gw_protocol_start(void) {
     xTaskCreate(protocol_tick_task, "gw_proto_tick", 4096, NULL, 5, NULL);
 }
 
+// Map LCD Nextion OTA statuses to standard OTA statuses for website display
+static const char* normalize_nextion_status(const char *status) {
+    if (!status) return status;
+    if (strcmp(status, "nextion_started") == 0) return "downloading";
+    if (strcmp(status, "nextion_progress") == 0) return "downloading";
+    if (strcmp(status, "nextion_done") == 0) return "downloaded";
+    if (strcmp(status, "nextion_failed") == 0) return "failed";
+    if (strcmp(status, "nextion_busy") == 0) return "busy";
+    return status;
+}
+
 void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
     cJSON *root = cJSON_Parse(json_str);
     if (!root) return;
@@ -1443,18 +1454,74 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
         return;
     }
 
-    if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "ota_status") == 0) {
+    // Handle ota_status from LCD (via ESP-NOW) - accept both "type" and "cmd" fields
+    cJSON *jtype_ota = cJSON_GetObjectItem(root, "type");
+    cJSON *jcmd_ota = cJSON_GetObjectItem(root, "cmd");
+    bool is_ota_status = false;
+    if (cJSON_IsString(jtype_ota) && strcmp(jtype_ota->valuestring, "ota_status") == 0) {
+        is_ota_status = true;
+    }
+    if (cJSON_IsString(jcmd_ota) && strcmp(jcmd_ota->valuestring, "ota_status") == 0) {
+        is_ota_status = true;
+    }
+
+    if (is_ota_status) {
         cJSON *jfrom = cJSON_GetObjectItem(root, "from");
         cJSON *jid = cJSON_GetObjectItem(root, "id");
         cJSON *jstatus = cJSON_GetObjectItem(root, "status");
         cJSON *jmessage = cJSON_GetObjectItem(root, "message");
+        cJSON *jprogress = cJSON_GetObjectItem(root, "progress");
+        cJSON *jrole = cJSON_GetObjectItem(root, "role");
 
-        if (cJSON_IsString(jfrom) && cJSON_IsNumber(jid) && cJSON_IsString(jstatus)) {
-            gw_mqtt_publish_ota_status(
-                jfrom->valuestring,
-                jid->valueint,
+        const char *role = "lcd";
+        int node_id = 0;
+
+        // Get role from jfrom or jrole
+        if (cJSON_IsString(jfrom)) {
+            role = jfrom->valuestring;
+        }
+        if (cJSON_IsString(jrole)) {
+            role = jrole->valuestring;
+        }
+
+        // Get node_id from jid
+        if (cJSON_IsNumber(jid)) {
+            node_id = jid->valueint;
+        }
+
+        // Extract progress if available
+        int progress = -1;
+        if (cJSON_IsNumber(jprogress)) {
+            progress = jprogress->valueint;
+        }
+
+        // Build message with progress if available
+        const char *msg = NULL;
+        char progress_msg[128] = {0};
+        if (cJSON_IsString(jmessage)) {
+            if (progress >= 0) {
+                snprintf(progress_msg, sizeof(progress_msg), "%s [%d%%]", jmessage->valuestring, progress);
+                msg = progress_msg;
+            } else {
+                msg = jmessage->valuestring;
+            }
+        }
+
+        ESP_LOGI(TAG, "GW: OTA status from %s:%d - status=%s progress=%d%%",
+                 role, node_id,
+                 cJSON_IsString(jstatus) ? jstatus->valuestring : "?",
+                 progress);
+
+        // Publish to MQTT
+        if (cJSON_IsString(jstatus)) {
+            gw_mqtt_publish_ota_status_ex(
+                role,
+                node_id,
                 jstatus->valuestring,
-                cJSON_IsString(jmessage) ? jmessage->valuestring : NULL
+                msg,
+                progress,
+                NULL,  // from_version
+                NULL   // to_version
             );
         }
         cJSON_Delete(root);

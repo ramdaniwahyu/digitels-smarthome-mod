@@ -1,10 +1,12 @@
 #include "esp_log.h"
 #include "radio_link.h"
 #include "nextion_uart.h"
+#include "driver/uart.h"
 #include "cJSON.h"
 #include "lcd_store.h"
 #include "digitels_config.h"
 #include "digitels_power.h"
+#include "digitels_ota.h"
 #include "gateway_protocol.h"
 #include "gateway_registry.h"
 #include "gateway_routes.h"
@@ -18,6 +20,8 @@
 #include "esp_err.h"
 #include "esp_random.h"
 #include "esp_system.h"
+#include "esp_http_client.h"
+#include "esp_crt_bundle.h"
 #include "driver/gpio.h"
 #include <stdio.h>
 #include <string.h>
@@ -57,7 +61,9 @@
 #define HMI_CMD_CLEAR_ALL_MAPS 901
 #define HMI_CMD_REQUEST_GATEWAY_MAPS 902
 #define NEXTION_OTA_TASK_STACK 8192
+#define NEXTION_OTA_CHUNK_SIZE 4096
 #define NEXTION_OTA_BAUD 115200
+#define NEXTION_OTA_HTTP_RETRY_MAX 5
 #define LCD_PAIRING_BUTTON_GPIO GPIO_NUM_0
 #define LCD_PAIRING_BUTTON_HOLD_MS 2000
 #define LCD_PAIRING_BUTTON_STACK 3072
@@ -124,6 +130,11 @@ typedef struct {
     char type[16];
     int node_id;
 } nextion_ota_job_t;
+
+typedef struct {
+    esp_http_client_handle_t client;
+    int content_length;
+} nextion_http_stream_t;
 
 static int s_pending_load_map_lamp = -1;
 static int s_selected_map_lamp = 0;
@@ -875,6 +886,58 @@ static void handle_rotate_aes(cJSON *root) {
     xTaskCreate(delayed_reboot_task, "aes_reboot", 2048, (void *)(uintptr_t)reboot_ms, 8, NULL);
 }
 
+// OTA HTTP Status - Kirim status via HTTP ke backend
+// Ini lebih reliable dibanding via ESP-NOW/MQTT relay
+static void ota_http_status(const char *status, const char *message, int progress, int total_bytes) {
+    const digitels_runtime_config_t *cfg = digitels_config_current();
+    const char *backend_url = cfg->backend_url[0] ? cfg->backend_url : DIGITELS_OTA_BACKEND_URL;
+
+    char url[256];
+    snprintf(url, sizeof(url), "%s/api/ota/status", backend_url);
+
+    // Build JSON payload
+    char post_data[512];
+    int len = snprintf(post_data, sizeof(post_data),
+        "{\"role\":\"lcd\",\"node\":%d,\"status\":\"%s\",\"message\":\"%s\"",
+        lcd_node_id(), status ? status : "", message ? message : "");
+
+    // Add progress if available
+    if (progress >= 0) {
+        len += snprintf(post_data + len, sizeof(post_data) - len, ",\"progress\":%d", progress);
+    }
+    if (total_bytes > 0) {
+        len += snprintf(post_data + len, sizeof(post_data) - len, ",\"total_bytes\":%d", total_bytes);
+    }
+    snprintf(post_data + len, sizeof(post_data) - len, "}");
+
+    // HTTP POST request
+    esp_http_client_config_t http_config = {
+        .url = url,
+        .method = HTTP_METHOD_POST,
+        .timeout_ms = 5000,
+        .skip_cert_common_name_check = true,
+    };
+
+    esp_http_client_handle_t client = esp_http_client_init(&http_config);
+    if (!client) {
+        ESP_LOGW(TAG, "OTA HTTP: Failed to init HTTP client");
+        return;
+    }
+
+    esp_http_client_set_header(client, "Content-Type", "application/json");
+    esp_http_client_set_post_field(client, post_data, strlen(post_data));
+
+    esp_err_t err = esp_http_client_perform(client);
+    if (err == ESP_OK) {
+        int status_code = esp_http_client_get_status_code(client);
+        ESP_LOGI(TAG, "OTA HTTP: Status sent, code=%d", status_code);
+    } else {
+        ESP_LOGW(TAG, "OTA HTTP: Failed to send status: %s", esp_err_to_name(err));
+    }
+
+    esp_http_client_cleanup(client);
+}
+
 static void publish_ota_status(const char *status, const char *message) {
     if (!s_nextion_ota_running) {
         char log_buf[96];
@@ -882,6 +945,10 @@ static void publish_ota_status(const char *status, const char *message) {
         nextion_log(log_buf);
     }
 
+    // Kirim status via HTTP ke backend (lebih reliable)
+    ota_http_status(status, message, -1, 0);
+
+    // Opsional: juga kirim via ESP-NOW ke gateway untuk backward compatibility
     cJSON *root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "type", "ota_status");
     cJSON_AddStringToObject(root, "from", "lcd");
@@ -897,6 +964,71 @@ static void publish_ota_status(const char *status, const char *message) {
     free(msg);
 }
 
+static void nextion_http_close(nextion_http_stream_t *stream) {
+    if (!stream || !stream->client) return;
+    esp_http_client_close(stream->client);
+    esp_http_client_cleanup(stream->client);
+    stream->client = NULL;
+    stream->content_length = 0;
+}
+
+static bool nextion_http_open(const char *url, int offset, nextion_http_stream_t *stream) {
+    if (!url || !stream) return false;
+    memset(stream, 0, sizeof(*stream));
+
+    esp_http_client_config_t config = {
+        .url = url,
+        .timeout_ms = 60000,
+        .keep_alive_enable = false,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+    };
+    stream->client = esp_http_client_init(&config);
+    if (!stream->client) return false;
+
+    char range[48];
+    if (offset > 0) {
+        snprintf(range, sizeof(range), "bytes=%d-", offset);
+        esp_http_client_set_header(stream->client, "Range", range);
+    }
+
+    esp_err_t err = esp_http_client_open(stream->client, 0);
+    if (err != ESP_OK) {
+        nextion_http_close(stream);
+        return false;
+    }
+
+    stream->content_length = esp_http_client_fetch_headers(stream->client);
+    int status = esp_http_client_get_status_code(stream->client);
+    if (offset > 0 && status != 206) {
+        ESP_LOGE(TAG, "HTTP Range tidak didukung status=%d", status);
+        nextion_http_close(stream);
+        return false;
+    }
+    if (offset == 0 && status >= 400) {
+        ESP_LOGE(TAG, "HTTP status=%d", status);
+        nextion_http_close(stream);
+        return false;
+    }
+    return stream->content_length > 0;
+}
+
+static bool nextion_upload_begin_default(size_t file_size) {
+    char msg[64];
+    snprintf(msg, sizeof(msg), "Nextion baud %d", NEXTION_OTA_BAUD);
+    publish_ota_status("nextion_progress", msg);
+
+    // Reset Nextion to ensure it's ready for upload mode
+    ESP_LOGW(TAG, "NextionOTA: Resetting Nextion before upload...");
+    nextion_reset_for_upload();
+
+    // Wait for Nextion to be ready after reset
+    ESP_LOGW(TAG, "NextionOTA: Verifying Nextion is responsive...");
+    nextion_reset_baud();
+    vTaskDelay(pdMS_TO_TICKS(500));
+
+    return nextion_upload_begin(file_size, NEXTION_OTA_BAUD, pdMS_TO_TICKS(30000));
+}
+
 static void nextion_ota_task(void *arg) {
     nextion_ota_job_t *job = (nextion_ota_job_t *)arg;
     if (!job) {
@@ -907,36 +1039,193 @@ static void nextion_ota_task(void *arg) {
 
     publish_ota_status("nextion_started", job->url);
 
-    // LCD Pure: Selalu tolak OTA karena WiFi network akan mengganggu ESP-NOW channel
-    // OTA hanya bisa dilakukan jika LCD beroperasi dalam mode dengan WiFi
-    publish_ota_status("nextion_failed", "Pure ESP-NOW: OTA tidak tersedia");
-    nextion_log("OTA: perlu WiFi");
+    // LCD Pure: Konek WiFi sementara untuk download firmware Nextion
+    // ESPNow channel akan dipulihkan setelah OTA selesai
+    if (!digitels_ota_ensure_wifi()) {
+        publish_ota_status("nextion_failed", "WiFi tidak siap");
+        free(job);
+        s_nextion_ota_running = false;
+        vTaskDelete(NULL);
+        return;
+    }
+
+    nextion_http_stream_t stream = {0};
+    if (!nextion_http_open(job->url, 0, &stream)) {
+        publish_ota_status("nextion_failed", "HTTP open gagal");
+        digitels_ota_restore_espnow_channel();
+        free(job);
+        s_nextion_ota_running = false;
+        vTaskDelete(NULL);
+        return;
+    }
+
+    int content_length = stream.content_length;
+    if (content_length <= 0) {
+        publish_ota_status("nextion_failed", "Content-Length .tft kosong");
+        nextion_http_close(&stream);
+        digitels_ota_restore_espnow_channel();
+        free(job);
+        s_nextion_ota_running = false;
+        vTaskDelete(NULL);
+        return;
+    }
+
+    uint8_t *chunk = malloc(NEXTION_OTA_CHUNK_SIZE);
+    if (!chunk) {
+        publish_ota_status("nextion_failed", "Memori chunk tidak cukup");
+        nextion_http_close(&stream);
+        digitels_ota_restore_espnow_channel();
+        free(job);
+        s_nextion_ota_running = false;
+        vTaskDelete(NULL);
+        return;
+    }
+
+    bool ok = false;
+    int total = 0;
+    int fill = 0;
+    int last_percent = -1;
+    int zero_reads = 0;
+    int http_retries = 0;
+
+    // Reset Nextion BEFORE taking exclusive mode (reset doesn't need mutex)
+    ESP_LOGW(TAG, "NextionOTA: Resetting Nextion...");
+    nextion_reset_for_upload();
+    vTaskDelay(pdMS_TO_TICKS(500));
+
+    if (!nextion_begin_exclusive(pdMS_TO_TICKS(2000))) {
+        publish_ota_status("nextion_failed", "UART Nextion sibuk");
+        goto done;
+    }
+
+    // Test UART communication before upload
+    ESP_LOGW(TAG, "NextionOTA: Testing UART communication...");
+    uart_flush_input(NEXTION_UART_NUM);
+    nextion_send_nolock("connect");
+    vTaskDelay(pdMS_TO_TICKS(500));
+    uint8_t buf[64];
+    int rlen = uart_read_bytes(NEXTION_UART_NUM, buf, sizeof(buf)-1, pdMS_TO_TICKS(200));
+    if (rlen > 0) {
+        buf[rlen] = 0;
+        ESP_LOGW(TAG, "NextionOTA: UART test received: %d bytes", rlen);
+        for (int i = 0; i < rlen && i < 20; i++) {
+            ESP_LOGW(TAG, "  byte[%d] = 0x%02X '%c'", i, buf[i], (buf[i] >= 32 && buf[i] < 127) ? buf[i] : '.');
+        }
+    } else {
+        ESP_LOGW(TAG, "NextionOTA: No response to 'connect' command");
+    }
+    uart_flush_input(NEXTION_UART_NUM);
+
+    if (!nextion_upload_begin((size_t)content_length, NEXTION_OTA_BAUD, pdMS_TO_TICKS(30000))) {
+        publish_ota_status("nextion_failed", "Nextion tidak ACK mode upload");
+        nextion_end_exclusive();
+        goto done;
+    }
+    publish_ota_status("nextion_progress", "Nextion upload baud 115200");
+
+    while (total < content_length) {
+        int need = NEXTION_OTA_CHUNK_SIZE - fill;
+        int remain = content_length - total - fill;
+        if (need > remain) need = remain;
+
+        int read = esp_http_client_read(stream.client, (char *)chunk + fill, need);
+        if (read < 0) {
+            if (http_retries++ >= NEXTION_OTA_HTTP_RETRY_MAX) {
+                publish_ota_status("nextion_failed", "HTTP read gagal");
+                break;
+            }
+            int resume_at = total + fill;
+            char msg[80];
+            snprintf(msg, sizeof(msg), "HTTP retry %d @%d", http_retries, resume_at);
+            publish_ota_status("nextion_progress", msg);
+            nextion_http_close(&stream);
+            if (!nextion_http_open(job->url, resume_at, &stream)) {
+                publish_ota_status("nextion_failed", "HTTP resume gagal");
+                break;
+            }
+            zero_reads = 0;
+            continue;
+        }
+        if (read == 0) {
+            if (++zero_reads > 500) {
+                publish_ota_status("nextion_failed", "HTTP read timeout");
+                break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
+        zero_reads = 0;
+        http_retries = 0;
+
+        fill += read;
+        if (fill == NEXTION_OTA_CHUNK_SIZE || total + fill == content_length) {
+            if (!nextion_upload_write_chunk(chunk, (size_t)fill, pdMS_TO_TICKS(30000))) {
+                publish_ota_status("nextion_failed", "Nextion chunk tidak ACK");
+                break;
+            }
+            total += fill;
+            fill = 0;
+
+            int percent = (total * 100) / content_length;
+            if (percent >= last_percent + 10 || percent == 100) {
+                char msg[64];
+                snprintf(msg, sizeof(msg), "Nextion %d%%", percent);
+                publish_ota_status("nextion_progress", msg);
+                last_percent = percent;
+            }
+        }
+    }
+
+    ok = total == content_length;
+    nextion_end_exclusive();
+
+done:
+    free(chunk);
+    nextion_http_close(&stream);
+
+    // IMPORTANT: Restore ESPNow channel setelah Nextion OTA selesai
+    digitels_ota_restore_espnow_channel();
+
+    if (ok) {
+        publish_ota_status("nextion_done", job->type[0] ? job->type : "tft");
+        nextion_log("Nextion OTA selesai");
+    }
     free(job);
     s_nextion_ota_running = false;
     vTaskDelete(NULL);
 }
 
 static bool start_nextion_ota_from_json(cJSON *root) {
-    if (!root) return false;
+    if (!root) {
+        ESP_LOGE(TAG, "NextionOTA: root is NULL");
+        return false;
+    }
     if (s_nextion_ota_running) {
+        ESP_LOGW(TAG, "NextionOTA: Already running, rejecting");
         publish_ota_status("nextion_busy", "Nextion OTA masih berjalan");
         return false;
     }
 
     cJSON *jid = cJSON_GetObjectItem(root, "id");
-    if (cJSON_IsNumber(jid) && jid->valueint != lcd_node_id()) {
+    int local_id = lcd_node_id();
+    ESP_LOGW(TAG, "NextionOTA: local_id=%d, target_id=%d", local_id, jid ? jid->valueint : -1);
+    if (cJSON_IsNumber(jid) && jid->valueint != local_id) {
         // ESP_LOGD(TAG, "Nextion OTA ignored target=%d local=%d", jid->valueint, lcd_node_id());
+        ESP_LOGW(TAG, "NextionOTA: ID mismatch, ignored");
         return false;
     }
 
     cJSON *jurl = cJSON_GetObjectItem(root, "url");
     if (!cJSON_IsString(jurl) || jurl->valuestring[0] == '\0') {
+        ESP_LOGE(TAG, "NextionOTA: URL is empty");
         publish_ota_status("nextion_failed", "URL .tft kosong");
         return false;
     }
+    ESP_LOGW(TAG, "NextionOTA: URL=%s", jurl->valuestring);
 
     nextion_ota_job_t *job = calloc(1, sizeof(*job));
     if (!job) {
+        ESP_LOGE(TAG, "NextionOTA: Memory alloc failed");
         publish_ota_status("nextion_failed", "Memori job tidak cukup");
         return false;
     }
@@ -947,12 +1236,15 @@ static bool start_nextion_ota_from_json(cJSON *root) {
     job->node_id = lcd_node_id();
 
     s_nextion_ota_running = true;
+    ESP_LOGW(TAG, "NextionOTA: Starting task...");
     if (xTaskCreate(nextion_ota_task, "nextion_ota", NEXTION_OTA_TASK_STACK, job, 5, NULL) != pdPASS) {
         s_nextion_ota_running = false;
         free(job);
+        ESP_LOGE(TAG, "NextionOTA: Task creation failed");
         publish_ota_status("nextion_failed", "Task Nextion OTA gagal");
         return false;
     }
+    ESP_LOGW(TAG, "NextionOTA: Task started successfully");
     return true;
 }
 
@@ -2563,8 +2855,22 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
         cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0 &&
         cJSON_IsString(jcmd) &&
         (strcmp(jcmd->valuestring, "ota_start") == 0 || strcmp(jcmd->valuestring, "ota") == 0)) {
-        // LCD Pure: Firmware OTA ditolak karena WiFi mengganggu ESP-NOW channel
-        // ESP_LOGW(TAG, "OTA ditolak: Pure ESP-NOW mode tidak mendukung firmware OTA");
+        // LCD Pure: Firmware OTA menggunakan WiFi sementara dengan preservasi channel ESP-NOW
+        // digitels_ota.c sudah menangani:
+        // 1. Menyimpan channel ESP-NOW sebelum WiFi connect
+        // 2. Download firmware via HTTP
+        // 3. Merestore channel ESP-NOW setelah download selesai
+        ESP_LOGI(TAG, "LCD: Menerima perintah Firmware OTA dari gateway (role=lcd)");
+
+        // Set gateway MAC untuk status reporting via ESP-NOW
+        digitels_ota_set_gw_mac(s_gw_mac);
+
+        if (digitels_ota_start_from_json(root)) {
+            ESP_LOGI(TAG, "LCD: OTA task dimulai");
+        } else {
+            ESP_LOGW(TAG, "LCD: OTA ditolak");
+            publish_ota_status("ota_rejected", "OTA gagal diproses");
+        }
         cJSON_Delete(root);
         return;
     }
@@ -2572,6 +2878,7 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
     if (from_gateway &&
         cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0 &&
         cJSON_IsString(jcmd) && strcmp(jcmd->valuestring, "nextion_ota") == 0) {
+        ESP_LOGW(TAG, "LCD: Received nextion_ota command from gateway");
         start_nextion_ota_from_json(root);
         cJSON_Delete(root);
         return;
@@ -3711,8 +4018,10 @@ void lcd_logic_init(bool integrated_gateway) {
         ESP_LOGI(TAG, "No gateway paired - standalone mode");
     }
 
-    // LCD Pure: OTA tidak diinisialisasi karena WiFi mengganggu ESP-NOW channel
-    // Firmware dan Nextion OTA harus dilakukan dalam mode non-pure
+    // LCD Pure: OTA dengan temporary WiFi - channel ESPNow dipertahankan
+    // WiFi channel TIDAK disimpan ke NVS, hanya untuk download firmware sementara
+    digitels_ota_lcd_init();
+    ESP_LOGI(TAG, "LCD OTA initialized - Pure mode (HTTP download, no MQTT)");
 
     xTaskCreate(lcd_tick_task, "lcd_tick", 4096, NULL, 5, NULL);
     xTaskCreate(lcd_pairing_button_task, "lcd_pair_btn", LCD_PAIRING_BUTTON_STACK, NULL, 5, NULL);
