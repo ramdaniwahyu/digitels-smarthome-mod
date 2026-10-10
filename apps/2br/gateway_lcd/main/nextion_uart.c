@@ -21,6 +21,10 @@ static volatile bool s_exclusive = false;
 // Progress tracking for OTA upload
 static size_t s_total_sent = 0;
 static size_t s_last_progress_log = 0;
+static size_t s_expected_size = 0;
+static size_t s_sent_packets = 0;
+static int s_detected_baudrate = 0;
+static bool s_upload_prepared = false;
 
 static void dispatch_ascii(uint8_t *data, int *buffer_index) {
     if (*buffer_index <= 0) return;
@@ -35,13 +39,29 @@ static void dispatch_ascii(uint8_t *data, int *buffer_index) {
 static void nextion_rx_task(void *arg) {
     uint8_t *data = (uint8_t *) malloc(RX_BUF_SIZE);
     int buffer_index = 0;
+    if (!data) {
+        ESP_LOGE(TAG, "Failed to allocate UART receive buffer");
+        vTaskDelete(NULL);
+        return;
+    }
 
     while (1) {
         if (s_exclusive) {
+            buffer_index = 0;
+            vTaskDelay(pdMS_TO_TICKS(25));
+            continue;
+        }
+
+        if (xSemaphoreTake(s_uart_mutex, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+        if (s_exclusive) {
+            xSemaphoreGive(s_uart_mutex);
             vTaskDelay(pdMS_TO_TICKS(25));
             continue;
         }
         int len = uart_read_bytes(NEXTION_UART_NUM, data + buffer_index, 1, pdMS_TO_TICKS(100));
+        xSemaphoreGive(s_uart_mutex);
         if (len > 0) {
             if ((data[buffer_index] == '\n' || data[buffer_index] == '\r') && buffer_index > 0) {
                 dispatch_ascii(data, &buffer_index);
@@ -191,6 +211,12 @@ bool nextion_begin_exclusive(TickType_t timeout) {
 }
 
 void nextion_end_exclusive(void) {
+    if (s_upload_prepared) {
+        ESP_LOGW(TAG, "Nextion OTA: waiting for display before final reset");
+        vTaskDelay(pdMS_TO_TICKS(1600));
+        nextion_send_raw_nolock("rest");
+        s_upload_prepared = false;
+    }
     nextion_reset_baud();
     s_exclusive = false;
     if (s_uart_mutex) xSemaphoreGive(s_uart_mutex);
@@ -204,20 +230,18 @@ void nextion_reset_baud(void) {
 // ============================================================================
 // Nextion OTA Upload - ESPNexUpload Compatible Sequence
 // Based on: https://github.com/Nredor/ESPNexUpload
-// Using baudrate 115200 (same as successful Arduino code)
+// Negotiate at 921600, then transfer firmware at 115200.
 // ============================================================================
-
-// Use ESPNexUpload style with 0x00 prefix (works with TJC!)
-#define USE_ESPNEXUPLOAD_SEQUENCE 1
 
 // Original simple command sender (NO 0x00 prefix) - Most commands use this
 static bool send_nextion_cmd(const char *cmd) {
     char str[128];
     snprintf(str, sizeof(str), "%s\xFF\xFF\xFF", cmd);
     int len = strlen(str);
+    uart_flush_input(NEXTION_UART_NUM);
     int written = uart_write_bytes(NEXTION_UART_NUM, str, len);
-    uart_wait_tx_done(NEXTION_UART_NUM, pdMS_TO_TICKS(100));
-    return written == len;
+    return written == len &&
+           uart_wait_tx_done(NEXTION_UART_NUM, pdMS_TO_TICKS(100)) == ESP_OK;
 }
 
 // ESPNexUpload-style: Send empty command with 0x00 prefix
@@ -225,38 +249,46 @@ static bool send_nextion_cmd(const char *cmd) {
 static void send_empty_with_null_head(void) {
     uint8_t null_head = 0x00;
     uint8_t ff[3] = {0xFF, 0xFF, 0xFF};
+    uart_flush_input(NEXTION_UART_NUM);
     uart_write_bytes(NEXTION_UART_NUM, (const char *)&null_head, 1);
     uart_write_bytes(NEXTION_UART_NUM, (const char *)ff, 3);
     uart_wait_tx_done(NEXTION_UART_NUM, pdMS_TO_TICKS(100));
 }
 
-// Send special 0xFF 0xFF 0x00 (no tail, no 0x00 prefix)
-static void send_ff_ff_00(void) {
-    uint8_t data[3] = {0xFF, 0xFF, 0x00};
-    uart_write_bytes(NEXTION_UART_NUM, (const char *)data, 3);
+// ESPNexUpload's char array ends at 0x00, so this sends only two 0xFF bytes.
+static void send_two_ff(void) {
+    uint8_t data[2] = {0xFF, 0xFF};
+    uart_flush_input(NEXTION_UART_NUM);
+    uart_write_bytes(NEXTION_UART_NUM, (const char *)data, sizeof(data));
     uart_wait_tx_done(NEXTION_UART_NUM, pdMS_TO_TICKS(100));
 }
 
 // Receive response from Nextion with timeout
 // Returns number of bytes received
 // Special handling for ACK byte (0x05) which comes WITHOUT 0xFF terminator
-static int recv_nextion_response(uint8_t *buf, int buf_size, int timeout_ms) {
+static int recv_nextion_response(uint8_t *buf, int buf_size, int timeout_ms, bool stop_on_ack) {
     int64_t start = esp_timer_get_time() / 1000;
     int64_t deadline = start + timeout_ms;
     int total = 0;
     int ff_count = 0;
 
     while (esp_timer_get_time() / 1000 < deadline) {
+        if (total >= buf_size) {
+            ESP_LOGW(TAG, "NextionRX: response buffer full (%d bytes)", total);
+            return total;
+        }
         int len = uart_read_bytes(NEXTION_UART_NUM, buf + total, buf_size - total, pdMS_TO_TICKS(10));
         if (len > 0) {
-            ESP_LOGW(TAG, "NextionRX: +%d bytes (total=%d)", len, total + len);
-
             // Check each byte
             for (int i = 0; i < len; i++) {
                 uint8_t byte = buf[total + i];
 
+                if (byte == 0x00) {
+                    continue;
+                }
+
                 // ACK 0x05 comes WITHOUT 0xFF terminator - detect it first!
-                if (byte == 0x05) {
+                if (stop_on_ack && byte == 0x05) {
                     ESP_LOGW(TAG, "NextionRX: Got ACK 0x05!");
                     return total + i + 1;
                 }
@@ -281,16 +313,6 @@ static int recv_nextion_response(uint8_t *buf, int buf_size, int timeout_ms) {
     return total;
 }
 
-// Check if response contains specific byte
-static bool response_contains(uint8_t *buf, int len, uint8_t byte) {
-    for (int i = 0; i < len; i++) {
-        if (buf[i] == byte) {
-            return true;
-        }
-    }
-    return false;
-}
-
 // Check if response contains string
 static bool response_contains_string(uint8_t *buf, int len, const char *str) {
     if (len < (int)strlen(str)) return false;
@@ -307,74 +329,131 @@ static bool response_contains_string(uint8_t *buf, int len, const char *str) {
     return false;
 }
 
-// ESPNexUpload-style initialization sequence
-// EXACT match to ESPNexUpload library from Arduino
-// KEY: Most commands use NO 0x00 prefix, only empty "" uses 0x00 prefix
-static bool nextion_esnexupload_init_sequence(void) {
-    uint8_t buf[128];
-    int len;
+// Match ESPNexUpload's baudrate probe, including its two-byte FF separator.
+static bool nextion_search_baudrate(int baud_rate) {
+    uint8_t first_response[128];
+    uint8_t response[128];
 
-    ESP_LOGW(TAG, "=== ESPNexUpload Init Sequence ===");
-
-    // ESPNexUpload starts at 115200 baud, not 921600
-    // Step 1: Flush and wait
+    ESP_LOGW(TAG, "Nextion: probing baudrate %d", baud_rate);
+    if (uart_set_baudrate(NEXTION_UART_NUM, baud_rate) != ESP_OK) {
+        ESP_LOGE(TAG, "Nextion: failed to set baudrate %d", baud_rate);
+        return false;
+    }
     uart_flush_input(NEXTION_UART_NUM);
-    vTaskDelay(pdMS_TO_TICKS(1500)); // Wait 1.5s for display to be ready
 
-    // Step 2: Send DRAKJHSUYDGBNCJHGJKSHBDN - NO null head!
-    ESP_LOGW(TAG, "Step1: Sending DRAKJHSUYDGBNCJHGJKSHBDN (no 0x00)...");
-    send_nextion_cmd("DRAKJHSUYDGBNCJHGJKSHBDN");
-    vTaskDelay(pdMS_TO_TICKS(100));
-
-    // Step 3: Send empty with 0x00 prefix - THIS IS THE ONLY ONE THAT USES 0x00!
-    ESP_LOGW(TAG, "Step2: Sending empty with 0x00 prefix...");
+    if (!send_nextion_cmd("DRAKJHSUYDGBNCJHGJKSHBDN")) {
+        return false;
+    }
     send_empty_with_null_head();
+    int first_len = recv_nextion_response(first_response, sizeof(first_response), 500, false);
+
+    if (!send_nextion_cmd("connect")) {
+        return false;
+    }
+    recv_nextion_response(response, sizeof(response), 500, false);
+
+    vTaskDelay(pdMS_TO_TICKS(110));
+    send_two_ff();
+    if (!send_nextion_cmd("connect")) {
+        return false;
+    }
+    int response_len = recv_nextion_response(response, sizeof(response), 500, false);
+
+    bool found = response_contains_string(response, response_len, "comok") ||
+                 (response_len > 0 && response[0] == 0x1A) ||
+                 (first_len > 0 && first_response[0] == 0x1A);
+    if (found) {
+        ESP_LOGW(TAG, "Nextion: detected baudrate %d", baud_rate);
+    }
+    return found;
+}
+
+static bool nextion_echo_test(const char *text) {
+    char command[64];
+    uint8_t response[128];
+    int length = snprintf(command, sizeof(command), "print \"%s\"", text);
+    if (length < 0 || length >= (int)sizeof(command) || !send_nextion_cmd(command)) {
+        return false;
+    }
+
+    int response_len = recv_nextion_response(response, sizeof(response), 500, false);
+    if (!response_contains_string(response, response_len, text)) {
+        ESP_LOGE(TAG, "Nextion: echo '%s' failed (response_len=%d)", text, response_len);
+        for (int i = 0; i < response_len && i < 32; i++) {
+            ESP_LOGE(TAG, "Nextion: echo response[%d]=0x%02X", i, response[i]);
+        }
+        return false;
+    }
+    return true;
+}
+
+static bool nextion_prepare_connection(int *detected_baudrate) {
+    static const int baudrates[] = {921600, 115200, 57600, 38400, 19200, 9600, 4800, 2400};
+    int detected = 0;
+
+    ESP_LOGW(TAG, "Nextion: searching display baudrate");
+    for (size_t i = 0; i < sizeof(baudrates) / sizeof(baudrates[0]); i++) {
+        if (nextion_search_baudrate(baudrates[i])) {
+            detected = baudrates[i];
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1500));
+    }
+    if (detected == 0) {
+        ESP_LOGE(TAG, "Nextion: could not detect display baudrate");
+        return false;
+    }
+
     vTaskDelay(pdMS_TO_TICKS(100));
-
-    // Step 4: First connect - NO null head!
-    ESP_LOGW(TAG, "Step3: Sending first 'connect' (no 0x00)...");
-    uart_flush_input(NEXTION_UART_NUM);
-    send_nextion_cmd("connect");
-    len = recv_nextion_response(buf, sizeof(buf), 500);
-    if (len > 0) {
-        ESP_LOGW(TAG, "  First connect response: %d bytes", len);
-        for (int i = 0; i < len && i < 20; i++) {
-            ESP_LOGW(TAG, "    [%d]=0x%02X '%c'", i, buf[i],
-                     (buf[i] >= 32 && buf[i] < 127) ? buf[i] : '.');
-        }
-        if (response_contains_string(buf, len, "comok")) {
-            ESP_LOGW(TAG, "  Got 'comok'!");
-        }
+    if (!send_nextion_cmd("runmod=2")) {
+        ESP_LOGE(TAG, "Nextion: failed to set running mode");
+        return false;
     }
-
-    // Step 5: Send 0xFF 0xFF 0x00 (no tail)
-    ESP_LOGW(TAG, "Step4: Sending 0xFF 0xFF 0x00...");
-    vTaskDelay(pdMS_TO_TICKS(110)); // delay(110) from ESPNexUpload
-    send_ff_ff_00();
-
-    // Step 6: Second connect - NO null head!
-    ESP_LOGW(TAG, "Step5: Sending second 'connect' (no 0x00)...");
-    uart_flush_input(NEXTION_UART_NUM);
-    send_nextion_cmd("connect");
-    len = recv_nextion_response(buf, sizeof(buf), 500);
-    if (len > 0) {
-        ESP_LOGW(TAG, "  Second connect response: %d bytes", len);
-        for (int i = 0; i < len && i < 20; i++) {
-            ESP_LOGW(TAG, "    [%d]=0x%02X '%c'", i, buf[i],
-                     (buf[i] >= 32 && buf[i] < 127) ? buf[i] : '.');
-        }
-        if (response_contains_string(buf, len, "comok")) {
-            ESP_LOGW(TAG, "  Got 'comok'!");
-        }
-    }
-
-    // Step 7: Set runmod=2 - NO null head!
-    ESP_LOGW(TAG, "Step6: Setting runmod=2 (no 0x00)...");
-    send_nextion_cmd("runmod=2");
     vTaskDelay(pdMS_TO_TICKS(60));
-    uart_flush_input(NEXTION_UART_NUM);
+    if (!nextion_echo_test("mystop_yesABC")) {
+        ESP_LOGE(TAG, "Nextion: echo test failed");
+        return false;
+    }
 
-    ESP_LOGW(TAG, "=== ESPNexUpload Init Complete ===");
+    uint8_t response[128];
+    if (!send_nextion_cmd("get sleep")) {
+        return false;
+    }
+    int response_len = recv_nextion_response(response, sizeof(response), 500, false);
+    if (response_len < 2 || response[0] != 0x71) {
+        ESP_LOGE(TAG, "Nextion: invalid response to 'get sleep' (%d bytes)", response_len);
+        return false;
+    }
+    bool wake_display = response[1] != 0;
+
+    if (!send_nextion_cmd("get dim")) {
+        return false;
+    }
+    response_len = recv_nextion_response(response, sizeof(response), 500, false);
+    if (response_len < 2 || response[0] != 0x71) {
+        ESP_LOGE(TAG, "Nextion: invalid response to 'get dim' (%d bytes)", response_len);
+        return false;
+    }
+    bool restore_backlight = response[1] == 0;
+
+    if (!nextion_echo_test("ABC")) {
+        ESP_LOGE(TAG, "Nextion: sleep/dim echo test failed");
+        return false;
+    }
+    if (wake_display) {
+        if (!send_nextion_cmd("sleep=0")) {
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+    if (restore_backlight) {
+        if (!send_nextion_cmd("dim=100")) {
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(15));
+    }
+
+    *detected_baudrate = detected;
     return true;
 }
 
@@ -386,9 +465,11 @@ static bool wait_for_ack_byte(uint8_t expected_ack, int timeout_ms) {
 
     while (esp_timer_get_time() / 1000 < deadline) {
         int len = uart_read_bytes(NEXTION_UART_NUM, buf, sizeof(buf), pdMS_TO_TICKS(10));
-        if (len > 0 && buf[0] == expected_ack) {
-            ESP_LOGW(TAG, "Nextion: ACK 0x%02X received!", expected_ack);
-            return true;
+        for (int i = 0; i < len; i++) {
+            if (buf[i] == expected_ack) {
+                ESP_LOGW(TAG, "Nextion: ACK 0x%02X received!", expected_ack);
+                return true;
+            }
         }
         vTaskDelay(pdMS_TO_TICKS(5));
     }
@@ -400,350 +481,159 @@ static bool wait_for_ack_byte(uint8_t expected_ack, int timeout_ms) {
 // EXACT match to: https://github.com/Nredor/ESPNexUpload
 // KEY: "00" and "whmi-wri" use NO 0x00 prefix!
 // IMPORTANT: whmi-wri is sent at DETECTED baudrate (921600), ACK comes at upload baudrate (115200)
-static bool nextion_send_upload_command_esnexupload(size_t file_size, int baud_rate) {
+static bool nextion_send_upload_command_esnexupload(
+    size_t file_size,
+    int baud_rate,
+    TickType_t display_baud_timeout,
+    TickType_t upload_baud_timeout
+) {
     char cmd[64];
-    uint8_t buf[128];
-    int len;
-
     snprintf(cmd, sizeof(cmd), "whmi-wri %u,%d,0", (unsigned)file_size, baud_rate);
 
     ESP_LOGW(TAG, "=== ESPNexUpload whmi-wri Sequence ===");
-    ESP_LOGW(TAG, "Command: '%s' (sent at detected baud %d)", cmd, NEXTION_BAUD_RATE);
+    ESP_LOGW(TAG, "Command: '%s' (sent at detected baud %d)", cmd, s_detected_baudrate);
     ESP_LOGW(TAG, "ACK 0x05 will be received at upload baud %d", baud_rate);
 
-    // Flush input buffer before sending '00'
     ESP_LOGW(TAG, "Step0: Flushing input buffer before '00'...");
     uart_flush_input(NEXTION_UART_NUM);
-    vTaskDelay(pdMS_TO_TICKS(50));
 
-    // ESPNexUpload sends "00" - NO null head!
     ESP_LOGW(TAG, "Step1: Sending '00' (no 0x00 prefix)...");
-    send_nextion_cmd("00");
-    vTaskDelay(pdMS_TO_TICKS(100));  // delay(0.1) from ESPNexUpload
-    len = recv_nextion_response(buf, sizeof(buf), 1000);
-    if (len > 0) {
-        ESP_LOGW(TAG, "  Response to '00': %d bytes", len);
-        for (int i = 0; i < len && i < 8; i++) {
-            ESP_LOGW(TAG, "    [%d]=0x%02X '%c'", i, buf[i],
-                     (buf[i] >= 32 && buf[i] < 127) ? buf[i] : '.');
-        }
-        if (buf[0] == 0x05) {
-            ESP_LOGW(TAG, "  Got ACK 0x05 from '00'!");
-        }
+    if (!send_nextion_cmd("00")) {
+        ESP_LOGE(TAG, "Nextion OTA: failed to send initialization command");
+        return false;
     }
+    // The library reads this response but does not require an ACK at this stage.
+    uint8_t response[128];
+    recv_nextion_response(
+        response, sizeof(response), (int)(display_baud_timeout * portTICK_PERIOD_MS), true);
 
-    // Wait before sending whmi-wri (ESPNexUpload delay)
-    ESP_LOGW(TAG, "Step1b: Waiting 100ms before whmi-wri...");
-    vTaskDelay(pdMS_TO_TICKS(100));
-
-    // Flush input buffer before whmi-wri
     ESP_LOGW(TAG, "Step2: Flushing input buffer before whmi-wri...");
     uart_flush_input(NEXTION_UART_NUM);
 
-    // Send whmi-wri at DETECTED baudrate (921600) - NO null head!
-    ESP_LOGW(TAG, "Step3: Sending whmi-wri at detected baudrate %d...", NEXTION_BAUD_RATE);
-    send_nextion_cmd(cmd);
+    ESP_LOGW(TAG, "Step3: Sending whmi-wri at detected baudrate %d...", s_detected_baudrate);
+    if (!send_nextion_cmd(cmd)) {
+        ESP_LOGE(TAG, "Nextion OTA: failed to send whmi-wri command");
+        return false;
+    }
 
-    // CRITICAL: Flush TX buffer BEFORE changing baudrate!
-    // ESPNexUpload comment: "Without flush, the whmi command will NOT be transmitted
-    // because switching to another baudrate has higher priority"
     ESP_LOGW(TAG, "Step4: Flushing TX buffer before baudrate switch...");
-    uart_wait_tx_done(NEXTION_UART_NUM, pdMS_TO_TICKS(1000));
+    if (uart_wait_tx_done(NEXTION_UART_NUM, pdMS_TO_TICKS(1000)) != ESP_OK) {
+        ESP_LOGE(TAG, "Nextion OTA: whmi-wri transmission timed out");
+        return false;
+    }
 
     // Switch to upload baudrate AFTER whmi-wri is sent
     ESP_LOGW(TAG, "Step5: Switching to upload baudrate %d...", baud_rate);
-    uart_set_baudrate(NEXTION_UART_NUM, baud_rate);
-    uart_flush_input(NEXTION_UART_NUM);
+    if (uart_set_baudrate(NEXTION_UART_NUM, baud_rate) != ESP_OK) {
+        ESP_LOGE(TAG, "Nextion OTA: failed to set upload baudrate %d", baud_rate);
+        return false;
+    }
 
-    // Wait 200ms after baudrate change (ESPNexUpload timing)
-    ESP_LOGW(TAG, "Step5b: Waiting 200ms after baudrate change...");
-    vTaskDelay(pdMS_TO_TICKS(200));
-
-    // Wait for ACK at NEW baudrate - give it more time
     ESP_LOGW(TAG, "Step6: Waiting for ACK 0x05 at upload baudrate %d...", baud_rate);
-    len = recv_nextion_response(buf, sizeof(buf), 2000);
-    if (len > 0) {
-        ESP_LOGW(TAG, "  Response: %d bytes", len);
-        for (int i = 0; i < len && i < 16; i++) {
-            ESP_LOGW(TAG, "    [%d]=0x%02X '%c'", i, buf[i],
-                     (buf[i] >= 32 && buf[i] < 127) ? buf[i] : '.');
-        }
-        if (buf[0] == 0x05) {
-            ESP_LOGW(TAG, "  Got ACK 0x05!");
-            return true;
-        }
-    }
-
-    ESP_LOGW(TAG, "  No ACK 0x05 received");
-    return false;
-}
-
-// Original simple send_nextion_cmd for backward compatibility
-static bool nextion_send_upload_command_old(size_t file_size, int baud_rate) {
-    char cmd[64];
-    snprintf(cmd, sizeof(cmd), "whmi-wri %u,%d,0", (unsigned)file_size, baud_rate);
-
-    ESP_LOGW(TAG, "=== Old-style whmi-wri Sequence ===");
-    ESP_LOGW(TAG, "Command: '%s'", cmd);
-
-    ESP_LOGW(TAG, "Flushing UART buffer...");
-    uart_flush_input(NEXTION_UART_NUM);
-    vTaskDelay(pdMS_TO_TICKS(50));
-
-    ESP_LOGW(TAG, "Sending empty command...");
-    send_nextion_cmd("");
-
-    vTaskDelay(pdMS_TO_TICKS(100));
-
-    ESP_LOGW(TAG, "Sending whmi-wri...");
-    send_nextion_cmd(cmd);
-
-    ESP_LOGW(TAG, "Waiting 200ms...");
-    vTaskDelay(pdMS_TO_TICKS(200));
-
-    return wait_for_ack_byte(0x05, 1000);
-}
-
-// ============================================================================
-// TJC-COMPATIBLE FUNCTIONS (NO 0x00 prefix!)
-// Based on testing: TJC4848X does NOT respond to commands with 0x00 prefix
-// ============================================================================
-
-// TJC-compatible empty command (just 0xFF 0xFF 0xFF)
-static void send_empty_command_tjc(void) {
-    uint8_t ff[3] = {0xFF, 0xFF, 0xFF};
-    uart_write_bytes(NEXTION_UART_NUM, (const char *)ff, 3);
-    uart_wait_tx_done(NEXTION_UART_NUM, pdMS_TO_TICKS(100));
-}
-
-// TJC-compatible initialization sequence (NO 0x00 prefix!)
-static bool nextion_tjc_init_sequence(void) {
-    uint8_t buf[128];
-    int len;
-
-    ESP_LOGW(TAG, "=== TJC Init Sequence (NO 0x00 prefix!) ===");
-
-    // Step 1: Flush and wait for device to be ready
-    uart_flush_input(NEXTION_UART_NUM);
-    vTaskDelay(pdMS_TO_TICKS(1500));
-
-    // Step 2: Send connect to verify communication
-    ESP_LOGW(TAG, "Step1: Sending 'connect'...");
-    send_nextion_cmd("connect");
-    len = recv_nextion_response(buf, sizeof(buf), 1000);
-    if (len > 0) {
-        ESP_LOGW(TAG, "  Connect response: %d bytes", len);
-        char *p = (char*)buf;
-        ESP_LOGW(TAG, "  Response: %.*s", len > 30 ? 30 : len, p);
-    } else {
-        ESP_LOGW(TAG, "  No connect response");
-    }
-
-    // Step 3: Send empty command (just 0xFF 0xFF 0xFF)
-    ESP_LOGW(TAG, "Step2: Sending empty command (0xFF 0xFF 0xFF)...");
-    send_empty_command_tjc();
-    vTaskDelay(pdMS_TO_TICKS(100));
-
-    // Step 4: Send another connect
-    ESP_LOGW(TAG, "Step3: Sending 'connect' again...");
-    uart_flush_input(NEXTION_UART_NUM);
-    send_nextion_cmd("connect");
-    len = recv_nextion_response(buf, sizeof(buf), 500);
-    if (len > 0) {
-        ESP_LOGW(TAG, "  Second connect response: %d bytes", len);
-    }
-
-    // Step 5: Try to set running mode
-    ESP_LOGW(TAG, "Step4: Trying 'runmod=2'...");
-    send_nextion_cmd("runmod=2");
-    vTaskDelay(pdMS_TO_TICKS(50));
-
-    ESP_LOGW(TAG, "=== TJC Init Complete ===");
-    return true;
-}
-// TJC-compatible upload command sequence
-// Note: Using same baudrate (921600) as normal operation - no switch needed
-// Some devices don't send ACK for whmi-wri, so we proceed without waiting
-static bool nextion_send_upload_command_tjc(size_t file_size, int baud_rate) {
-    char cmd[64];
-    uint8_t buf[128];
-
-    snprintf(cmd, sizeof(cmd), "whmi-wri %u,%d,0", (unsigned)file_size, baud_rate);
-
-    ESP_LOGW(TAG, "=== TJC whmi-wri Sequence ===");
-    ESP_LOGW(TAG, "Command: '%s'", cmd);
-
-    // Step 1: Send connect first to ensure communication
-    ESP_LOGW(TAG, "Step1: Sending 'connect'...");
-    send_nextion_cmd("connect");
-    vTaskDelay(pdMS_TO_TICKS(100));
-    recv_nextion_response(buf, sizeof(buf), 500);
-
-    // Step 2: Send empty command (just 0xFF 0xFF 0xFF)
-    ESP_LOGW(TAG, "Step2: Sending empty (0xFF 0xFF 0xFF)...");
-    send_empty_command_tjc();
-    vTaskDelay(pdMS_TO_TICKS(50));
-
-    // Step 3: IMPORTANT - Send "00" as initialization
-    ESP_LOGW(TAG, "Step3: Sending '00'...");
-    send_nextion_cmd("00");
-    vTaskDelay(pdMS_TO_TICKS(100));
-
-    // Step 4: Send the whmi-wri command
-    ESP_LOGW(TAG, "Step4: Sending whmi-wri...");
-    send_nextion_cmd(cmd);
-
-    // Step 5: Flush TX buffer
-    ESP_LOGW(TAG, "Step5: Flushing TX...");
-    uart_wait_tx_done(NEXTION_UART_NUM, pdMS_TO_TICKS(500));
-
-    // Step 6: Wait a bit for device to process
-    ESP_LOGW(TAG, "Step6: Waiting for device to enter upload mode...");
-    vTaskDelay(pdMS_TO_TICKS(200));
-
-    // Step 7: Try to read any response
-    int len = recv_nextion_response(buf, sizeof(buf), 500);
-    if (len > 0) {
-        ESP_LOGW(TAG, "  Response after whmi-wri: %d bytes", len);
-        for (int i = 0; i < len && i < 16; i++) {
-            ESP_LOGW(TAG, "    [%d]=0x%02X '%c'", i, buf[i],
-                     (buf[i] >= 32 && buf[i] < 127) ? buf[i] : '.');
-        }
-        if (buf[0] == 0x05) {
-            ESP_LOGW(TAG, "  Got ACK 0x05 - device ready!");
-            return true;
-        }
-    }
-
-    // Some devices don't send ACK - proceed anyway
-    ESP_LOGW(TAG, "  No ACK received, but proceeding with upload...");
-    return true;
+    return wait_for_ack_byte(0x05, (int)(upload_baud_timeout * portTICK_PERIOD_MS));
 }
 
 bool nextion_upload_begin(size_t file_size, int baud_rate, TickType_t timeout) {
+    s_total_sent = 0;
+    s_last_progress_log = 0;
+    s_expected_size = 0;
+    s_sent_packets = 0;
+    s_detected_baudrate = 0;
+    s_upload_prepared = false;
+
+    if (!s_exclusive) {
+        ESP_LOGE(TAG, "Nextion OTA: UART must be exclusive before upload");
+        return false;
+    }
+    if (file_size == 0 || file_size > UINT32_MAX || baud_rate <= 0 || timeout == 0) {
+        ESP_LOGE(TAG, "Nextion OTA: Invalid upload parameters");
+        return false;
+    }
+
     ESP_LOGW(TAG, "====================================================");
     ESP_LOGW(TAG, "Nextion OTA: ESPNexUpload-compatible sequence");
     ESP_LOGW(TAG, "Nextion OTA: file_size=%u (%.2f MB)", (unsigned)file_size, (float)file_size/1024/1024);
     ESP_LOGW(TAG, "Nextion OTA: upload_baud=%d", baud_rate);
     ESP_LOGW(TAG, "====================================================");
 
-    // ESPNexUpload: Use DETECTED baudrate (921600) for init & whmi-wri
-    // Only switch to upload baudrate (115200) AFTER whmi-wri is sent!
-    ESP_LOGW(TAG, "Step0: Using detected baudrate %d for init...", NEXTION_BAUD_RATE);
-    uart_set_baudrate(NEXTION_UART_NUM, NEXTION_BAUD_RATE);
-    uart_flush_input(NEXTION_UART_NUM);
-    vTaskDelay(pdMS_TO_TICKS(100));
-
-    // Step 1: Run full ESPNexUpload init sequence at detected baudrate (921600)
-    nextion_esnexupload_init_sequence();
-
-    // Step 2: Wait a moment after init before whmi-wri
-    ESP_LOGW(TAG, "Step2: Waiting 500ms after init before whmi-wri...");
-    vTaskDelay(pdMS_TO_TICKS(500));
-
-    // Step 3: Send whmi-wri at DETECTED baudrate (921600)
-    ESP_LOGW(TAG, "Step3: Sending whmi-wri at detected baudrate %d...", NEXTION_BAUD_RATE);
-    bool ack = nextion_send_upload_command_esnexupload(file_size, baud_rate);
-
-    if (ack) {
-        ESP_LOGW(TAG, "Nextion OTA: ACK 0x05 received - device ready!");
-    } else {
-        ESP_LOGW(TAG, "Nextion OTA: No ACK, but proceeding with upload...");
+    if (!nextion_prepare_connection(&s_detected_baudrate)) {
+        return false;
+    }
+    TickType_t protocol_timeout = pdMS_TO_TICKS(800);
+    if (timeout < protocol_timeout) {
+        protocol_timeout = timeout;
+    }
+    if (!nextion_send_upload_command_esnexupload(
+            file_size, baud_rate, protocol_timeout, protocol_timeout)) {
+        ESP_LOGE(TAG, "Nextion OTA: No ACK 0x05; refusing firmware transfer");
+        return false;
     }
 
-    // Reset progress tracking
-    s_total_sent = 0;
-    s_last_progress_log = 0;
+    s_expected_size = file_size;
+    s_upload_prepared = true;
 
     ESP_LOGW(TAG, "Nextion OTA: Ready to send firmware data...");
     return true;
 }
 
-// Chunk counter for ESPNexUpload-style ACK handling
-static uint16_t s_sent_packets = 0;
-
-// Option: Set to 1 to use simple chunk write (no per-chunk ACK)
-// Set to 0 to use ESPNexUpload-style with ACK per 4096 bytes
-#define NEXTION_SIMPLE_CHUNK_WRITE 1
-
 bool nextion_upload_write_chunk(const uint8_t *data, size_t len, TickType_t timeout) {
-    if (!data || len == 0) return true;
-
-#if NEXTION_SIMPLE_CHUNK_WRITE
-    // Simple mode: just send data, no per-chunk ACK waiting
-    int written = uart_write_bytes(NEXTION_UART_NUM, (const char *)data, len);
-    if (written != (int)len) {
-        ESP_LOGE(TAG, "Nextion OTA: Write error!");
+    if (!s_exclusive || !data || len == 0 || s_total_sent > s_expected_size ||
+        len > s_expected_size - s_total_sent) {
+        ESP_LOGE(TAG, "Nextion OTA: Invalid chunk or upload state");
         return false;
     }
 
-    s_total_sent += len;
+    size_t offset = 0;
+    while (offset < len) {
+        size_t packet_remaining = 4096 - s_sent_packets;
+        size_t write_len = len - offset;
+        if (write_len > packet_remaining) {
+            write_len = packet_remaining;
+        }
 
-    // Log progress every 1MB
-    if (s_total_sent - s_last_progress_log >= 1024 * 1024) {
-        ESP_LOGW(TAG, "Nextion OTA: Sent %d KB...", s_total_sent / 1024);
-        s_last_progress_log = s_total_sent;
-    }
-
-    uart_wait_tx_done(NEXTION_UART_NUM, pdMS_TO_TICKS(10000));
-    return true;
-#else
-    // ESPNexUpload-style: wait for ACK per 4096 bytes
-    uint8_t buf[64];
-
-    // Write all data byte by byte
-    for (size_t i = 0; i < len; i++) {
-        int written = uart_write_bytes(NEXTION_UART_NUM, (const char *)&data[i], 1);
-        if (written != 1) {
-            ESP_LOGE(TAG, "Nextion OTA: Write error at byte %d!", (int)i);
+        int written = uart_write_bytes(
+            NEXTION_UART_NUM, (const char *)data + offset, write_len);
+        if (written != (int)write_len) {
+            ESP_LOGE(TAG, "Nextion OTA: Write error (%d/%d bytes)", written, (int)write_len);
+            return false;
+        }
+        if (uart_wait_tx_done(NEXTION_UART_NUM, timeout) != ESP_OK) {
+            ESP_LOGE(TAG, "Nextion OTA: TX timed out");
             return false;
         }
 
-        s_sent_packets++;
+        offset += write_len;
+        s_total_sent += write_len;
+        s_sent_packets += write_len;
+        if (s_total_sent - s_last_progress_log >= 1024 * 1024) {
+            ESP_LOGW(TAG, "Nextion OTA: Sent %d KB...", (int)(s_total_sent / 1024));
+            s_last_progress_log = s_total_sent;
+        }
 
-        // Every 4096 bytes, wait for ACK 0x05
-        if (s_sent_packets >= 4096) {
-            int timeout_count = 0;
-            int response_len;
-
-            while (timeout_count < 8) {
-                response_len = recv_nextion_response(buf, sizeof(buf), 500);
-
-                if (response_len > 0 && buf[0] == 0x05) {
-                    ESP_LOGW(TAG, "Nextion OTA: Chunk ACK received (0x05)");
+        if (s_sent_packets == 4096) {
+            bool ack_received = false;
+            for (int attempt = 0; attempt < 8; attempt++) {
+                if (wait_for_ack_byte(0x05, 500)) {
+                    ack_received = true;
                     s_sent_packets = 0;
                     break;
                 }
-
-                timeout_count++;
-
-                if (timeout_count >= 8) {
-                    ESP_LOGE(TAG, "Nextion OTA: Chunk ACK timeout!");
-                    return false;
-                }
-
-                vTaskDelay(pdMS_TO_TICKS(100));
+                ESP_LOGW(TAG, "Nextion OTA: ACK retry %d/8", attempt + 1);
+            }
+            if (!ack_received) {
+                ESP_LOGE(TAG, "Nextion OTA: serial connection lost waiting for packet ACK");
+                return false;
             }
         }
     }
-
-    uart_wait_tx_done(NEXTION_UART_NUM, pdMS_TO_TICKS(1000));
     return true;
-#endif
 }
 
-// Alternative simpler chunk write (without per-chunk ACK)
-bool nextion_upload_write_chunk_simple(const uint8_t *data, size_t len, TickType_t timeout) {
-    if (!data || len == 0) return true;
-
-    int written = uart_write_bytes(NEXTION_UART_NUM, (const char *)data, len);
-    if (written != (int)len) {
-        ESP_LOGE(TAG, "Nextion OTA: Write error!");
+bool nextion_upload_finish(void) {
+    if (!s_exclusive || s_total_sent != s_expected_size) {
+        ESP_LOGE(TAG, "Nextion OTA: Incomplete transfer (%u/%u bytes)",
+                 (unsigned)s_total_sent, (unsigned)s_expected_size);
         return false;
     }
-
-    uart_wait_tx_done(NEXTION_UART_NUM, pdMS_TO_TICKS(10000));
-
-    // Don't wait for per-chunk ACK - some devices don't send it
     return true;
 }

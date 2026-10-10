@@ -38,7 +38,7 @@ void nextion_reset_for_upload(void);
 void nextion_send_nolock(const char *cmd);
 bool nextion_upload_begin(size_t file_size, int baud_rate, TickType_t timeout);
 bool nextion_upload_write_chunk(const uint8_t *data, size_t len, TickType_t timeout);
-bool nextion_upload_write_chunk_simple(const uint8_t *data, size_t len, TickType_t timeout);
+bool nextion_upload_finish(void);
 
 #ifdef __cplusplus
 }

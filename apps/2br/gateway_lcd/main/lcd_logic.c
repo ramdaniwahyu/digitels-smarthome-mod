@@ -785,23 +785,6 @@ static bool nextion_http_open(const char *url, int offset, nextion_http_stream_t
     return stream->content_length > 0;
 }
 
-static bool nextion_upload_begin_default(size_t file_size) {
-    char msg[64];
-    snprintf(msg, sizeof(msg), "Nextion baud %d", NEXTION_OTA_BAUD);
-    publish_ota_status("nextion_progress", msg);
-
-    // Reset Nextion to ensure it's ready for upload mode
-    ESP_LOGW(TAG, "NextionOTA: Resetting Nextion before upload...");
-    nextion_reset_for_upload();
-
-    // Try to verify Nextion is responsive after reset
-    ESP_LOGW(TAG, "NextionOTA: Verifying Nextion is responsive...");
-    nextion_reset_baud();
-    vTaskDelay(pdMS_TO_TICKS(500));
-
-    return nextion_upload_begin(file_size, NEXTION_OTA_BAUD, pdMS_TO_TICKS(30000));
-}
-
 static void nextion_ota_task(void *arg) {
     nextion_ota_job_t *job = (nextion_ota_job_t *)arg;
     if (!job) {
@@ -857,33 +840,10 @@ static void nextion_ota_task(void *arg) {
     int zero_reads = 0;
     int http_retries = 0;
 
-    // Reset Nextion BEFORE taking exclusive mode (reset doesn't need mutex)
-    ESP_LOGW(TAG, "NextionOTA: Resetting Nextion...");
-    nextion_reset_for_upload();
-    vTaskDelay(pdMS_TO_TICKS(500));
-
     if (!nextion_begin_exclusive(pdMS_TO_TICKS(2000))) {
         publish_ota_status("nextion_failed", "UART Nextion sibuk");
         goto done;
     }
-
-    // Test UART communication before upload
-    ESP_LOGW(TAG, "NextionOTA: Testing UART communication...");
-    uart_flush_input(NEXTION_UART_NUM);
-    nextion_send_nolock("connect");
-    vTaskDelay(pdMS_TO_TICKS(500));
-    uint8_t buf[64];
-    int rlen = uart_read_bytes(NEXTION_UART_NUM, buf, sizeof(buf)-1, pdMS_TO_TICKS(200));
-    if (rlen > 0) {
-        buf[rlen] = 0;
-        ESP_LOGW(TAG, "NextionOTA: UART test received: %d bytes", rlen);
-        for (int i = 0; i < rlen && i < 20; i++) {
-            ESP_LOGW(TAG, "  byte[%d] = 0x%02X '%c'", i, buf[i], (buf[i] >= 32 && buf[i] < 127) ? buf[i] : '.');
-        }
-    } else {
-        ESP_LOGW(TAG, "NextionOTA: No response to 'connect' command");
-    }
-    uart_flush_input(NEXTION_UART_NUM);
 
     if (!nextion_upload_begin((size_t)content_length, NEXTION_OTA_BAUD, pdMS_TO_TICKS(30000))) {
         publish_ota_status("nextion_failed", "Nextion tidak ACK mode upload");
@@ -929,7 +889,7 @@ static void nextion_ota_task(void *arg) {
         fill += read;
         if (fill == NEXTION_OTA_CHUNK_SIZE || total + fill == content_length) {
             if (!nextion_upload_write_chunk(chunk, (size_t)fill, pdMS_TO_TICKS(30000))) {
-                publish_ota_status("nextion_failed", "Nextion chunk tidak ACK");
+                publish_ota_status("nextion_failed", "Nextion chunk gagal dikirim");
                 break;
             }
             total += fill;
@@ -945,7 +905,11 @@ static void nextion_ota_task(void *arg) {
         }
     }
 
-    ok = total == content_length;
+    bool transfer_complete = nextion_upload_finish();
+    ok = total == content_length && transfer_complete;
+    if (!ok && total == content_length) {
+        publish_ota_status("nextion_failed", "Transfer Nextion tidak lengkap");
+    }
     nextion_end_exclusive();
 
 done:
