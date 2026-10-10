@@ -889,6 +889,12 @@ static void handle_rotate_aes(cJSON *root) {
 // OTA HTTP Status - Kirim status via HTTP ke backend
 // Ini lebih reliable dibanding via ESP-NOW/MQTT relay
 static void ota_http_status(const char *status, const char *message, int progress, int total_bytes) {
+    // Check if TCP/IP is ready, if not, skip HTTP status
+    if (!digitels_ota_is_wifi_ready()) {
+        ESP_LOGW(TAG, "OTA HTTP: TCP/IP not ready, skipping HTTP status");
+        return;
+    }
+
     const digitels_runtime_config_t *cfg = digitels_config_current();
     const char *backend_url = cfg->backend_url[0] ? cfg->backend_url : DIGITELS_OTA_BACKEND_URL;
 
@@ -1037,9 +1043,7 @@ static void nextion_ota_task(void *arg) {
         return;
     }
 
-    publish_ota_status("nextion_started", job->url);
-
-    // LCD Pure: Konek WiFi sementara untuk download firmware Nextion
+    // LCD Pure: Konek WiFi SEBELUM kirim status HTTP
     // ESPNow channel akan dipulihkan setelah OTA selesai
     if (!digitels_ota_ensure_wifi()) {
         publish_ota_status("nextion_failed", "WiFi tidak siap");
@@ -1048,6 +1052,9 @@ static void nextion_ota_task(void *arg) {
         vTaskDelete(NULL);
         return;
     }
+
+    // Sekarang TCP/IP sudah aktif, baru kirim status
+    publish_ota_status("nextion_started", job->url);
 
     nextion_http_stream_t stream = {0};
     if (!nextion_http_open(job->url, 0, &stream)) {

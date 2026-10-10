@@ -376,23 +376,32 @@ static bool init_tcpip_for_ota(void) {
 
     // Step 3: Create WiFi STA netif
     ESP_LOGI(TAG, "TCPIP: Step 3 - esp_netif_create_default_wifi_sta()");
-    esp_netif_create_default_wifi_sta();
-    ESP_LOGI(TAG, "TCPIP: Netif created");
+    esp_netif_t *netif = esp_netif_create_default_wifi_sta();
+    if (netif == NULL) {
+        ESP_LOGI(TAG, "TCPIP: Netif already exists (OK)");
+    } else {
+        ESP_LOGI(TAG, "TCPIP: Netif created");
+    }
 
-    // Step 4: Initialize WiFi driver
+    // Step 4: Initialize WiFi driver (may already be initialized)
     ESP_LOGI(TAG, "TCPIP: Step 4 - esp_wifi_init()");
     wifi_init_config_t wifi_cfg = WIFI_INIT_CONFIG_DEFAULT();
     err = esp_wifi_init(&wifi_cfg);
-    if (err != ESP_OK) {
+    if (err == ESP_ERR_INVALID_STATE) {
+        ESP_LOGI(TAG, "TCPIP: WiFi already initialized (OK)");
+    } else if (err != ESP_OK) {
         ESP_LOGE(TAG, "TCPIP: esp_wifi_init failed: %s", esp_err_to_name(err));
         return false;
+    } else {
+        ESP_LOGI(TAG, "TCPIP: WiFi driver initialized");
     }
-    ESP_LOGI(TAG, "TCPIP: WiFi driver initialized");
 
-    // Step 5: Set mode to STA
+    // Step 5: Set mode to STA (may already be set)
     ESP_LOGI(TAG, "TCPIP: Step 5 - esp_wifi_set_mode(WIFI_MODE_STA)");
     err = esp_wifi_set_mode(WIFI_MODE_STA);
-    if (err != ESP_OK) {
+    if (err == ESP_ERR_INVALID_STATE) {
+        ESP_LOGI(TAG, "TCPIP: WiFi mode already set (OK)");
+    } else if (err != ESP_OK) {
         ESP_LOGE(TAG, "TCPIP: esp_wifi_set_mode failed: %s", esp_err_to_name(err));
         return false;
     }
@@ -400,7 +409,9 @@ static bool init_tcpip_for_ota(void) {
     // Step 6: Start WiFi
     ESP_LOGI(TAG, "TCPIP: Step 6 - esp_wifi_start()");
     err = esp_wifi_start();
-    if (err != ESP_OK) {
+    if (err == ESP_ERR_INVALID_STATE) {
+        ESP_LOGI(TAG, "TCPIP: WiFi already started (OK)");
+    } else if (err != ESP_OK) {
         ESP_LOGE(TAG, "TCPIP: esp_wifi_start failed: %s", esp_err_to_name(err));
         return false;
     }
@@ -893,50 +904,77 @@ void digitels_ota_restore_espnow_channel(void) {
 }
 
 // =============================================================================
-// WiFi Setup for Nextion OTA
+// WiFi Setup for Nextion OTA - Follow ESP32 Firmware OTA Pattern
 // =============================================================================
 
 bool digitels_ota_ensure_wifi(void) {
-    // Save ESP-NOW channel
-    if (s_saved_espnow_channel == 0) {
-        s_saved_espnow_channel = radio_link_current_channel();
-        ESP_LOGI(TAG, "NextionOTA: Preserving ESP-NOW channel=%d", s_saved_espnow_channel);
-    }
-
-    // Check if already connected
+    // Check if already ready
     if (s_tcpip_ready) {
         ESP_LOGI(TAG, "NextionOTA: TCP/IP already ready");
         return true;
+    }
+
+    // Save ESP-NOW channel first
+    if (s_saved_espnow_channel == 0) {
+        s_saved_espnow_channel = radio_link_current_channel();
+        ESP_LOGI(TAG, "NextionOTA: Preserving ESP-NOW channel=%d", s_saved_espnow_channel);
     }
 
     // Get WiFi credentials
     const digitels_runtime_config_t *cfg = digitels_config_current();
     if (!cfg || cfg->wifi_ssid[0] == '\0') {
         ESP_LOGE(TAG, "NextionOTA: WiFi SSID empty");
+        radio_link_restart(s_saved_espnow_channel);
+        s_saved_espnow_channel = 0;
         return false;
     }
 
-    ESP_LOGI(TAG, "NextionOTA: Setting up TCP/IP for Nextion download...");
+    ESP_LOGI(TAG, "NextionOTA: Setting up WiFi for Nextion download...");
 
-    // Stop ESP-NOW
+    // Stage 1: Stop ESP-NOW
+    ESP_LOGI(TAG, "NextionOTA: Stage 1 - Stopping ESP-NOW...");
     esp_now_deinit();
+    vTaskDelay(pdMS_TO_TICKS(500));
+
+    // Stage 2: Stop WiFi if running (clean state)
+    ESP_LOGI(TAG, "NextionOTA: Stage 2 - Stopping WiFi (if any)...");
+    esp_wifi_disconnect();
+    vTaskDelay(pdMS_TO_TICKS(100));
+    esp_wifi_stop();
+    vTaskDelay(pdMS_TO_TICKS(100));
+    esp_wifi_deinit();
     vTaskDelay(pdMS_TO_TICKS(200));
 
-    // Initialize TCP/IP
+    // Try to deinit TCP/IP (may fail if not initialized)
+    ESP_LOGI(TAG, "NextionOTA: Stage 2b - Deinit TCP/IP (if any)...");
+    esp_netif_deinit();
+    vTaskDelay(pdMS_TO_TICKS(100));
+
+    // Stage 3: Initialize TCP/IP fresh
+    ESP_LOGI(TAG, "NextionOTA: Stage 3 - Initializing TCP/IP fresh...");
     if (!init_tcpip_for_ota()) {
-        ESP_LOGE(TAG, "NextionOTA: TCP/IP init failed");
+        ESP_LOGE(TAG, "NextionOTA: TCP/IP init failed, restoring ESP-NOW...");
+        radio_link_restart(s_saved_espnow_channel);
+        s_saved_espnow_channel = 0;
         return false;
     }
 
-    // Connect WiFi
+    // Stage 4: Connect to WiFi
+    ESP_LOGI(TAG, "NextionOTA: Stage 4 - Connecting to WiFi...");
     if (!connect_wifi_ota(cfg->wifi_ssid, cfg->wifi_password)) {
-        ESP_LOGE(TAG, "NextionOTA: WiFi connect failed");
+        ESP_LOGE(TAG, "NextionOTA: WiFi connect failed, restoring ESP-NOW...");
+        radio_link_restart(s_saved_espnow_channel);
+        s_saved_espnow_channel = 0;
         return false;
     }
 
     s_tcpip_ready = true;
-    vTaskDelay(pdMS_TO_TICKS(300));  // Stabilization
+    vTaskDelay(pdMS_TO_TICKS(500));  // Stabilization delay
 
     ESP_LOGI(TAG, "NextionOTA: WiFi ready for download");
     return true;
+}
+
+bool digitels_ota_is_wifi_ready(void) {
+    return s_tcpip_ready;
 }

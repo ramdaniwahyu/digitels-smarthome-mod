@@ -76,6 +76,12 @@ uint8_t digitels_ota_get_saved_channel(void);
 bool digitels_ota_ensure_wifi(void);
 
 /**
+ * @brief Check if WiFi/TCP-IP is ready for HTTP operations
+ * For LCD Pure only
+ */
+bool digitels_ota_is_wifi_ready(void);
+
+/**
  * @brief Set gateway MAC for status reporting
  * Call this before starting OTA so LCD can send status to gateway
  */

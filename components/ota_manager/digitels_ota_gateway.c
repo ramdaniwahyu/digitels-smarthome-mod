@@ -448,3 +448,8 @@ void digitels_ota_restore_espnow_channel(void) {
         s_saved_espnow_channel = 0;
     }
 }
+
+// For gateway, WiFi/TCP-IP is always ready
+bool digitels_ota_is_wifi_ready(void) {
+    return true;
+}
