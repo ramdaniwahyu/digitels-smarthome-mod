@@ -949,20 +949,39 @@ static void ota_http_status(const char *status, const char *message, int progres
     esp_http_client_cleanup(client);
 }
 
-static void publish_ota_status(const char *status, const char *message) {
+static void update_nextion_progress_display(int percent) {
+    // Update Nextion progress bar (vaProgress.val) - range 0-100
+    char cmd[64];
+    snprintf(cmd, sizeof(cmd), "vaProgress.val=%d", percent);
+    nextion_send_cmd(cmd);
+    snprintf(cmd, sizeof(cmd), "ref vaProgress");
+    nextion_send_cmd(cmd);
+
+    // Also update tOtaProgress text if it exists
+    snprintf(cmd, sizeof(cmd), "tOtaProgress.txt=\"%d%%\"", percent);
+    nextion_send_cmd(cmd);
+}
+
+static void publish_ota_status_ex(const char *status, const char *message, int progress) {
     if (!s_nextion_ota_running) {
         char log_buf[96];
         snprintf(log_buf, sizeof(log_buf), "OTA %s", status ? status : "-");
         nextion_log(log_buf);
     }
 
-    ESP_LOGI(TAG, "NextionOTA: publish_ota_status [%s] - %s", status, message ? message : "");
+    ESP_LOGI(TAG, "NextionOTA: publish_ota_status [%s] progress=%d%% - %s",
+             status, progress, message ? message : "");
 
-    // Kirim status via HTTP ke backend (lebih reliable)
-    ota_http_status(status, message, -1, 0);
+    // Update Nextion progress bar on LCD screen
+    if (progress >= 0) {
+        update_nextion_progress_display(progress);
+    }
+
+    // Kirim status via HTTP ke backend
+    ota_http_status(status, message, progress, 0);
 
     // Kirim juga via MQTT untuk website display real-time
-    digitels_ota_mqtt_publish(status, -1, 0, 0, 0, 0, message);
+    digitels_ota_mqtt_publish(status, progress, 0, 0, 0, 0, message);
 
     // Opsional: juga kirim via ESP-NOW ke gateway untuk backward compatibility
     cJSON *root = cJSON_CreateObject();
@@ -971,6 +990,9 @@ static void publish_ota_status(const char *status, const char *message) {
     cJSON_AddNumberToObject(root, "id", lcd_node_id());
     cJSON_AddStringToObject(root, "status", status ? status : "");
     cJSON_AddStringToObject(root, "message", message ? message : "");
+    if (progress >= 0) {
+        cJSON_AddNumberToObject(root, "progress", progress);
+    }
 
     char *msg = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
@@ -978,6 +1000,11 @@ static void publish_ota_status(const char *status, const char *message) {
 
     if (s_gw_paired) radio_link_send_queued(s_gw_mac, msg, false);
     free(msg);
+}
+
+// Backward compatible wrapper
+static void publish_ota_status(const char *status, const char *message) {
+    publish_ota_status_ex(status, message, -1);
 }
 
 static void nextion_http_close(nextion_http_stream_t *stream) {
@@ -1085,6 +1112,9 @@ static void nextion_ota_task(void *arg) {
 
     // Suspend other tasks to prioritize OTA
     suspend_other_tasks();
+
+    // Initialize progress bar to 0%
+    update_nextion_progress_display(0);
 
     // LCD Pure: Konek WiFi SEBELUM kirim status HTTP
     // ESPNow channel akan dipulihkan setelah OTA selesai
@@ -1222,7 +1252,10 @@ static void nextion_ota_task(void *arg) {
             int percent = (total * 100) / content_length;
             ESP_LOGI(TAG, "NextionOTA: Chunk written! progress=%d%% (%d/%d bytes)",
                      percent, total, content_length);
-            if (percent >= last_percent + 10 || percent == 100) {
+            if (percent >= last_percent + 5 || percent == 100) {
+                // Update Nextion progress bar on LCD screen
+                update_nextion_progress_display(percent);
+
                 char msg[64];
                 snprintf(msg, sizeof(msg), "Nextion %d%%", percent);
                 publish_ota_status("nextion_progress", msg);
@@ -1242,6 +1275,8 @@ done:
     digitels_ota_restore_espnow_channel();
 
     if (ok) {
+        // Update Nextion to show 100% completion
+        update_nextion_progress_display(100);
         publish_ota_status("nextion_done", job->type[0] ? job->type : "tft");
         nextion_log("Nextion OTA selesai");
     }
