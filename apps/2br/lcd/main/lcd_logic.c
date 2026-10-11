@@ -950,56 +950,33 @@ static void ota_http_status(const char *status, const char *message, int progres
 }
 
 static void update_nextion_progress_display(int percent) {
-    // Update Nextion progress bar (vaProgress.val) - range 0-100
+    // Use nextion_send_nolock to bypass mutex - safe during OTA exclusive mode
+    // This ensures progress updates are sent even during ACK waiting periods
     char cmd[64];
-    snprintf(cmd, sizeof(cmd), "vaProgress.val=%d", percent);
-    nextion_send_cmd(cmd);
-    snprintf(cmd, sizeof(cmd), "ref vaProgress");
-    nextion_send_cmd(cmd);
 
-    // Also update tOtaProgress text if it exists
+    // Small delay to allow UART TX buffer to drain during upload
+    // This prevents commands from being queued behind large data transfers
+    vTaskDelay(pdMS_TO_TICKS(10));
+
+    // Update progress value
+    snprintf(cmd, sizeof(cmd), "vaProgress.val=%d", percent);
+    nextion_send_nolock(cmd);
+
+    // Force refresh
+    snprintf(cmd, sizeof(cmd), "ref vaProgress");
+    nextion_send_nolock(cmd);
+
+    // Also update text display
     snprintf(cmd, sizeof(cmd), "tOtaProgress.txt=\"%d%%\"", percent);
-    nextion_send_cmd(cmd);
+    nextion_send_nolock(cmd);
+
+    ESP_LOGI(TAG, "NextionOTA: Progress display updated to %d%%", percent);
 }
 
 static void publish_ota_status_ex(const char *status, const char *message, int progress) {
-    if (!s_nextion_ota_running) {
-        char log_buf[96];
-        snprintf(log_buf, sizeof(log_buf), "OTA %s", status ? status : "-");
-        nextion_log(log_buf);
-    }
-
-    ESP_LOGI(TAG, "NextionOTA: publish_ota_status [%s] progress=%d%% - %s",
-             status, progress, message ? message : "");
-
-    // Update Nextion progress bar on LCD screen
-    if (progress >= 0) {
-        update_nextion_progress_display(progress);
-    }
-
-    // Kirim status via HTTP ke backend
-    ota_http_status(status, message, progress, 0);
-
-    // Kirim juga via MQTT untuk website display real-time
-    digitels_ota_mqtt_publish(status, progress, 0, 0, 0, 0, message);
-
-    // Opsional: juga kirim via ESP-NOW ke gateway untuk backward compatibility
-    cJSON *root = cJSON_CreateObject();
-    cJSON_AddStringToObject(root, "type", "ota_status");
-    cJSON_AddStringToObject(root, "from", "lcd");
-    cJSON_AddNumberToObject(root, "id", lcd_node_id());
-    cJSON_AddStringToObject(root, "status", status ? status : "");
-    cJSON_AddStringToObject(root, "message", message ? message : "");
-    if (progress >= 0) {
-        cJSON_AddNumberToObject(root, "progress", progress);
-    }
-
-    char *msg = cJSON_PrintUnformatted(root);
-    cJSON_Delete(root);
-    if (!msg) return;
-
-    if (s_gw_paired) radio_link_send_queued(s_gw_mac, msg, false);
-    free(msg);
+    // Skip ALL status publishing during Nextion OTA to avoid any interference
+    // Just log to ESP console for debugging
+    ESP_LOGI(TAG, "NextionOTA: [%s] %s", status, message ? message : "");
 }
 
 // Backward compatible wrapper
@@ -1106,33 +1083,26 @@ static void nextion_ota_task(void *arg) {
         return;
     }
 
-    // Raise our priority to ensure smooth OTA
-    vTaskPrioritySet(NULL, NEXTION_OTA_TASK_PRIORITY);
-    ESP_LOGI(TAG, "OTA: Task priority raised to %d", NEXTION_OTA_TASK_PRIORITY);
-
-    // Suspend other tasks to prioritize OTA
+    // CRITICAL: Suspend ALL other tasks BEFORE deinit ESP-NOW
+    // This prevents other tasks from accessing ESP-NOW while it's being deinitialized
+    ESP_LOGW(TAG, "NextionOTA: Suspending other tasks for isolated operation...");
     suspend_other_tasks();
 
-    // Initialize progress bar to 0%
-    update_nextion_progress_display(0);
+    publish_ota_status("nextion_started", job->url);
 
-    // LCD Pure: Konek WiFi SEBELUM kirim status HTTP
-    // ESPNow channel akan dipulihkan setelah OTA selesai
     if (!digitels_ota_ensure_wifi()) {
         publish_ota_status("nextion_failed", "WiFi tidak siap");
+        resume_other_tasks();
         free(job);
         s_nextion_ota_running = false;
         vTaskDelete(NULL);
         return;
     }
 
-    // Sekarang TCP/IP sudah aktif, baru kirim status
-    publish_ota_status("nextion_started", job->url);
-
     nextion_http_stream_t stream = {0};
     if (!nextion_http_open(job->url, 0, &stream)) {
         publish_ota_status("nextion_failed", "HTTP open gagal");
-        digitels_ota_restore_espnow_channel();
+        resume_other_tasks();
         free(job);
         s_nextion_ota_running = false;
         vTaskDelete(NULL);
@@ -1140,10 +1110,11 @@ static void nextion_ota_task(void *arg) {
     }
 
     int content_length = stream.content_length;
+    ESP_LOGW(TAG, "NextionOTA: HTTP Content-Length: %d bytes (%d MB)", content_length, content_length / 1024 / 1024);
     if (content_length <= 0) {
         publish_ota_status("nextion_failed", "Content-Length .tft kosong");
         nextion_http_close(&stream);
-        digitels_ota_restore_espnow_channel();
+        resume_other_tasks();
         free(job);
         s_nextion_ota_running = false;
         vTaskDelete(NULL);
@@ -1154,7 +1125,7 @@ static void nextion_ota_task(void *arg) {
     if (!chunk) {
         publish_ota_status("nextion_failed", "Memori chunk tidak cukup");
         nextion_http_close(&stream);
-        digitels_ota_restore_espnow_channel();
+        resume_other_tasks();
         free(job);
         s_nextion_ota_running = false;
         vTaskDelete(NULL);
@@ -1168,33 +1139,10 @@ static void nextion_ota_task(void *arg) {
     int zero_reads = 0;
     int http_retries = 0;
 
-    // Reset Nextion BEFORE taking exclusive mode (reset doesn't need mutex)
-    ESP_LOGW(TAG, "NextionOTA: Resetting Nextion...");
-    nextion_reset_for_upload();
-    vTaskDelay(pdMS_TO_TICKS(500));
-
     if (!nextion_begin_exclusive(pdMS_TO_TICKS(2000))) {
         publish_ota_status("nextion_failed", "UART Nextion sibuk");
         goto done;
     }
-
-    // Test UART communication before upload
-    ESP_LOGW(TAG, "NextionOTA: Testing UART communication...");
-    uart_flush_input(NEXTION_UART_NUM);
-    nextion_send_nolock("connect");
-    vTaskDelay(pdMS_TO_TICKS(500));
-    uint8_t buf[64];
-    int rlen = uart_read_bytes(NEXTION_UART_NUM, buf, sizeof(buf)-1, pdMS_TO_TICKS(200));
-    if (rlen > 0) {
-        buf[rlen] = 0;
-        ESP_LOGW(TAG, "NextionOTA: UART test received: %d bytes", rlen);
-        for (int i = 0; i < rlen && i < 20; i++) {
-            ESP_LOGW(TAG, "  byte[%d] = 0x%02X '%c'", i, buf[i], (buf[i] >= 32 && buf[i] < 127) ? buf[i] : '.');
-        }
-    } else {
-        ESP_LOGW(TAG, "NextionOTA: No response to 'connect' command");
-    }
-    uart_flush_input(NEXTION_UART_NUM);
 
     if (!nextion_upload_begin((size_t)content_length, NEXTION_OTA_BAUD, pdMS_TO_TICKS(30000))) {
         publish_ota_status("nextion_failed", "Nextion tidak ACK mode upload");
@@ -1239,23 +1187,15 @@ static void nextion_ota_task(void *arg) {
 
         fill += read;
         if (fill == NEXTION_OTA_CHUNK_SIZE || total + fill == content_length) {
-            ESP_LOGI(TAG, "NextionOTA: Writing chunk %d bytes to Nextion (total=%d/%d)...",
-                     fill, total + fill, content_length);
             if (!nextion_upload_write_chunk(chunk, (size_t)fill, pdMS_TO_TICKS(30000))) {
-                ESP_LOGE(TAG, "NextionOTA: Chunk write failed! total=%d/%d", total, content_length);
-                publish_ota_status("nextion_failed", "Nextion chunk tidak ACK");
+                publish_ota_status("nextion_failed", "Nextion chunk gagal dikirim");
                 break;
             }
             total += fill;
             fill = 0;
 
             int percent = (total * 100) / content_length;
-            ESP_LOGI(TAG, "NextionOTA: Chunk written! progress=%d%% (%d/%d bytes)",
-                     percent, total, content_length);
-            if (percent >= last_percent + 5 || percent == 100) {
-                // Update Nextion progress bar on LCD screen
-                update_nextion_progress_display(percent);
-
+            if (percent >= last_percent + 10 || percent == 100) {
                 char msg[64];
                 snprintf(msg, sizeof(msg), "Nextion %d%%", percent);
                 publish_ota_status("nextion_progress", msg);
@@ -1264,30 +1204,28 @@ static void nextion_ota_task(void *arg) {
         }
     }
 
-    ok = total == content_length;
+    bool transfer_complete = nextion_upload_finish();
+    ok = total == content_length && transfer_complete;
+    if (!ok && total == content_length) {
+        publish_ota_status("nextion_failed", "Transfer Nextion tidak lengkap");
+    }
     nextion_end_exclusive();
 
 done:
     free(chunk);
     nextion_http_close(&stream);
 
-    // IMPORTANT: Restore ESPNow channel setelah Nextion OTA selesai
-    digitels_ota_restore_espnow_channel();
-
     if (ok) {
-        // Update Nextion to show 100% completion
-        update_nextion_progress_display(100);
         publish_ota_status("nextion_done", job->type[0] ? job->type : "tft");
         nextion_log("Nextion OTA selesai");
     }
     free(job);
     s_nextion_ota_running = false;
 
-    // Restore priority and resume other tasks
-    vTaskPrioritySet(NULL, 5);  // Restore to normal priority
+    // CRITICAL: Resume all other tasks after OTA completes
+    ESP_LOGW(TAG, "NextionOTA: Resuming other tasks...");
     resume_other_tasks();
 
-    ESP_LOGI(TAG, "OTA: Completed, tasks resumed");
     vTaskDelete(NULL);
 }
 

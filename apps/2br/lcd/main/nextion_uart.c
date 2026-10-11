@@ -21,6 +21,26 @@ static volatile bool s_exclusive = false;
 // Progress tracking for OTA upload
 static size_t s_total_sent = 0;
 static size_t s_last_progress_log = 0;
+static size_t s_sent_packets = 0;  // Track packets sent since last ACK
+static size_t s_expected_size = 0;   // Expected total size for upload
+static bool s_upload_prepared = false;
+
+// Wait for specific ACK byte from Nextion
+static bool wait_for_ack_byte(uint8_t expected, int timeout_ms) {
+    uint8_t buf[1];
+    int64_t deadline = esp_timer_get_time() / 1000 + timeout_ms;
+
+    while (esp_timer_get_time() / 1000 < deadline) {
+        int len = uart_read_bytes(NEXTION_UART_NUM, buf, 1, pdMS_TO_TICKS(50));
+        if (len > 0) {
+            if (buf[0] == expected) {
+                return true;
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return false;
+}
 
 // Detected baudrate from init sequence
 static int s_detected_baudrate = 0;
@@ -117,8 +137,9 @@ bool nextion_init(int tx_pin, int rx_pin, nextion_touch_cb_t touch_cb, nextion_s
 
 void nextion_send_cmd(const char *cmd) {
     if (!cmd) return;
-    // Non-blocking: skip jika mutex busy, jangan block
-    if (s_uart_mutex && xSemaphoreTake(s_uart_mutex, pdMS_TO_TICKS(10)) != pdTRUE) {
+    // Use longer timeout (100ms) to handle OTA ACK waiting periods
+    if (s_uart_mutex && xSemaphoreTake(s_uart_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+        ESP_LOGW(TAG, "NextionCmd: mutex timeout, cmd='%s' dropped", cmd);
         return;
     }
 
@@ -212,7 +233,7 @@ static bool send_nextion_cmd(const char *cmd) {
 }
 
 // ESPNexUpload-style: Send empty command with 0x00 prefix
-// This is ONLY used for the empty "" command in init sequence
+// Used in init sequence only
 static void send_empty_with_null_head(void) {
     uint8_t null_head = 0x00;
     uint8_t ff[3] = {0xFF, 0xFF, 0xFF};
@@ -379,8 +400,8 @@ static bool nextion_send_upload_command_esnexupload(size_t file_size, int baud_r
     uart_flush_input(NEXTION_UART_NUM);
     vTaskDelay(pdMS_TO_TICKS(50));
 
-    // ESPNexUpload sends "00" - NO null head!
-    ESP_LOGW(TAG, "Step1: Sending '00' (no 0x00 prefix)...");
+    // ESPNexUpload sends "00" - use standard Nextion command with 0xFF terminators
+    ESP_LOGW(TAG, "Step1: Sending '00'...");
     send_nextion_cmd("00");
     vTaskDelay(pdMS_TO_TICKS(100));  // delay(0.1) from ESPNexUpload
     len = recv_nextion_response(buf, sizeof(buf), 1000);
@@ -418,13 +439,13 @@ static bool nextion_send_upload_command_esnexupload(size_t file_size, int baud_r
     uart_set_baudrate(NEXTION_UART_NUM, baud_rate);
     uart_flush_input(NEXTION_UART_NUM);
 
-    // Wait 200ms after baudrate change (ESPNexUpload timing)
-    ESP_LOGW(TAG, "Step5b: Waiting 200ms after baudrate change...");
-    vTaskDelay(pdMS_TO_TICKS(200));
+    // Wait 500ms after baudrate change for Nextion to stabilize
+    ESP_LOGW(TAG, "Step5b: Waiting 500ms after baudrate change...");
+    vTaskDelay(pdMS_TO_TICKS(500));
 
-    // Wait for ACK at NEW baudrate - give it more time
+    // Wait for ACK at NEW baudrate - give it more time (3000ms)
     ESP_LOGW(TAG, "Step6: Waiting for ACK 0x05 at upload baudrate %d...", baud_rate);
-    len = recv_nextion_response(buf, sizeof(buf), 2000);
+    len = recv_nextion_response(buf, sizeof(buf), 3000);
     if (len > 0) {
         ESP_LOGW(TAG, "  Response: %d bytes", len);
         for (int i = 0; i < len && i < 16; i++) {
@@ -488,31 +509,84 @@ bool nextion_upload_begin(size_t file_size, int baud_rate, TickType_t timeout) {
     if (ack) {
         ESP_LOGW(TAG, "Nextion OTA: ACK 0x05 received - device ready!");
     } else {
-        ESP_LOGW(TAG, "Nextion OTA: No ACK, but proceeding with upload...");
+        ESP_LOGE(TAG, "Nextion OTA: No ACK 0x05; refusing firmware transfer");
+        nextion_end_exclusive();
+        return false;
     }
+
+    // Initialize upload tracking
+    s_total_sent = 0;
+    s_last_progress_log = 0;
+    s_sent_packets = 0;
+    s_expected_size = file_size;
+    s_upload_prepared = true;
 
     ESP_LOGW(TAG, "Nextion OTA: Ready to send firmware data...");
     return true;
 }
 
-// Simple chunk write (without per-chunk ACK)
+// Chunk write WITH per-chunk ACK (EXACTLY matching Gateway LCD)
 bool nextion_upload_write_chunk(const uint8_t *data, size_t len, TickType_t timeout) {
-    if (!data || len == 0) return true;
-
-    int written = uart_write_bytes(NEXTION_UART_NUM, (const char *)data, len);
-    if (written != (int)len) {
-        ESP_LOGE(TAG, "Nextion OTA: Write error!");
+    if (!s_upload_prepared || !data || len == 0 || s_total_sent > s_expected_size ||
+        len > s_expected_size - s_total_sent) {
+        ESP_LOGE(TAG, "Nextion OTA: Invalid chunk or upload state");
         return false;
     }
 
-    s_total_sent += len;
+    size_t offset = 0;
+    while (offset < len) {
+        size_t packet_remaining = 4096 - s_sent_packets;
+        size_t write_len = len - offset;
+        if (write_len > packet_remaining) {
+            write_len = packet_remaining;
+        }
 
-    // Log progress every 1MB
-    if (s_total_sent - s_last_progress_log >= 1024 * 1024) {
-        ESP_LOGW(TAG, "Nextion OTA: Sent %d KB...", s_total_sent / 1024);
-        s_last_progress_log = s_total_sent;
+        int written = uart_write_bytes(NEXTION_UART_NUM, (const char *)data + offset, write_len);
+        if (written != (int)write_len) {
+            ESP_LOGE(TAG, "Nextion OTA: Write error (%d/%d bytes)", written, (int)write_len);
+            return false;
+        }
+        if (uart_wait_tx_done(NEXTION_UART_NUM, timeout) != ESP_OK) {
+            ESP_LOGE(TAG, "Nextion OTA: TX timed out");
+            return false;
+        }
+
+        offset += write_len;
+        s_total_sent += write_len;
+        s_sent_packets += write_len;
+        if (s_total_sent - s_last_progress_log >= 1024 * 1024) {
+            ESP_LOGW(TAG, "Nextion OTA: Sent %d KB...", (int)(s_total_sent / 1024));
+            s_last_progress_log = s_total_sent;
+        }
+
+        if (s_sent_packets == 4096) {  // EXACTLY 4096, not >= (matching Gateway LCD)
+            bool ack_received = false;
+            for (int attempt = 0; attempt < 8; attempt++) {
+                if (wait_for_ack_byte(0x05, 500)) {
+                    ack_received = true;
+                    s_sent_packets = 0;
+                    ESP_LOGW(TAG, "Nextion OTA: Chunk ACK OK (total=%d bytes)", (int)s_total_sent);
+                    break;
+                }
+                ESP_LOGW(TAG, "Nextion OTA: ACK retry %d/8", attempt + 1);
+            }
+            if (!ack_received) {
+                ESP_LOGE(TAG, "Nextion OTA: serial connection lost waiting for packet ACK");
+                return false;
+            }
+        }
     }
+    return true;
+}
 
-    uart_wait_tx_done(NEXTION_UART_NUM, pdMS_TO_TICKS(10000));
+// Finish upload - verify all bytes were sent (matching Gateway LCD)
+bool nextion_upload_finish(void) {
+    if (!s_upload_prepared || s_total_sent != s_expected_size) {
+        ESP_LOGE(TAG, "Nextion OTA: Incomplete transfer (%u/%u bytes)",
+                 (unsigned)s_total_sent, (unsigned)s_expected_size);
+        return false;
+    }
+    ESP_LOGW(TAG, "Nextion OTA: Upload complete (%u bytes)", (unsigned)s_total_sent);
+    s_upload_prepared = false;
     return true;
 }
