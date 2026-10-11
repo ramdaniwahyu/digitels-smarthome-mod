@@ -3277,6 +3277,11 @@ function getOtaProgressLabel(ota) {
     label = `Download firmware... ${ota.progress}%`;
   }
 
+  // Show Nextion OTA details
+  if ((status === 'nextion_started' || status === 'nextion_progress' || status === 'downloading') && ota?.message) {
+    label = ota.message;
+  }
+
   return label;
 }
 
@@ -3290,10 +3295,42 @@ function formatBytesOta(bytes) {
 
 // Get download details for display
 function getOtaDownloadDetails(ota) {
-  if (!ota || ota.status !== 'downloading') return '';
+  if (!ota) return '';
   const total = ota.total_bytes;
-  const downloaded = total ? Math.round(total * (ota.progress || 0) / 100) : 0;
-  return `${formatBytesOta(downloaded)} / ${formatBytesOta(total)}`;
+  const downloaded = ota.bytes_current || (total ? Math.round(total * (ota.progress || 0) / 100) : 0);
+
+  // Format details based on OTA type
+  let details = '';
+  if (total > 0) {
+    details = `${formatBytesOta(downloaded)} / ${formatBytesOta(total)}`;
+  }
+
+  // Add speed and ETA for Nextion OTA
+  if (ota.speed_kbps && ota.speed_kbps > 0) {
+    const speed = `${ota.speed_kbps} KB/s`;
+    if (ota.eta_seconds && ota.eta_seconds > 0) {
+      const eta = formatDuration(ota.eta_seconds);
+      details += ` | ${speed} | ETA: ${eta}`;
+    } else {
+      details += ` | ${speed}`;
+    }
+  }
+
+  return details;
+}
+
+// Format duration in seconds to human readable
+function formatDuration(seconds) {
+  if (!seconds || seconds <= 0) return '-';
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+  }
+  const hours = Math.floor(seconds / 3600);
+  const mins = Math.floor((seconds % 3600) / 60);
+  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
 }
 
 // Get OTA progress percentage based on status or actual progress value
@@ -3451,7 +3488,7 @@ function renderOtaStatusCard(ota) {
         ${ota?.timestamp ? `<span class="text-xs text-gray-400">${formatTimeAgo(ota.timestamp)}</span>` : ''}
       </div>
 
-      <!-- Progress Ring -->
+      <!-- Progress Details -->
       <div class="flex items-center gap-6 mb-6">
         <div class="ota-progress-ring flex-shrink-0">
           <svg width="64" height="64">
@@ -3471,6 +3508,7 @@ function renderOtaStatusCard(ota) {
             </div>
           </div>
           <p class="text-sm text-gray-600">${getOtaProgressLabel(ota)}</p>
+          ${getOtaDownloadDetails(ota) ? `<p class="text-xs text-gray-500 mt-1">${getOtaDownloadDetails(ota)}</p>` : ''}
         </div>
       </div>
 
@@ -3495,6 +3533,7 @@ function renderOtaStatusCard(ota) {
       <div class="flex items-center gap-4 mt-4 text-xs text-gray-500">
         ${ota?.role ? `<span>Target: <strong>${ota.role.toUpperCase()}</strong></span>` : ''}
         ${ota?.node ? `<span>Node: <strong>#${ota.node}</strong></span>` : ''}
+        ${ota?.mac ? `<span>MAC: <strong>${ota.mac}</strong></span>` : ''}
         ${ota?.source === 'http' ? `<span class="px-2 py-0.5 bg-blue-100 text-blue-700 rounded">HTTP</span>` : ''}
         ${ota?.source === 'mqtt' ? `<span class="px-2 py-0.5 bg-green-100 text-green-700 rounded">MQTT</span>` : ''}
       </div>

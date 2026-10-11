@@ -1907,9 +1907,56 @@ export class SmartHomeBackend {
     const mapAllMatch = topicName.match(/state\/map\/lamp\/all/);
     const ackMatch = topicName.match(/state\/ack\/([^/]+)$/);
     const otaMatch = topicName.match(/state\/ota$/);
+    const lcdOtaMatch = topicName.match(/lcd\/[^/]+\/ota$/);  // Match: rooms/<room>/lcd/<mac>/ota
 
     try {
       const data = JSON.parse(payload);
+
+      // Handle Nextion OTA status from LCD Pure via direct MQTT
+      // Topic: rooms/<room>/lcd/<mac>/ota
+      // Payload: { type: "nextion_ota", device: "lcd", phase: "download", progress: 50, ... }
+      if (lcdOtaMatch || data.type === 'nextion_ota') {
+        this.mqttStats.lastOtaMessageAt = Date.now();
+        const currentStatus = this.lastOtaStatus || {};
+        const newProgress = data.progress !== undefined ? Number(data.progress) : currentStatus.progress;
+        const newTotalBytes = data.bytes_total !== undefined ? Number(data.bytes_total) : currentStatus.total_bytes;
+
+        // Map phase to status for consistency with ESP32 OTA format
+        const statusMap = {
+          'download': 'downloading',
+          'flash': 'nextion_progress',
+          'done': 'nextion_done',
+          'failed': 'nextion_failed',
+          'started': 'nextion_started',
+          'progress': 'nextion_progress',
+        };
+        const mappedStatus = statusMap[data.phase] || data.phase || data.status || 'unknown';
+
+        this.lastOtaStatus = {
+          role: 'lcd',
+          node: 0,
+          status: mappedStatus,
+          message: data.message || data.phase || '',
+          progress: newProgress,
+          total_bytes: newTotalBytes,
+          speed_kbps: data.speed_kbps || 0,
+          eta_seconds: data.eta_seconds || 0,
+          bytes_current: data.bytes_current || 0,
+          topic: topicName,
+          topicRoomId: topicRoomId,
+          room_name: topicRoom?.room_name || topicRoomId,
+          received_at: Date.now(),
+          source: 'mqtt',  // Mark as MQTT for frontend display
+          cmd_id: null,
+          // Keep raw data for detailed display
+          phase: data.phase,
+          device: data.device,
+          mac: data.mac,
+          timestamp: data.timestamp,
+        };
+        this.addLog("ota-status", `Nextion OTA [${topicRoom?.room_name || topicRoomId}] <- ${mappedStatus}`, `${data.message || data.phase || ''} | progress=${newProgress}%`);
+        return;
+      }
 
       // Handle ALL OTA status topics - extract room from topic directly
       if (otaMatch) {
