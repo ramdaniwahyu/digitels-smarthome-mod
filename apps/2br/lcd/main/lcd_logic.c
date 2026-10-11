@@ -954,6 +954,9 @@ static void publish_ota_status(const char *status, const char *message) {
     // Kirim status via HTTP ke backend (lebih reliable)
     ota_http_status(status, message, -1, 0);
 
+    // Kirim juga via MQTT untuk website display real-time
+    digitels_ota_mqtt_publish(status, -1, 0, 0, 0, 0, message);
+
     // Opsional: juga kirim via ESP-NOW ke gateway untuk backward compatibility
     cJSON *root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "type", "ota_status");
@@ -4028,7 +4031,29 @@ void lcd_logic_init(bool integrated_gateway) {
     // LCD Pure: OTA dengan temporary WiFi - channel ESPNow dipertahankan
     // WiFi channel TIDAK disimpan ke NVS, hanya untuk download firmware sementara
     digitels_ota_lcd_init();
-    ESP_LOGI(TAG, "LCD OTA initialized - Pure mode (HTTP download, no MQTT)");
+
+    // Set MQTT room for Nextion OTA status publishing
+    char room_name[64];
+    if (lcd_store_load_room_name(room_name, sizeof(room_name))) {
+        // Build MQTT room path: rooms/<room_name>
+        char mqtt_room[96];
+        snprintf(mqtt_room, sizeof(mqtt_room), "rooms/%s", room_name);
+        digitels_ota_set_mqtt_room(mqtt_room);
+        ESP_LOGI(TAG, "MQTT room set to: %s", mqtt_room);
+    } else {
+        const digitels_runtime_config_t *cfg = digitels_config_current();
+        if (cfg->room_name[0] != '\0') {
+            char mqtt_room[96];
+            snprintf(mqtt_room, sizeof(mqtt_room), "rooms/%s", cfg->room_name);
+            digitels_ota_set_mqtt_room(mqtt_room);
+            ESP_LOGI(TAG, "MQTT room set to: %s", mqtt_room);
+        } else {
+            digitels_ota_set_mqtt_room("rooms/default");
+            ESP_LOGI(TAG, "MQTT room set to: rooms/default");
+        }
+    }
+
+    ESP_LOGI(TAG, "LCD OTA initialized - Pure mode (HTTP + MQTT)");
 
     xTaskCreate(lcd_tick_task, "lcd_tick", 4096, NULL, 5, NULL);
     xTaskCreate(lcd_pairing_button_task, "lcd_pair_btn", LCD_PAIRING_BUTTON_STACK, NULL, 5, NULL);

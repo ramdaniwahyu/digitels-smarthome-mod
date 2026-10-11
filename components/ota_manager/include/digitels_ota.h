@@ -6,6 +6,11 @@
 #include "cJSON.h"
 #include "digitels_config.h"
 
+// Default MQTT broker URL for LCD Direct MQTT
+#ifndef DIGITELS_OTA_MQTT_URI
+#define DIGITELS_OTA_MQTT_URI "mqtt://engineering:engineering2026@172.16.0.75:1883"
+#endif
+
 // Default backend URL for HTTP status (LCD fallback)
 #ifndef DIGITELS_OTA_BACKEND_URL
 #define DIGITELS_OTA_BACKEND_URL "http://192.168.55.6:3001"
@@ -86,6 +91,27 @@ bool digitels_ota_is_wifi_ready(void);
  * Call this before starting OTA so LCD can send status to gateway
  */
 void digitels_ota_set_gw_mac(const uint8_t *mac);
+
+/**
+ * @brief Set MQTT room base topic for LCD OTA status
+ * Call this before starting Nextion OTA
+ * Example: "wrart/living-room-2br"
+ */
+void digitels_ota_set_mqtt_room(const char *room_base);
+
+/**
+ * @brief Publish Nextion OTA progress via MQTT
+ * For LCD Pure only - sends direct to MQTT broker
+ */
+void digitels_ota_mqtt_publish(const char *phase, int progress, int speed_kbps,
+                               int eta_seconds, int bytes_current, int bytes_total,
+                               const char *message);
+
+/**
+ * @brief Disconnect MQTT for LCD Pure
+ * Called after OTA completes to restore ESP-NOW
+ */
+void digitels_ota_mqtt_disconnect(void);
 
 // =============================================================================
 // INTERNAL - Dipakai oleh LCD OTA

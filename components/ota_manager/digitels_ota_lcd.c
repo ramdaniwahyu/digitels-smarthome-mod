@@ -3,18 +3,17 @@
  * @brief LCD Pure OTA implementation
  *
  * LCD Pure berbeda dengan Gateway:
- * - Tidak menggunakan MQTT
  * - Tidak punya TCP/IP stack saat boot (wifi_init_pure)
- * - Status dikirim via HTTP ke backend
+ * - Aktifkan WiFi untuk OTA
+ * - Status dikirim via MQTT langsung ke broker
  * - ESP-NOW channel harus dipertahankan
  *
  * Alur OTA LCD Pure:
  * 1. Terima command dari gateway via ESP-NOW
- * 2. Inisialisasi TCP/IP stack dari awal
- * 3. Connect ke WiFi OTA
- * 4. Download firmware via HTTP
- * 5. Flash langsung ke partition
- * 6. Reboot
+ * 2. Aktifkan WiFi dan MQTT
+ * 3. Download firmware via HTTP
+ * 4. Flash ke Nextion via UART
+ * 5. Pulihkan ESP-NOW channel
  */
 
 #include "digitels_ota.h"
@@ -37,6 +36,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "freertos/task.h"
+#include "mqtt_client.h"
 #include "nvs.h"
 #include "radio_link.h"
 
@@ -67,6 +67,12 @@ static char s_current_job_url[384] = {0};
 
 // Store gateway MAC for status reporting
 static uint8_t s_gw_mac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+
+// MQTT state
+static esp_mqtt_client_handle_t s_mqtt_client = NULL;
+static bool s_mqtt_connected = false;
+static char s_mqtt_room_base[64] = {0};
+static char s_mqtt_topic_base[128] = {0};
 
 // Current OTA job
 typedef struct {
@@ -300,6 +306,165 @@ static void send_http_status(const char *status, const char *message, int progre
 }
 
 // =============================================================================
+// MQTT Client for Direct Status Reporting
+// =============================================================================
+
+static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_t event_id, void *event_data) {
+    esp_mqtt_event_handle_t event = (esp_mqtt_event_handle_t)event_data;
+
+    switch ((esp_mqtt_event_id_t)event_id) {
+    case MQTT_EVENT_CONNECTED:
+        ESP_LOGI(TAG, "MQTT: Connected to broker");
+        s_mqtt_connected = true;
+        break;
+
+    case MQTT_EVENT_DISCONNECTED:
+        ESP_LOGI(TAG, "MQTT: Disconnected from broker");
+        s_mqtt_connected = false;
+        break;
+
+    case MQTT_EVENT_ERROR:
+        ESP_LOGE(TAG, "MQTT: Error occurred");
+        break;
+
+    default:
+        break;
+    }
+}
+
+void digitels_ota_set_mqtt_room(const char *room_base) {
+    if (!room_base) return;
+
+    strncpy(s_mqtt_room_base, room_base, sizeof(s_mqtt_room_base) - 1);
+    s_mqtt_room_base[sizeof(s_mqtt_room_base) - 1] = '\0';
+
+    // Build topic base: room_base/lcd/<mac>
+    uint8_t mac[6];
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    snprintf(s_mqtt_topic_base, sizeof(s_mqtt_topic_base),
+             "%s/lcd/" MACSTR, room_base, MAC2STR(mac));
+
+    ESP_LOGI(TAG, "MQTT: Room set to '%s', topic base: %s", room_base, s_mqtt_topic_base);
+}
+
+static bool init_mqtt_client(void) {
+    if (s_mqtt_client) {
+        ESP_LOGI(TAG, "MQTT: Client already initialized");
+        return true;
+    }
+
+    if (!s_tcpip_ready) {
+        ESP_LOGW(TAG, "MQTT: TCP/IP not ready, skipping init");
+        return false;
+    }
+
+    if (!s_mqtt_room_base[0]) {
+        ESP_LOGW(TAG, "MQTT: Room not set, using default");
+        digitels_ota_set_mqtt_room("rooms/default");
+    }
+
+    esp_mqtt_client_config_t mqtt_cfg = {
+        .broker.address.uri = DIGITELS_OTA_MQTT_URI,
+        .credentials.client_id = "lcd_ota",
+        .credentials.username = "engineering",
+        .credentials.authentication.password = "engineering2026",
+        .buffer.out_size = 2048,
+        .buffer.in_size = 2048,
+    };
+
+    s_mqtt_client = esp_mqtt_client_init(&mqtt_cfg);
+    if (!s_mqtt_client) {
+        ESP_LOGE(TAG, "MQTT: Init failed");
+        return false;
+    }
+
+    esp_mqtt_client_register_event(s_mqtt_client, MQTT_EVENT_ANY, mqtt_event_handler, NULL);
+
+    esp_err_t err = esp_mqtt_client_start(s_mqtt_client);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "MQTT: Start failed: %s", esp_err_to_name(err));
+        esp_mqtt_client_destroy(s_mqtt_client);
+        s_mqtt_client = NULL;
+        return false;
+    }
+
+    ESP_LOGI(TAG, "MQTT: Client started");
+    return true;
+}
+
+void digitels_ota_mqtt_publish(const char *phase, int progress, int speed_kbps,
+                               int eta_seconds, int bytes_current, int bytes_total,
+                               const char *message) {
+    if (!s_mqtt_client || !s_mqtt_connected) {
+        // Try to init MQTT if WiFi is ready
+        if (s_tcpip_ready && !s_mqtt_client) {
+            init_mqtt_client();
+        }
+        if (!s_mqtt_connected) {
+            return;
+        }
+    }
+
+    // Build topic: room_base/lcd/<mac>/ota
+    char topic[256];
+    uint8_t mac[6];
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    snprintf(topic, sizeof(topic), "%s/lcd/" MACSTR "/ota",
+             s_mqtt_room_base[0] ? s_mqtt_room_base : "rooms/default",
+             MAC2STR(mac));
+
+    // Build JSON payload
+    cJSON *root = cJSON_CreateObject();
+    if (!root) return;
+
+    cJSON_AddStringToObject(root, "type", "nextion_ota");
+    cJSON_AddStringToObject(root, "device", "lcd");
+    cJSON_AddStringToObject(root, "mac", "XX:XX:XX:XX:XX:XX");  // Will be replaced below
+    cJSON_AddStringToObject(root, "phase", phase ? phase : "");
+    cJSON_AddNumberToObject(root, "progress", progress);
+    cJSON_AddNumberToObject(root, "speed_kbps", speed_kbps);
+    cJSON_AddNumberToObject(root, "eta_seconds", eta_seconds);
+    cJSON_AddNumberToObject(root, "bytes_current", bytes_current);
+    cJSON_AddNumberToObject(root, "bytes_total", bytes_total);
+
+    // Format MAC string
+    char mac_str[18];
+    snprintf(mac_str, sizeof(mac_str), MACSTR, MAC2STR(mac));
+    cJSON_ReplaceItemInObject(root, "mac", cJSON_CreateString(mac_str));
+
+    if (message && message[0]) {
+        cJSON_AddStringToObject(root, "message", message);
+    }
+
+    // Add timestamp
+    cJSON_AddNumberToObject(root, "timestamp", esp_log_timestamp() / 1000);
+
+    char *json_str = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+
+    if (!json_str) return;
+
+    int msg_id = esp_mqtt_client_publish(s_mqtt_client, topic, json_str, 0, 1, 0);
+    if (msg_id >= 0) {
+        ESP_LOGI(TAG, "MQTT: Published to %s [%s] progress=%d%%", topic, phase, progress);
+    } else {
+        ESP_LOGW(TAG, "MQTT: Publish failed for [%s]", phase);
+    }
+
+    free(json_str);
+}
+
+void digitels_ota_mqtt_disconnect(void) {
+    if (s_mqtt_client) {
+        ESP_LOGI(TAG, "MQTT: Disconnecting");
+        esp_mqtt_client_stop(s_mqtt_client);
+        esp_mqtt_client_destroy(s_mqtt_client);
+        s_mqtt_client = NULL;
+        s_mqtt_connected = false;
+    }
+}
+
+// =============================================================================
 // Main Status Sender - Try ESP-NOW first, then HTTP fallback, then queue
 // =============================================================================
 
@@ -483,6 +648,12 @@ static bool connect_wifi_ota(const char *ssid, const char *password) {
 
     if (bits & OTA_WIFI_CONNECTED_BIT) {
         ESP_LOGI(TAG, "WiFi: Connected successfully!");
+
+        // Initialize MQTT client for direct status reporting
+        if (!s_mqtt_client) {
+            init_mqtt_client();
+        }
+
         return true;
     }
 
@@ -636,6 +807,9 @@ static bool download_and_flash_firmware(const char *url, int *out_total) {
             }
 
             send_ota_status("downloading", msg, percent, content_length);
+
+            // Also publish via MQTT for website display
+            digitels_ota_mqtt_publish("download", percent, 0, 0, downloaded, content_length, msg);
 
             ESP_LOGI(TAG, "Flash: %d/%d bytes (%d%%)", downloaded, content_length, percent);
         }
@@ -798,7 +972,7 @@ cleanup:
 // =============================================================================
 
 void digitels_ota_lcd_init(void) {
-    ESP_LOGI(TAG, "LCD OTA initialized - Pure mode (no MQTT)");
+    ESP_LOGI(TAG, "LCD OTA initialized - Pure mode with MQTT");
     s_ctx_ready = true;
     s_tcpip_ready = false;
     esp_log_level_set(TAG, ESP_LOG_INFO);
