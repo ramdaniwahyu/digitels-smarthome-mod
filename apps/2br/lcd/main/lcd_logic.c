@@ -60,10 +60,11 @@
 #define HMI_CMD_SYNC 900
 #define HMI_CMD_CLEAR_ALL_MAPS 901
 #define HMI_CMD_REQUEST_GATEWAY_MAPS 902
-#define NEXTION_OTA_TASK_STACK 8192
+#define NEXTION_OTA_TASK_STACK 12288
 #define NEXTION_OTA_CHUNK_SIZE 4096
 #define NEXTION_OTA_BAUD 115200
 #define NEXTION_OTA_HTTP_RETRY_MAX 5
+#define NEXTION_OTA_TASK_PRIORITY 20  // High priority - higher than most tasks
 #define LCD_PAIRING_BUTTON_GPIO GPIO_NUM_0
 #define LCD_PAIRING_BUTTON_HOLD_MS 2000
 #define LCD_PAIRING_BUTTON_STACK 3072
@@ -135,6 +136,10 @@ typedef struct {
     esp_http_client_handle_t client;
     int content_length;
 } nextion_http_stream_t;
+
+// Task handles for OTA suspension
+static TaskHandle_t s_lcd_tick_handle = NULL;
+static TaskHandle_t s_lcd_pairing_handle = NULL;
 
 static int s_pending_load_map_lamp = -1;
 static int s_selected_map_lamp = 0;
@@ -1040,6 +1045,32 @@ static bool nextion_upload_begin_default(size_t file_size) {
     return nextion_upload_begin(file_size, NEXTION_OTA_BAUD, pdMS_TO_TICKS(30000));
 }
 
+// =============================================================================
+// Task Suspension for OTA Priority
+// =============================================================================
+
+static void suspend_other_tasks(void) {
+    if (s_lcd_tick_handle) {
+        vTaskSuspend(s_lcd_tick_handle);
+        ESP_LOGI(TAG, "OTA: lcd_tick suspended");
+    }
+    if (s_lcd_pairing_handle) {
+        vTaskSuspend(s_lcd_pairing_handle);
+        ESP_LOGI(TAG, "OTA: pairing button suspended");
+    }
+}
+
+static void resume_other_tasks(void) {
+    if (s_lcd_tick_handle) {
+        vTaskResume(s_lcd_tick_handle);
+        ESP_LOGI(TAG, "OTA: lcd_tick resumed");
+    }
+    if (s_lcd_pairing_handle) {
+        vTaskResume(s_lcd_pairing_handle);
+        ESP_LOGI(TAG, "OTA: pairing button resumed");
+    }
+}
+
 static void nextion_ota_task(void *arg) {
     nextion_ota_job_t *job = (nextion_ota_job_t *)arg;
     if (!job) {
@@ -1047,6 +1078,13 @@ static void nextion_ota_task(void *arg) {
         vTaskDelete(NULL);
         return;
     }
+
+    // Raise our priority to ensure smooth OTA
+    vTaskPrioritySet(NULL, NEXTION_OTA_TASK_PRIORITY);
+    ESP_LOGI(TAG, "OTA: Task priority raised to %d", NEXTION_OTA_TASK_PRIORITY);
+
+    // Suspend other tasks to prioritize OTA
+    suspend_other_tasks();
 
     // LCD Pure: Konek WiFi SEBELUM kirim status HTTP
     // ESPNow channel akan dipulihkan setelah OTA selesai
@@ -1209,6 +1247,12 @@ done:
     }
     free(job);
     s_nextion_ota_running = false;
+
+    // Restore priority and resume other tasks
+    vTaskPrioritySet(NULL, 5);  // Restore to normal priority
+    resume_other_tasks();
+
+    ESP_LOGI(TAG, "OTA: Completed, tasks resumed");
     vTaskDelete(NULL);
 }
 
@@ -1254,7 +1298,7 @@ static bool start_nextion_ota_from_json(cJSON *root) {
 
     s_nextion_ota_running = true;
     ESP_LOGW(TAG, "NextionOTA: Starting task...");
-    if (xTaskCreate(nextion_ota_task, "nextion_ota", NEXTION_OTA_TASK_STACK, job, 5, NULL) != pdPASS) {
+    if (xTaskCreate(nextion_ota_task, "nextion_ota", NEXTION_OTA_TASK_STACK, job, NEXTION_OTA_TASK_PRIORITY, NULL) != pdPASS) {
         s_nextion_ota_running = false;
         free(job);
         ESP_LOGE(TAG, "NextionOTA: Task creation failed");
@@ -4057,8 +4101,8 @@ void lcd_logic_init(bool integrated_gateway) {
 
     ESP_LOGI(TAG, "LCD OTA initialized - Pure mode (HTTP + MQTT)");
 
-    xTaskCreate(lcd_tick_task, "lcd_tick", 4096, NULL, 5, NULL);
-    xTaskCreate(lcd_pairing_button_task, "lcd_pair_btn", LCD_PAIRING_BUTTON_STACK, NULL, 5, NULL);
+    xTaskCreate(lcd_tick_task, "lcd_tick", 4096, NULL, 5, &s_lcd_tick_handle);
+    xTaskCreate(lcd_pairing_button_task, "lcd_pair_btn", LCD_PAIRING_BUTTON_STACK, NULL, 5, &s_lcd_pairing_handle);
 
     // ESP_LOGD(TAG, "lcd logic initialized");
 }
