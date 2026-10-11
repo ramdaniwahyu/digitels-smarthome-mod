@@ -951,6 +951,8 @@ static void publish_ota_status(const char *status, const char *message) {
         nextion_log(log_buf);
     }
 
+    ESP_LOGI(TAG, "NextionOTA: publish_ota_status [%s] - %s", status, message ? message : "");
+
     // Kirim status via HTTP ke backend (lebih reliable)
     ota_http_status(status, message, -1, 0);
 
@@ -1169,7 +1171,10 @@ static void nextion_ota_task(void *arg) {
 
         fill += read;
         if (fill == NEXTION_OTA_CHUNK_SIZE || total + fill == content_length) {
+            ESP_LOGI(TAG, "NextionOTA: Writing chunk %d bytes to Nextion (total=%d/%d)...",
+                     fill, total + fill, content_length);
             if (!nextion_upload_write_chunk(chunk, (size_t)fill, pdMS_TO_TICKS(30000))) {
+                ESP_LOGE(TAG, "NextionOTA: Chunk write failed! total=%d/%d", total, content_length);
                 publish_ota_status("nextion_failed", "Nextion chunk tidak ACK");
                 break;
             }
@@ -1177,6 +1182,8 @@ static void nextion_ota_task(void *arg) {
             fill = 0;
 
             int percent = (total * 100) / content_length;
+            ESP_LOGI(TAG, "NextionOTA: Chunk written! progress=%d%% (%d/%d bytes)",
+                     percent, total, content_length);
             if (percent >= last_percent + 10 || percent == 100) {
                 char msg[64];
                 snprintf(msg, sizeof(msg), "Nextion %d%%", percent);
@@ -3999,6 +4006,7 @@ void lcd_logic_init(bool integrated_gateway) {
     // Tetap sync state HMI tapi belum kirim vaRoom.val
     sync_all_hmi_state();
 
+    // Load and display room name from NVS
     char room_name[64];
     if (lcd_store_load_room_name(room_name, sizeof(room_name))) {
         update_room_name_display(room_name);
@@ -4032,26 +4040,20 @@ void lcd_logic_init(bool integrated_gateway) {
     // WiFi channel TIDAK disimpan ke NVS, hanya untuk download firmware sementara
     digitels_ota_lcd_init();
 
-    // Set MQTT room for Nextion OTA status publishing
-    char room_name[64];
+    // Set MQTT room for Nextion OTA status publishing (reuses room_name from above)
+    char mqtt_room[96];
     if (lcd_store_load_room_name(room_name, sizeof(room_name))) {
-        // Build MQTT room path: rooms/<room_name>
-        char mqtt_room[96];
         snprintf(mqtt_room, sizeof(mqtt_room), "rooms/%s", room_name);
-        digitels_ota_set_mqtt_room(mqtt_room);
-        ESP_LOGI(TAG, "MQTT room set to: %s", mqtt_room);
     } else {
         const digitels_runtime_config_t *cfg = digitels_config_current();
         if (cfg->room_name[0] != '\0') {
-            char mqtt_room[96];
             snprintf(mqtt_room, sizeof(mqtt_room), "rooms/%s", cfg->room_name);
-            digitels_ota_set_mqtt_room(mqtt_room);
-            ESP_LOGI(TAG, "MQTT room set to: %s", mqtt_room);
         } else {
-            digitels_ota_set_mqtt_room("rooms/default");
-            ESP_LOGI(TAG, "MQTT room set to: rooms/default");
+            snprintf(mqtt_room, sizeof(mqtt_room), "rooms/default");
         }
     }
+    digitels_ota_set_mqtt_room(mqtt_room);
+    ESP_LOGI(TAG, "MQTT room set to: %s", mqtt_room);
 
     ESP_LOGI(TAG, "LCD OTA initialized - Pure mode (HTTP + MQTT)");
 

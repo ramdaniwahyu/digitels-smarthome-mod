@@ -310,6 +310,8 @@ static void send_http_status(const char *status, const char *message, int progre
 // =============================================================================
 
 static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_t event_id, void *event_data) {
+    (void)handler_args;
+    (void)base;
     esp_mqtt_event_handle_t event = (esp_mqtt_event_handle_t)event_data;
 
     switch ((esp_mqtt_event_id_t)event_id) {
@@ -363,13 +365,14 @@ static bool init_mqtt_client(void) {
         digitels_ota_set_mqtt_room("rooms/default");
     }
 
+    ESP_LOGI(TAG, "MQTT: Connecting to %s...", DIGITELS_OTA_MQTT_URI);
+
     esp_mqtt_client_config_t mqtt_cfg = {
         .broker.address.uri = DIGITELS_OTA_MQTT_URI,
         .credentials.client_id = "lcd_ota",
         .credentials.username = "engineering",
         .credentials.authentication.password = "engineering2026",
         .buffer.out_size = 2048,
-        .buffer.in_size = 2048,
     };
 
     s_mqtt_client = esp_mqtt_client_init(&mqtt_cfg);
@@ -388,19 +391,39 @@ static bool init_mqtt_client(void) {
         return false;
     }
 
-    ESP_LOGI(TAG, "MQTT: Client started");
-    return true;
+    ESP_LOGI(TAG, "MQTT: Client start called, waiting for connection...");
+
+    // Wait for connection with timeout
+    int wait_count = 0;
+    while (!s_mqtt_connected && wait_count < 20) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+        wait_count++;
+        ESP_LOGI(TAG, "MQTT: Waiting for connection... (%d/20)", wait_count);
+    }
+
+    if (s_mqtt_connected) {
+        ESP_LOGI(TAG, "MQTT: Connected successfully!");
+        return true;
+    } else {
+        ESP_LOGW(TAG, "MQTT: Connection timeout, will retry on publish");
+        return false;
+    }
 }
 
 void digitels_ota_mqtt_publish(const char *phase, int progress, int speed_kbps,
                                int eta_seconds, int bytes_current, int bytes_total,
                                const char *message) {
+    // Try to init MQTT if not connected yet
     if (!s_mqtt_client || !s_mqtt_connected) {
-        // Try to init MQTT if WiFi is ready
         if (s_tcpip_ready && !s_mqtt_client) {
-            init_mqtt_client();
+            ESP_LOGI(TAG, "MQTT: Attempting to init client...");
+            if (!init_mqtt_client()) {
+                ESP_LOGW(TAG, "MQTT: Init failed, will retry next publish");
+                return;
+            }
         }
         if (!s_mqtt_connected) {
+            ESP_LOGW(TAG, "MQTT: Not connected yet, skipping publish");
             return;
         }
     }
@@ -446,7 +469,7 @@ void digitels_ota_mqtt_publish(const char *phase, int progress, int speed_kbps,
 
     int msg_id = esp_mqtt_client_publish(s_mqtt_client, topic, json_str, 0, 1, 0);
     if (msg_id >= 0) {
-        ESP_LOGI(TAG, "MQTT: Published to %s [%s] progress=%d%%", topic, phase, progress);
+        ESP_LOGI(TAG, "MQTT: Published [%s] progress=%d%%", phase, progress);
     } else {
         ESP_LOGW(TAG, "MQTT: Publish failed for [%s]", phase);
     }
