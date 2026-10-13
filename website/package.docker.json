@@ -1,0 +1,17 @@
+{
+  "name": "digitels-backend",
+  "version": "1.0.0",
+  "description": "EngineeringTUS Backend API",
+  "main": "backend/server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node backend/server.js"
+  },
+  "dependencies": {
+    "mqtt": "^5.15.1",
+    "pocketbase": "^0.26.2"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

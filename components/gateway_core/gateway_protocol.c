@@ -1710,3 +1710,32 @@ void gw_protocol_request_pairing(bool enable) {
         s_pairing_stop_requested = true;
     }
 }
+
+void gw_protocol_reset_all_nodes(void) {
+    ESP_LOGW(TAG, "=== GW PROTOCOL: RESET ALL NODES ===");
+
+    // Hapus semua data node relay/dimmer dari registry
+    gw_registry_reset_all();
+
+    // Hapus semua lamp routes
+    lamp_route_t *routes = gw_lamp_routes();
+    if (routes) {
+        memset(routes, 0, sizeof(lamp_route_t) * MAX_LAMPS);
+        gw_routes_save_to_store();
+    }
+
+    // Hapus RF routes
+    rf_route_t *rf_routes = gw_rf_routes();
+    if (rf_routes) {
+        memset(rf_routes, 0, sizeof(rf_route_t) * MAX_RF_ROUTES);
+        gw_store_save_rf_routes(rf_routes, MAX_RF_ROUTES);
+    }
+
+    // Broadcast factory reset ke semua node
+    broadcast_factory_reset_all();
+
+    // Request pairing mode
+    gw_protocol_request_pairing(true);
+
+    ESP_LOGW(TAG, "All nodes reset, pairing requested!");
+}

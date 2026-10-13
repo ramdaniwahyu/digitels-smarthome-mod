@@ -56,7 +56,8 @@
 #define HMI_CMD_ROOM_BED_HEAD 323
 #define HMI_CMD_SYNC 900
 #define HMI_CMD_CLEAR_ALL_MAPS 901
-#define HMI_CMD_REQUEST_GATEWAY_MAPS 902
+#define HMI_CMD_RESET_PAIRED_NODES 902
+#define HMI_CMD_REQUEST_GATEWAY_MAPS 903
 #define NEXTION_OTA_CHUNK_SIZE 4096
 #define NEXTION_OTA_TASK_STACK 8192
 // Use 115200 - same as ESPNexUpload library which works!
@@ -130,6 +131,8 @@ static void lamp_ui_task(void *arg);
 void lcd_logic_post_log(const char *msg);
 static void update_map_fields_display(const char *role, int node, int pin, int group);
 static void start_gateway_pairing_from_lcd(void);
+static void send_hello_packet(void);
+static void clear_all_local_maps(void);
 
 static int lcd_node_id(void) {
     return digitels_config_get_node_id(CONFIG_DIGITELS_NODE_ID);
@@ -355,7 +358,6 @@ static const char *group_display_name(int group_id) {
 
 static void sync_all_hmi_state(void);
 static void clear_map_fields_display(void);
-static void clear_all_local_maps(void);
 static void show_selected_lamp_map(int lamp_id);
 static void update_lamp_button_display(int lamp_id, int on);
 static void update_group_button_display(int group_id, int on);
@@ -688,6 +690,69 @@ static void clear_all_maps_local_and_gateway(void) {
 
     clear_all_local_maps();
     nextion_log(sent ? "Semua map dihapus" : "Map lokal dihapus");
+}
+
+static void reset_all_paired_nodes_and_start_pairing(void) {
+    ESP_LOGW(TAG, "=== RESET PAIRED NODES ===");
+    nextion_log("Reset pairing...");
+
+    // Hapus semua data node dari memori lokal
+    memset(s_nodes, 0, sizeof(s_nodes));
+    s_node_count = 0;
+    lcd_store_save_nodes(s_nodes, 0);
+
+    // Hapus juga lamp routes (mapping)
+    clear_all_local_maps();
+
+    // Hapus semua peer dari radio link
+    radio_link_remove_all_peers();
+
+    // Beri tahu integrated gateway untuk reset semua node
+    if (s_integrated_gateway) {
+        gw_protocol_reset_all_nodes();
+        nextion_log("Node GW direset");
+    } else if (s_gw_paired) {
+        // Kirim perintah ke gateway untuk reset semua node
+        cJSON *cmd = cJSON_CreateObject();
+        if (cmd) {
+            cJSON_AddStringToObject(cmd, "type", "cfg");
+            cJSON_AddStringToObject(cmd, "cmd", "reset_all_nodes");
+            char *msg = cJSON_PrintUnformatted(cmd);
+            cJSON_Delete(cmd);
+            if (msg) {
+                radio_link_send_queued(s_gw_mac, msg, true);
+                free(msg);
+            }
+        }
+        nextion_log("Node direset GW");
+    }
+
+    // Langsung aktifkan mode pairing
+    if (s_integrated_gateway) {
+        s_node_pairing_mode = true;
+        s_node_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(120000);
+        gw_protocol_request_pairing(true);
+        nextion_log("Pairing dibuka otomatis");
+        digitels_power_watchdog_set_pairing_indicator(true);
+        ESP_LOGW(TAG, "Pairing node aktif - 2 menit");
+    } else {
+        // Reset gateway pairing juga untuk mencari ulang
+        lcd_store_erase_gw_mac();
+        memset(s_gw_mac, 0xFF, sizeof(s_gw_mac));
+        s_gw_paired = false;
+        s_gw_pairing_mode = true;
+        s_gw_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(120000);
+        s_current_channel = 1;
+        radio_link_restart(s_current_channel);
+        digitels_power_watchdog_set_pairing_indicator(true);
+        uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
+        radio_link_add_peer(bcast);
+        send_hello_packet();
+        nextion_log("Pairing dibuka otomatis");
+        ESP_LOGW(TAG, "Gateway search aktif - 2 menit");
+    }
+
+    ESP_LOGW(TAG, "Semua node direset dan pairing dibuka!");
 }
 
 static void delayed_reboot_task(void *arg) {
@@ -1570,6 +1635,7 @@ static void set_lamp_state_local_if_valid(int lamp_id, int value);
 static void sync_all_hmi_state(void);
 static bool handle_hmi_command_id(int id);
 static void clear_all_maps_local_and_gateway(void);
+static void reset_all_paired_nodes_and_start_pairing(void);
 
 static bool send_group_value(int group_id, int value) {
     if (!lcd_group_allowed(group_id)) {
@@ -2220,6 +2286,11 @@ static bool handle_hmi_command_id(int id) {
 
     if (id == HMI_CMD_CLEAR_ALL_MAPS) {
         clear_all_maps_local_and_gateway();
+        return true;
+    }
+
+    if (id == HMI_CMD_RESET_PAIRED_NODES) {
+        reset_all_paired_nodes_and_start_pairing();
         return true;
     }
 
@@ -2979,6 +3050,13 @@ static void on_nextion_str(const char *str) {
                strcmp(token, "UNMAP_ALL") == 0) {
         handled = true;
         clear_all_maps_local_and_gateway();
+    } else if (strcmp(token, "CLEAR_NODES") == 0 ||
+               strcmp(token, "RESET_PAIRS") == 0 ||
+               strcmp(token, "RESET_NODES") == 0 ||
+               strcmp(token, "CLEAR_PAIRING") == 0 ||
+               strcmp(token, "RESET_PAIRING") == 0) {
+        handled = true;
+        reset_all_paired_nodes_and_start_pairing();
     } else if (strcmp(token, "GETMAP") == 0) {
         char *lamp_id = strtok(NULL, ":");
         int lamp = lamp_id ? parse_lamp_id(lamp_id) : s_selected_map_lamp;

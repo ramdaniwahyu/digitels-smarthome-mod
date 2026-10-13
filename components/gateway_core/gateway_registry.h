@@ -9,6 +9,7 @@ extern "C" {
 void gw_registry_init(void);
 void gw_registry_load_from_store(void);
 void gw_registry_save_to_store(void);
+void gw_registry_reset_all(void);
 
 void gw_registry_lock(void);
 void gw_registry_unlock(void);

@@ -572,6 +572,25 @@ bool radio_link_remove_peer(const uint8_t *mac) {
     return esp_now_del_peer(mac) == ESP_OK;
 }
 
+// Remove all registered peers
+void radio_link_remove_all_peers(void) {
+    ESP_LOGW(TAG, "radio_link: removing all peers");
+
+    // Clear all ESP-NOW peers by deinit/reinit
+    esp_now_deinit();
+    esp_err_t err = esp_now_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "ESP-NOW re-init failed: %s", esp_err_to_name(err));
+        return;
+    }
+
+    // Restore broadcast peer
+    uint8_t bcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    ensure_peer_registered(bcast);
+
+    ESP_LOGW(TAG, "radio_link: all peers removed");
+}
+
 // Refresh all registered peers - call after channel switch for reliable re-registration
 // Note: ESP-NOW doesn't expose peer enumeration API, so we just ensure the
 // next send will re-register peers with correct channel

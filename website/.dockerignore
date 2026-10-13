@@ -1,5 +1,33 @@
-node_modules
-dist
-.env
-.env.*
-backend/data
+# Ignore node_modules in Docker build context (we copy from package.json)
+node_modules/
+npm-debug.log*
+
+# Ignore local development files
+.env.local
+.env.*.local
+
+# Ignore build artifacts
+dist/
+build/
+
+# Keep data directories but ignore contents
+backend/data/*
+!backend/data/.gitkeep
+mosquitto/data/*
+!mosquitto/data/.gitkeep
+mosquitto/log/*
+!mosquitto/log/.gitkeep
+
+# Ignore git
+.git/
+.gitignore
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo

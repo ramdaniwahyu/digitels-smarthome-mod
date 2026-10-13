@@ -87,6 +87,15 @@ void gw_registry_init(void) {
     gw_registry_unlock();
 }
 
+void gw_registry_reset_all(void) {
+    gw_registry_lock();
+    memset(s_nodes, 0, sizeof(s_nodes));
+    s_node_count = 0;
+    gw_registry_save_to_store();
+    gw_registry_unlock();
+    ESP_LOGW(TAG, "GW Registry: all nodes reset");
+}
+
 void gw_registry_load_from_store(void) {
     gw_registry_lock();
     gw_store_load_nodes(s_nodes, &s_node_count, MAX_NODE);
