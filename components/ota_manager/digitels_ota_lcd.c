@@ -355,7 +355,12 @@ static bool init_mqtt_client(void) {
         return true;
     }
 
-    if (!s_tcpip_ready) {
+    // Check if TCP/IP stack is ready
+    // s_tcpip_ready = true means dedicated OTA TCP/IP is active
+    // esp_netif_get_handle = true means normal WiFi TCP/IP is active
+    bool tcpip_ready = s_tcpip_ready || (esp_netif_get_handle_from_ifkey("WIFI_STA_DEF") != NULL);
+
+    if (!tcpip_ready) {
         ESP_LOGW(TAG, "MQTT: TCP/IP not ready, skipping init");
         return false;
     }
@@ -413,9 +418,14 @@ static bool init_mqtt_client(void) {
 void digitels_ota_mqtt_publish(const char *phase, int progress, int speed_kbps,
                                int eta_seconds, int bytes_current, int bytes_total,
                                const char *message) {
+    // Check if TCP/IP stack is ready
+    // s_tcpip_ready = true means dedicated OTA TCP/IP is active
+    // esp_netif_get_handle = true means normal WiFi TCP/IP is active
+    bool tcpip_ready = s_tcpip_ready || (esp_netif_get_handle_from_ifkey("WIFI_STA_DEF") != NULL);
+
     // Try to init MQTT if not connected yet
     if (!s_mqtt_client || !s_mqtt_connected) {
-        if (s_tcpip_ready && !s_mqtt_client) {
+        if (tcpip_ready && !s_mqtt_client) {
             ESP_LOGI(TAG, "MQTT: Attempting to init client...");
             if (!init_mqtt_client()) {
                 ESP_LOGW(TAG, "MQTT: Init failed, will retry next publish");
@@ -488,19 +498,108 @@ void digitels_ota_mqtt_disconnect(void) {
 }
 
 // =============================================================================
-// Main Status Sender - Try ESP-NOW first, then HTTP fallback, then queue
+// Status Publisher via MQTT - Status sent via MQTT to backend
 // =============================================================================
 
-static void send_ota_status(const char *status, const char *message, int progress, int total_bytes) {
-    // Try ESP-NOW first (preferred)
-    if (send_via_esnow(status, message, progress, total_bytes)) {
+static void publish_status_via_mqtt(const char *status, const char *message, int progress, int total_bytes) {
+    if (!s_tcpip_ready) {
+        ESP_LOGW(TAG, "MQTT: TCP/IP not ready, cannot send status");
         return;
     }
 
-    // Fallback to HTTP (only works if LCD can reach backend)
+    // Try to init MQTT if not connected yet
+    if (!s_mqtt_client || !s_mqtt_connected) {
+        ESP_LOGI(TAG, "MQTT: Initializing client (client=%p, connected=%d)...", s_mqtt_client, s_mqtt_connected);
+        if (!init_mqtt_client()) {
+            ESP_LOGW(TAG, "MQTT: Init failed, cannot send status");
+            return;
+        }
+    }
+
+    if (!s_mqtt_connected) {
+        ESP_LOGW(TAG, "MQTT: Not connected yet, cannot send status");
+        return;
+    }
+
+    ESP_LOGI(TAG, "MQTT: Publishing status [%s] progress=%d%%", status, progress);
+
+    // Build topic: room_base/lcd/<mac>/ota
+    char topic[256];
+    uint8_t mac[6];
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    snprintf(topic, sizeof(topic), "%s/lcd/" MACSTR "/ota",
+             s_mqtt_room_base[0] ? s_mqtt_room_base : "wrart",
+             MAC2STR(mac));
+
+    // Build JSON payload with type "nextion_ota" for backend compatibility
+    cJSON *root = cJSON_CreateObject();
+    if (!root) return;
+
+    cJSON_AddStringToObject(root, "type", "nextion_ota");
+    cJSON_AddStringToObject(root, "device", "lcd");
+
+    // Format MAC string
+    char mac_str[18];
+    snprintf(mac_str, sizeof(mac_str), MACSTR, MAC2STR(mac));
+    cJSON_AddStringToObject(root, "mac", mac_str);
+
+    // Map ESP32 OTA status to phase for backend compatibility
+    // ESP32 statuses: received, downloading, downloaded, failed, online
+    // Nextion phases: started, download, flash, done, failed
+    const char *phase = "progress";
+    if (strcmp(status, "received") == 0) phase = "started";
+    else if (strcmp(status, "downloading") == 0) phase = "download";
+    else if (strcmp(status, "downloaded") == 0) phase = "done";
+    else if (strcmp(status, "failed") == 0) phase = "failed";
+    else if (strcmp(status, "online") == 0) phase = "done";
+
+    cJSON_AddStringToObject(root, "phase", phase);
+    cJSON_AddNumberToObject(root, "progress", progress);
+    cJSON_AddNumberToObject(root, "bytes_total", total_bytes);
+    cJSON_AddNumberToObject(root, "bytes_current", (total_bytes * progress) / 100);
+
+    if (message && message[0]) {
+        cJSON_AddStringToObject(root, "message", message);
+    }
+
+    // Add timestamp
+    cJSON_AddNumberToObject(root, "timestamp", esp_log_timestamp() / 1000);
+
+    // Add status for ESP32 OTA tracking
+    cJSON_AddStringToObject(root, "status", status ? status : "");
+
+    char *json_str = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+
+    if (!json_str) return;
+
+    int msg_id = esp_mqtt_client_publish(s_mqtt_client, topic, json_str, 0, 1, 0);
+    if (msg_id >= 0) {
+        ESP_LOGI(TAG, "MQTT: Status sent [%s] progress=%d%%", status, progress);
+    } else {
+        ESP_LOGW(TAG, "MQTT: Status send failed [%s]", status);
+    }
+
+    free(json_str);
+}
+
+// =============================================================================
+// Main Status Sender - Try ESP-NOW first, then MQTT, then queue
+// =============================================================================
+
+static void send_ota_status(const char *status, const char *message, int progress, int total_bytes) {
+    // Try ESP-NOW first (only if channel is 0 - means ESP-NOW is still active and not preserved)
+    // When s_saved_espnow_channel > 0, ESP-NOW is deinit (preserved for later restore)
+    if (s_saved_espnow_channel == 0) {
+        if (send_via_esnow(status, message, progress, total_bytes)) {
+            return;
+        }
+    }
+
+    // Fallback to MQTT (works after WiFi connects during OTA)
     if (s_tcpip_ready) {
-        send_http_status(status, message, progress, total_bytes);
-        return;  // HTTP was attempted, don't queue
+        publish_status_via_mqtt(status, message, progress, total_bytes);
+        return;
     }
 
     // If neither works, queue for later (after ESP-NOW restores)
@@ -671,12 +770,6 @@ static bool connect_wifi_ota(const char *ssid, const char *password) {
 
     if (bits & OTA_WIFI_CONNECTED_BIT) {
         ESP_LOGI(TAG, "WiFi: Connected successfully!");
-
-        // Initialize MQTT client for direct status reporting
-        if (!s_mqtt_client) {
-            init_mqtt_client();
-        }
-
         return true;
     }
 
@@ -830,9 +923,6 @@ static bool download_and_flash_firmware(const char *url, int *out_total) {
             }
 
             send_ota_status("downloading", msg, percent, content_length);
-
-            // Also publish via MQTT for website display
-            digitels_ota_mqtt_publish("download", percent, 0, 0, downloaded, content_length, msg);
 
             ESP_LOGI(TAG, "Flash: %d/%d bytes (%d%%)", downloaded, content_length, percent);
         }

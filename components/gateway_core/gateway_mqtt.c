@@ -39,6 +39,11 @@ static gw_mqtt_room_update_cb_t s_room_update_cb = NULL;
 static TaskHandle_t s_mqtt_reconnect_task = NULL;
 static volatile bool s_mqtt_reconnect_requested = false;
 
+// Rate limiting for lamp state publishing
+#define LAMP_RATE_LIMIT_MS 200  // Minimum interval between publishes for same lamp
+static int64_t s_last_lamp_publish[MAX_LAMPS] = {0};
+static int s_last_lamp_value[MAX_LAMPS] = {-1};
+
 // OTA cmd_id tracking
 static char s_ota_cmd_id[64] = {0};
 
@@ -58,13 +63,6 @@ static void mqtt_subscribe_room_topics(void);
 
 // Forward declaration for reconnect task
 static void mqtt_reconnect_task(void *arg);
-
-static void gateway_mac_token(char *out, size_t out_sz) {
-    if (!out || out_sz == 0) return;
-    uint8_t mac[6] = {0};
-    esp_read_mac(mac, ESP_MAC_WIFI_STA);
-    snprintf(out, out_sz, "%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-}
 
 static void sanitize_topic_token(const char *input, char *out, size_t out_sz) {
     if (!out || out_sz == 0) return;
@@ -704,45 +702,183 @@ static bool ota_nextion_url(cJSON *root, const char **url, const char **type) {
     return true;
 }
 
-static int ota_nextion_target_node(cJSON *root) {
-    cJSON *nextion = cJSON_GetObjectItem(root, "nextion");
-    cJSON *jnode = cJSON_IsObject(nextion) ? cJSON_GetObjectItem(nextion, "node_id") : NULL;
-    if (cJSON_IsNumber(jnode) && jnode->valueint > 0) return jnode->valueint;
-
-    cJSON *jtarget = cJSON_GetObjectItem(root, "target");
-    int node_id = 0;
-    if (cJSON_IsString(jtarget) && sscanf(jtarget->valuestring, "lcd:%d", &node_id) == 1 && node_id > 0) {
-        return node_id;
-    }
-    return 0;
-}
-
 typedef struct {
     cJSON *manifest;
     uint32_t delay_ms;
 } gateway_ota_task_arg_t;
 
-static void gateway_ota_delayed_task(void *arg) {
-    gateway_ota_task_arg_t *task_arg = (gateway_ota_task_arg_t *)arg;
-    if (!task_arg) {
-        ESP_LOGW(TAG, "OTA: gateway_ota_delayed_task called with NULL arg!");
-        vTaskDelete(NULL);
+// =============================================================================
+// Gateway Reboot Handler
+// =============================================================================
+
+static void handle_mqtt_gateway_reboot(const char *payload) {
+    ESP_LOGW(TAG, "Gateway: Reboot command received", payload ? payload : "(no payload)");
+
+    // Publish status before reboot
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "role", "gateway");
+    cJSON_AddNumberToObject(root, "node", 0);
+    cJSON_AddStringToObject(root, "status", "rebooting");
+    cJSON_AddStringToObject(root, "message", "Gateway reboot dari website");
+
+    char topic[192];
+    char suffix[64] = "state/gateway/status";
+    mqtt_topic(topic, sizeof(topic), suffix);
+    mqtt_publish_json(topic, root);
+    cJSON_Delete(root);
+
+    // Small delay to let the status publish
+    vTaskDelay(pdMS_TO_TICKS(500));
+
+    // Reboot
+    ESP_LOGW(TAG, "Gateway: Rebooting now...");
+    esp_restart();
+}
+
+// =============================================================================
+// Gateway Mapping Inject Handler
+// =============================================================================
+
+static void handle_mqtt_mapping_inject(const char *payload) {
+    ESP_LOGW(TAG, "Gateway: Mapping inject command received");
+
+    if (!payload) {
+        ESP_LOGE(TAG, "Gateway: Mapping inject - payload is NULL");
         return;
     }
 
-    cJSON *manifest = task_arg->manifest;
-    uint32_t delay_ms = task_arg->delay_ms;
-    free(task_arg);  // Free task arg early
+    int payload_len = strlen(payload);
+    ESP_LOGW(TAG, "Gateway: Mapping inject payload len=%d", payload_len);
 
-    ESP_LOGW(TAG, "OTA: gateway_ota_delayed_task starting, delay=%lu ms", (unsigned long)delay_ms);
-    vTaskDelay(pdMS_TO_TICKS(delay_ms));
-    ESP_LOGW(TAG, "OTA: delay done, calling digitels_ota_start_from_json");
+    // Log first and last 100 chars
+    if (payload_len > 200) {
+        ESP_LOGW(TAG, "Gateway: Payload start: %.100s", payload);
+        ESP_LOGW(TAG, "Gateway: Payload end: ...%s", payload + payload_len - 100);
+    } else {
+        ESP_LOGW(TAG, "Gateway: Payload: %s", payload);
+    }
 
-    digitels_ota_start_from_json(manifest);
-    cJSON_Delete(manifest);
+    // Check if payload is an object with "mappings" array or a direct array
+    cJSON *root = cJSON_Parse(payload);
+    if (!root) {
+        ESP_LOGE(TAG, "Gateway: Mapping inject - failed to parse JSON");
+        // Try to find the error
+        const char *err_ptr = cJSON_GetErrorPtr();
+        if (err_ptr) {
+            ESP_LOGE(TAG, "Gateway: JSON parse error near: %.50s", err_ptr);
+        }
+        return;
+    }
 
-    ESP_LOGW(TAG, "OTA: delayed task completed");
-    vTaskDelete(NULL);
+    // If it's an object with "mappings" key, extract the array
+    cJSON *mappings_array = root;
+    if (cJSON_IsObject(root)) {
+        cJSON *mappings = cJSON_GetObjectItem(root, "mappings");
+        if (cJSON_IsArray(mappings)) {
+            mappings_array = mappings;
+            ESP_LOGW(TAG, "Gateway: Mapping inject - extracted mappings from object");
+        } else {
+            ESP_LOGE(TAG, "Gateway: Mapping inject - no 'mappings' array in payload");
+            cJSON_Delete(root);
+            return;
+        }
+    }
+
+    if (!cJSON_IsArray(mappings_array)) {
+        ESP_LOGE(TAG, "Gateway: Mapping inject - payload must be JSON array");
+        cJSON_Delete(root);
+        return;
+    }
+
+    int count = cJSON_GetArraySize(mappings_array);
+    ESP_LOGW(TAG, "Gateway: Injecting %d mapping entries...", count);
+
+    int success = 0;
+    int fail = 0;
+
+    // Also set up routes for group control
+    lamp_route_t *routes = gw_lamp_routes();
+    gw_routes_lock();
+
+    cJSON *mapping = NULL;
+    cJSON_ArrayForEach(mapping, mappings_array) {
+        cJSON *jrole = cJSON_GetObjectItem(mapping, "role");
+        cJSON *jnode = cJSON_GetObjectItem(mapping, "node_id");
+        cJSON *jpin = cJSON_GetObjectItem(mapping, "pin");
+        cJSON *jlamp = cJSON_GetObjectItem(mapping, "lamp_alias");
+        cJSON *jlamp_id = cJSON_GetObjectItem(mapping, "lamp_id");
+        cJSON *jgroup_id = cJSON_GetObjectItem(mapping, "group_id");
+
+        if (!cJSON_IsString(jrole) || !cJSON_IsNumber(jnode) || !cJSON_IsNumber(jpin)) {
+            fail++;
+            continue;
+        }
+
+        const char *role = jrole->valuestring;
+        int node_id = jnode->valueint;
+        int pin = jpin->valueint;
+        int lamp_id = cJSON_IsNumber(jlamp_id) ? jlamp_id->valueint : -1;
+        int group_id = cJSON_IsNumber(jgroup_id) ? jgroup_id->valueint : 0;
+        const char *lamp_alias = jlamp && cJSON_IsString(jlamp) ? jlamp->valuestring : "";
+
+        // Set up route for group control
+        if (lamp_id >= 0 && lamp_id < MAX_LAMPS && lamp_catalog_is_active(lamp_id)) {
+            memset(&routes[lamp_id], 0, sizeof(lamp_route_t));
+            routes[lamp_id].assigned = true;
+            strncpy(routes[lamp_id].role, role, sizeof(routes[lamp_id].role) - 1);
+            routes[lamp_id].node_id = node_id;
+            routes[lamp_id].pin = pin;
+            routes[lamp_id].group_id = group_id;
+            ESP_LOGW(TAG, "Gateway: Route set lamp_id=%d -> %s:%d:%d (group=%d)", lamp_id, role, node_id, pin, group_id);
+        }
+
+        // Find the node
+        int idx = gw_find_node_by_role_id(role, node_id);
+        if (idx < 0) {
+            ESP_LOGW(TAG, "Gateway: Node %s:%d not found, skipping", role, node_id);
+            fail++;
+            continue;
+        }
+
+        node_entry_t *n = gw_node_at(idx);
+        if (!n) {
+            fail++;
+            continue;
+        }
+
+        // Send mapping command to node
+        cJSON *cmd = cJSON_CreateObject();
+        cJSON_AddStringToObject(cmd, "type", "cmd");
+        cJSON_AddStringToObject(cmd, "from", "gw");
+        cJSON_AddStringToObject(cmd, "to", role);
+        cJSON_AddNumberToObject(cmd, "id", node_id);
+        cJSON_AddStringToObject(cmd, "cmd", "set");
+        cJSON_AddNumberToObject(cmd, "p", pin);
+        cJSON_AddNumberToObject(cmd, "v", -1);  // Query current state
+        if (lamp_alias[0]) {
+            cJSON_AddStringToObject(cmd, "lamp", lamp_alias);
+        }
+
+        bool sent = gw_protocol_send_json_with_ack(n->mac, cmd);
+        cJSON_Delete(cmd);
+
+        if (sent) {
+            success++;
+            ESP_LOGW(TAG, "Gateway: Sent mapping %s:%d:%d -> %s", role, node_id, pin, lamp_alias);
+        } else {
+            fail++;
+            ESP_LOGW(TAG, "Gateway: Failed to send mapping %s:%d:%d", role, node_id, pin);
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(50));  // Small delay between sends
+    }
+
+    // Save routes to NVS
+    gw_routes_save_to_store();
+    gw_routes_unlock();
+
+    cJSON_Delete(root);
+    ESP_LOGW(TAG, "Gateway: Mapping inject complete - success=%d, fail=%d", success, fail);
 }
 
 static void handle_mqtt_ota_start(const char *payload) {
@@ -1108,6 +1244,10 @@ static void process_mqtt_command(const char *topic, const char *payload) {
 
     ESP_LOGW(TAG, "MQTT RX topic=%s base=%s", topic, room_base);
 
+    // Log payload info for debugging
+    int payload_len = payload ? strlen(payload) : 0;
+    ESP_LOGW(TAG, "MQTT RX payload len=%d: %.150s...", payload_len, payload ? payload : "(null)");
+
     const char *suffix = mqtt_cmd_suffix_for_base(topic, room_base);
     if (!suffix && using_default_topic) {
         suffix = mqtt_cmd_suffix_for_base(topic, MQTT_LEGACY_BASE_TOPIC);
@@ -1225,6 +1365,26 @@ static void process_mqtt_command(const char *topic, const char *payload) {
         mqtt_publish_command_ack(cmd_id, "executed", true, "OTA diproses");
         return;
     }
+
+    // Gateway reboot command - will reboot the gateway
+    if (strcmp(suffix, "gateway/reboot") == 0 ||
+        strcmp(suffix, "cmd/gateway/reboot") == 0) {
+        ESP_LOGW(TAG, "Gateway: Received reboot command from MQTT");
+        handle_mqtt_gateway_reboot(payload);
+        // Note: after this, gateway will reboot so no ACK response needed
+        return;
+    }
+
+    // Gateway mapping inject command - restore mapping from database
+    if (strcmp(suffix, "gateway/mapping/inject") == 0 ||
+        strcmp(suffix, "cmd/gateway/mapping/inject") == 0) {
+        ESP_LOGW(TAG, "Gateway: Mapping inject command detected, suffix=%s", suffix);
+        handle_mqtt_mapping_inject(payload);
+        mqtt_publish_command_ack(cmd_id, "executed", true, "mapping inject diproses");
+        return;
+    }
+
+    ESP_LOGW(TAG, "Gateway: Unknown command suffix: %s", suffix);
 
     // Format: wrart/<room_slug>/cmd/node/<role>/<id>/<command>[/<param>]
     // Legacy TUS/cmd/node/... masih diterima untuk transisi.
@@ -1403,20 +1563,53 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
             break;
 
         case MQTT_EVENT_DATA: {
-            char topic[192];
-            char payload[2048];
+            // Use static buffers for fragmented message handling (6KB for mapping payloads)
+            static char s_topic[256] = {0};
+            static char s_payload[6144] = {0};  // 6KB buffer
+            static int s_payload_offset = 0;
+            static int s_total_len = 0;
+            static bool s_fragmented = false;
 
-            memset(topic, 0, sizeof(topic));
-            memset(payload, 0, sizeof(payload));
+            // Check for fragmentation - total_data_len indicates total message size
+            if (event->total_data_len > 0 && event->total_data_len != s_total_len) {
+                // New message starting
+                memset(s_topic, 0, sizeof(s_topic));
+                memset(s_payload, 0, sizeof(s_payload));
+                s_payload_offset = 0;
+                s_total_len = event->total_data_len;
+                s_fragmented = (event->data_len < s_total_len);
 
-            int t_len = event->topic_len < sizeof(topic) - 1 ? event->topic_len : sizeof(topic) - 1;
-            int p_len = event->data_len < sizeof(payload) - 1 ? event->data_len : sizeof(payload) - 1;
+                // Copy topic
+                int t_len = event->topic_len < sizeof(s_topic) - 1 ? event->topic_len : sizeof(s_topic) - 1;
+                memcpy(s_topic, event->topic, t_len);
+            }
 
-            memcpy(topic, event->topic, t_len);
-            memcpy(payload, event->data, p_len);
+            // Append data to payload
+            if (s_payload_offset < sizeof(s_payload) - 1) {
+                int p_len = event->data_len < (sizeof(s_payload) - s_payload_offset - 1) ?
+                             event->data_len : (sizeof(s_payload) - s_payload_offset - 1);
+                memcpy(s_payload + s_payload_offset, event->data, p_len);
+                s_payload_offset += p_len;
+                // Ensure null terminator for string parsing
+                s_payload[s_payload_offset] = '\0';
+            } else {
+                ESP_LOGW(TAG, "WARNING: Payload buffer overflow! offset=%d, data_len=%d", s_payload_offset, event->data_len);
+            }
 
-            ESP_LOGW(TAG, "MQTT DATA received: topic=%s", topic);
-            process_mqtt_command(topic, payload);
+            ESP_LOGW(TAG, "MQTT DATA: topic=%s (offset=%d, data_len=%d, total=%d, fragmented=%s)",
+                     s_topic, s_payload_offset, event->data_len, event->total_data_len, s_fragmented ? "yes" : "no");
+
+            // Only process when we have the complete message
+            if (s_payload_offset >= s_total_len && s_total_len > 0) {
+                ESP_LOGW(TAG, "MQTT DATA complete: processing %d bytes", s_payload_offset);
+                process_mqtt_command(s_topic, s_payload);
+                // Reset for next message
+                memset(s_topic, 0, sizeof(s_topic));
+                memset(s_payload, 0, sizeof(s_payload));
+                s_payload_offset = 0;
+                s_total_len = 0;
+                s_fragmented = false;
+            }
             break;
         }
 
@@ -1438,6 +1631,11 @@ void gw_mqtt_init(void) {
         .network = {
             .timeout_ms = 10000,
             .refresh_connection_after_ms = 60000,
+        },
+        // Buffer size for gateway (6KB for mapping payloads)
+        .buffer = {
+            .size = 6144,
+            .out_size = 6144,
         },
     };
 
@@ -1572,6 +1770,11 @@ void gw_mqtt_restart(void) {
 
     esp_mqtt_client_config_t mqtt_cfg = {
         .broker.address.uri = MQTT_URI,
+        // Increase buffer size for large payloads
+        .buffer = {
+            .size = 8192,
+            .out_size = 8192,
+        },
     };
 
     s_mqtt = esp_mqtt_client_init(&mqtt_cfg);
@@ -1602,6 +1805,18 @@ void gw_mqtt_set_room_update_callback(gw_mqtt_room_update_cb_t cb) {
 }
 
 void gw_mqtt_publish_lamp_state(int lamp_id, int value) {
+    if (lamp_id < 0 || lamp_id >= MAX_LAMPS) return;
+
+    // Rate limiting: skip if published recently with same value
+    int64_t now = esp_timer_get_time() / 1000;  // ms
+    if (s_last_lamp_value[lamp_id] == value &&
+        (now - s_last_lamp_publish[lamp_id]) < LAMP_RATE_LIMIT_MS) {
+        return;  // Skip duplicate publish
+    }
+
+    s_last_lamp_publish[lamp_id] = now;
+    s_last_lamp_value[lamp_id] = value;
+
     cJSON *root = cJSON_CreateObject();
     cJSON_AddNumberToObject(root, "lamp", lamp_id);
     cJSON_AddStringToObject(root, "name", lamp_catalog_name(lamp_id));
@@ -1617,7 +1832,24 @@ void gw_mqtt_publish_lamp_state(int lamp_id, int value) {
     cJSON_Delete(root);
 }
 
+// Rate limiting for group state publishing
+#define GROUP_RATE_LIMIT_MS 200
+static int64_t s_last_group_publish[16] = {0};  // Max 16 groups
+static int s_last_group_value[16] = {-1};
+
 void gw_mqtt_publish_group_state(int group_id, int value) {
+    if (group_id < 0 || group_id >= 16) return;
+
+    // Rate limiting
+    int64_t now = esp_timer_get_time() / 1000;
+    if (s_last_group_value[group_id] == value &&
+        (now - s_last_group_publish[group_id]) < GROUP_RATE_LIMIT_MS) {
+        return;
+    }
+
+    s_last_group_publish[group_id] = now;
+    s_last_group_value[group_id] = value;
+
     cJSON *root = cJSON_CreateObject();
     cJSON_AddNumberToObject(root, "group", group_id);
     cJSON_AddNumberToObject(root, "value", value);

@@ -83,6 +83,9 @@ static int s_node_count = 0;
 static lamp_route_t s_routes[MAX_LAMPS];
 static int8_t s_lamp_display_state[MAX_LAMPS];
 static int8_t s_group_display_state[MAX_GROUPS];
+static bool s_lamp_ui_pending[MAX_LAMPS];
+static portMUX_TYPE s_lamp_ui_mux = portMUX_INITIALIZER_UNLOCKED;
+static TaskHandle_t s_lamp_ui_task_handle = NULL;
 static bool s_room_context_master = true;
 static bool s_node_pairing_mode = false;
 static uint32_t s_node_pairing_timeout = 0;
@@ -123,6 +126,7 @@ typedef struct {
 static lcd_pending_cmd_t s_pending[MAX_PENDING];
 
 static void nextion_log(const char *msg);
+static void lamp_ui_task(void *arg);
 void lcd_logic_post_log(const char *msg);
 static void update_map_fields_display(const char *role, int node, int pin, int group);
 static void start_gateway_pairing_from_lcd(void);
@@ -3244,6 +3248,15 @@ void lcd_logic_init(bool integrated_gateway) {
     s_last_task_heartbeat = 0;
     s_task_stuck_count = 0;
 
+    if (s_integrated_gateway) {
+        if (xTaskCreate(lamp_ui_task, "lamp_ui", 3072, NULL, 4, &s_lamp_ui_task_handle) == pdPASS) {
+            xTaskNotifyGive(s_lamp_ui_task_handle);
+        } else {
+            s_lamp_ui_task_handle = NULL;
+            ESP_LOGE(TAG, "Failed to create lamp UI task; gateway status handling remains active");
+        }
+    }
+
     xTaskCreate(lcd_tick_task, "lcd_tick", 4096, NULL, 5, NULL);
     xTaskCreate(lcd_pairing_button_task, "lcd_pair_btn", LCD_PAIRING_BUTTON_STACK, NULL, 5, NULL);
     xTaskCreate(lcd_watchdog_task, "lcd_watchdog", 3072, NULL, 3, NULL);  // Watchdog task with lower priority
@@ -3285,20 +3298,47 @@ static void update_group_button_only(int group_id, bool on) {
     s_group_display_state[group_id] = on;
 }
 
+static void lamp_ui_task(void *arg) {
+    (void)arg;
+
+    while (1) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+
+        for (int lamp_id = 0; lamp_id < MAX_LAMPS; lamp_id++) {
+            bool pending;
+            int value = 0;
+            int group_id = 0;
+
+            taskENTER_CRITICAL(&s_lamp_ui_mux);
+            pending = s_lamp_ui_pending[lamp_id];
+            if (pending) {
+                s_lamp_ui_pending[lamp_id] = false;
+                value = s_routes[lamp_id].last_state;
+                group_id = s_routes[lamp_id].group_id;
+            }
+            taskEXIT_CRITICAL(&s_lamp_ui_mux);
+
+            if (!pending) continue;
+
+            update_lamp_button_display(lamp_id, value > 0);
+            update_group_button_only(group_id, is_group_all_on(group_id));
+        }
+    }
+}
+
 // Callback for integrated gateway to receive lamp state updates directly
-// This is called synchronously from gateway_protocol.c when status updates are received
+// Keep radio RX processing free of UART waits; the UI task handles display updates.
 void lcd_logic_on_gateway_lamp_state(int lamp_id, int value) {
     if (lamp_id < 0 || lamp_id >= MAX_LAMPS) return;
     if (!s_routes[lamp_id].assigned) return;
     if (!lamp_catalog_is_active(lamp_id)) return;
 
+    taskENTER_CRITICAL(&s_lamp_ui_mux);
     s_routes[lamp_id].last_state = value;
+    s_lamp_ui_pending[lamp_id] = true;
+    taskEXIT_CRITICAL(&s_lamp_ui_mux);
 
-    // Update individual lamp button
-    update_lamp_button_display(lamp_id, value > 0);
-
-    // Update only the group button this lamp belongs to (lightweight)
-    int group_id = s_routes[lamp_id].group_id;
-    bool group_all_on = is_group_all_on(group_id);
-    update_group_button_only(group_id, group_all_on);
+    if (s_lamp_ui_task_handle) {
+        xTaskNotifyGive(s_lamp_ui_task_handle);
+    }
 }

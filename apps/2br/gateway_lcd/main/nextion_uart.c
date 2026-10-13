@@ -60,7 +60,9 @@ static void nextion_rx_task(void *arg) {
             vTaskDelay(pdMS_TO_TICKS(25));
             continue;
         }
-        int len = uart_read_bytes(NEXTION_UART_NUM, data + buffer_index, 1, pdMS_TO_TICKS(100));
+        // RX shares this mutex with normal commands and the exclusive OTA upload.
+        // Keep idle reads short so they cannot hold up status-driven HMI writes.
+        int len = uart_read_bytes(NEXTION_UART_NUM, data + buffer_index, 1, pdMS_TO_TICKS(10));
         xSemaphoreGive(s_uart_mutex);
         if (len > 0) {
             if ((data[buffer_index] == '\n' || data[buffer_index] == '\r') && buffer_index > 0) {

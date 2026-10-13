@@ -270,42 +270,6 @@ static bool str_eq_any3(const char *value, const char *a, const char *b, const c
            (c && strcmp(value, c) == 0);
 }
 
-static bool is_room_bath_alias(const char *value) {
-    return str_eq_any3(value, "RoomBath", "Bath", "btRoomBath");
-}
-
-static bool is_room_bed_alias(const char *value) {
-    return str_eq_any3(value, "RoomBed", "Bed", "btRoomBed");
-}
-
-static bool is_room_bath_ceil_alias(const char *value) {
-    return str_eq_any3(value, "RoomBathCeil", "BathCeil", "btRoomBathCeil");
-}
-
-static bool is_room_bath_wall_alias(const char *value) {
-    return str_eq_any3(value, "RoomBathWall", "BathWall", "btRoomBathWall");
-}
-
-static bool is_room_bath_blur_alias(const char *value) {
-    return str_eq_any3(value, "RoomBathBlur", "BathBlur", "btRoomBathBlur");
-}
-
-static bool is_room_bed_ceil_alias(const char *value) {
-    return str_eq_any3(value, "RoomBedCeil", "BedCeil", "btRoomBedCeil");
-}
-
-static bool is_room_bed_track_alias(const char *value) {
-    return str_eq_any3(value, "RoomBedTrack", "BedTrack", "btRoomBedTrack");
-}
-
-static bool is_room_bed_wall_alias(const char *value) {
-    return str_eq_any3(value, "RoomBedWall", "BedWall", "btRoomBedWall");
-}
-
-static bool is_room_bed_head_alias(const char *value) {
-    return str_eq_any3(value, "RoomBedHead", "BedHead", "btRoomBedHead");
-}
-
 static const button_alias_t *find_alias_entry(const button_alias_t *aliases, int count, int id) {
     for (int i = 0; i < count; i++) {
         if (aliases[i].id == id) return &aliases[i];
@@ -348,17 +312,6 @@ static int parse_lamp_id(const char *value) {
 static int order_index_to_lamp_id(int order_index) {
     if (order_index < 0 || order_index >= lamp_catalog_count()) return -1;
     return lamp_catalog_ordered_id(order_index);
-}
-
-static int lamp_id_to_order_index(int lamp_id) {
-    if (lamp_id < 0 || lamp_id >= MAX_LAMPS) return -1;
-    return lamp_catalog_order_index(lamp_id);
-}
-
-static const char *lamp_display_name_from_order(int order_index) {
-    int lamp_id = order_index_to_lamp_id(order_index);
-    if (lamp_id < 0) return "";
-    return lamp_catalog_name(lamp_id);
 }
 
 // Forward declarations
@@ -436,17 +389,6 @@ static void lcd_zone_groups(int *bath_group, int *bed_group) {
     } else {
         if (bath_group) *bath_group = 3;
         if (bed_group) *bed_group = 4;
-    }
-}
-
-// Helper: Check if lamp_id is in the LCD's zone room lamps
-// Master zone room lamps: bath(12-14), bed(15-19)
-// Guest zone room lamps: bath(20-22), bed(23-27)
-static bool lcd_is_zone_room_lamp(int lamp_id) {
-    if (s_lcd_zone == DIGITELS_LCD_ZONE_GUEST) {
-        return (lamp_id >= 20 && lamp_id <= 27);
-    } else {
-        return (lamp_id >= 12 && lamp_id <= 19);
     }
 }
 
@@ -567,14 +509,6 @@ static void request_nextion_room_context(void) {
     }
 }
 
-static void apply_room_context_from_config(void) {
-    s_room_context_master = s_lcd_zone != DIGITELS_LCD_ZONE_GUEST;
-    update_room_context_display();
-    sync_all_hmi_state();
-    ESP_LOGI(TAG, "Room context from config: %s (zone=%d)",
-             s_room_context_master ? "Master" : "Guest", s_lcd_zone);
-}
-
 static bool mac_equal(const uint8_t *a, const uint8_t *b) {
     return memcmp(a, b, 6) == 0;
 }
@@ -609,20 +543,16 @@ static void mark_routes_dirty(void) {
 }
 
 static void flush_persistent_cache_if_due(bool force) {
-    uint32_t now = radio_link_now_ms();
-
     // Eager caching: save immediately when data changes (force=true)
     // This ensures LCD has full data cached even if gateway goes down
     if (s_nodes_dirty) {
         lcd_store_save_nodes(s_nodes, s_node_count);
         s_nodes_dirty = false;
-        // ESP_LOGD(TAG, "Registry node disimpan permanen: %d node", s_node_count);
     }
 
     if (s_routes_dirty) {
         lcd_store_save_routes(s_routes, MAX_LAMPS);
         s_routes_dirty = false;
-        // ESP_LOGD(TAG, "Mapping lampu disimpan permanen");
     }
 }
 
@@ -891,97 +821,22 @@ static void handle_rotate_aes(cJSON *root) {
     xTaskCreate(delayed_reboot_task, "aes_reboot", 2048, (void *)(uintptr_t)reboot_ms, 8, NULL);
 }
 
-// OTA HTTP Status - Kirim status via HTTP ke backend
-// Ini lebih reliable dibanding via ESP-NOW/MQTT relay
-static void ota_http_status(const char *status, const char *message, int progress, int total_bytes) {
-    // Check if TCP/IP is ready, if not, skip HTTP status
-    if (!digitels_ota_is_wifi_ready()) {
-        ESP_LOGW(TAG, "OTA HTTP: TCP/IP not ready, skipping HTTP status");
-        return;
-    }
+// Simplified status publishing - sends via MQTT only (same as ESP32 OTA)
+// MQTT goes directly to backend for reliable status reporting
+static void publish_ota_result(const char *status, const char *message) {
+    if (!s_nextion_ota_running) return;
 
-    const digitels_runtime_config_t *cfg = digitels_config_current();
-    const char *backend_url = cfg->backend_url[0] ? cfg->backend_url : DIGITELS_OTA_BACKEND_URL;
+    ESP_LOGI(TAG, "NextionOTA: Result [%s] %s", status, message ? message : "");
 
-    char url[256];
-    snprintf(url, sizeof(url), "%s/api/ota/status", backend_url);
-
-    // Build JSON payload
-    char post_data[512];
-    int len = snprintf(post_data, sizeof(post_data),
-        "{\"role\":\"lcd\",\"node\":%d,\"status\":\"%s\",\"message\":\"%s\"",
-        lcd_node_id(), status ? status : "", message ? message : "");
-
-    // Add progress if available
-    if (progress >= 0) {
-        len += snprintf(post_data + len, sizeof(post_data) - len, ",\"progress\":%d", progress);
-    }
-    if (total_bytes > 0) {
-        len += snprintf(post_data + len, sizeof(post_data) - len, ",\"total_bytes\":%d", total_bytes);
-    }
-    snprintf(post_data + len, sizeof(post_data) - len, "}");
-
-    // HTTP POST request
-    esp_http_client_config_t http_config = {
-        .url = url,
-        .method = HTTP_METHOD_POST,
-        .timeout_ms = 5000,
-        .skip_cert_common_name_check = true,
-    };
-
-    esp_http_client_handle_t client = esp_http_client_init(&http_config);
-    if (!client) {
-        ESP_LOGW(TAG, "OTA HTTP: Failed to init HTTP client");
-        return;
-    }
-
-    esp_http_client_set_header(client, "Content-Type", "application/json");
-    esp_http_client_set_post_field(client, post_data, strlen(post_data));
-
-    esp_err_t err = esp_http_client_perform(client);
-    if (err == ESP_OK) {
-        int status_code = esp_http_client_get_status_code(client);
-        ESP_LOGI(TAG, "OTA HTTP: Status sent, code=%d", status_code);
-    } else {
-        ESP_LOGW(TAG, "OTA HTTP: Failed to send status: %s", esp_err_to_name(err));
-    }
-
-    esp_http_client_cleanup(client);
+    // Send via MQTT directly to backend (same as ESP32 OTA)
+    digitels_ota_mqtt_publish(status, -1, 0, 0, 0, 0, message);
 }
 
-static void update_nextion_progress_display(int percent) {
-    // Use nextion_send_nolock to bypass mutex - safe during OTA exclusive mode
-    // This ensures progress updates are sent even during ACK waiting periods
-    char cmd[64];
-
-    // Small delay to allow UART TX buffer to drain during upload
-    // This prevents commands from being queued behind large data transfers
-    vTaskDelay(pdMS_TO_TICKS(10));
-
-    // Update progress value
-    snprintf(cmd, sizeof(cmd), "vaProgress.val=%d", percent);
-    nextion_send_nolock(cmd);
-
-    // Force refresh
-    snprintf(cmd, sizeof(cmd), "ref vaProgress");
-    nextion_send_nolock(cmd);
-
-    // Also update text display
-    snprintf(cmd, sizeof(cmd), "tOtaProgress.txt=\"%d%%\"", percent);
-    nextion_send_nolock(cmd);
-
-    ESP_LOGI(TAG, "NextionOTA: Progress display updated to %d%%", percent);
-}
-
-static void publish_ota_status_ex(const char *status, const char *message, int progress) {
-    // Skip ALL status publishing during Nextion OTA to avoid any interference
-    // Just log to ESP console for debugging
-    ESP_LOGI(TAG, "NextionOTA: [%s] %s", status, message ? message : "");
-}
-
-// Backward compatible wrapper
+// Backward compatible wrapper - logs only during OTA (no status sent)
 static void publish_ota_status(const char *status, const char *message) {
-    publish_ota_status_ex(status, message, -1);
+    // During isolated OTA, we don't send status - just log
+    // Use publish_ota_result() after resume for actual status reporting
+    ESP_LOGI(TAG, "NextionOTA: [%s] %s", status, message ? message : "");
 }
 
 static void nextion_http_close(nextion_http_stream_t *stream) {
@@ -1032,23 +887,6 @@ static bool nextion_http_open(const char *url, int offset, nextion_http_stream_t
     return stream->content_length > 0;
 }
 
-static bool nextion_upload_begin_default(size_t file_size) {
-    char msg[64];
-    snprintf(msg, sizeof(msg), "Nextion baud %d", NEXTION_OTA_BAUD);
-    publish_ota_status("nextion_progress", msg);
-
-    // Reset Nextion to ensure it's ready for upload mode
-    ESP_LOGW(TAG, "NextionOTA: Resetting Nextion before upload...");
-    nextion_reset_for_upload();
-
-    // Wait for Nextion to be ready after reset
-    ESP_LOGW(TAG, "NextionOTA: Verifying Nextion is responsive...");
-    nextion_reset_baud();
-    vTaskDelay(pdMS_TO_TICKS(500));
-
-    return nextion_upload_begin(file_size, NEXTION_OTA_BAUD, pdMS_TO_TICKS(30000));
-}
-
 // =============================================================================
 // Task Suspension for OTA Priority
 // =============================================================================
@@ -1075,6 +913,10 @@ static void resume_other_tasks(void) {
     }
 }
 
+// ============================================================================
+// NEXTION OTA TASK - Isolated execution with status reporting
+// ============================================================================
+
 static void nextion_ota_task(void *arg) {
     nextion_ota_job_t *job = (nextion_ota_job_t *)arg;
     if (!job) {
@@ -1083,73 +925,76 @@ static void nextion_ota_task(void *arg) {
         return;
     }
 
-    // CRITICAL: Suspend ALL other tasks BEFORE deinit ESP-NOW
-    // This prevents other tasks from accessing ESP-NOW while it's being deinitialized
-    ESP_LOGW(TAG, "NextionOTA: Suspending other tasks for isolated operation...");
+    const char *ota_type = job->type[0] ? job->type : "tft";
+    char started_msg[128];
+    snprintf(started_msg, sizeof(started_msg), "Nextion OTA dimulai, type=%s", ota_type);
+
+    // STEP 1: Send STARTED status WHILE ESP-NOW is still available
+    // This is the ONLY status we send with ESP-NOW/MQTT during the whole OTA
+    ESP_LOGW(TAG, "NextionOTA: %s", started_msg);
+    publish_ota_result("nextion_started", started_msg);
+
+    // STEP 2: CRITICAL - Suspend ALL other tasks BEFORE deinit ESP-NOW
+    // This prevents race conditions when ESP-NOW is being deinitialized
+    ESP_LOGW(TAG, "NextionOTA: Isolating - suspending other tasks...");
     suspend_other_tasks();
 
-    publish_ota_status("nextion_started", job->url);
-
+    // STEP 3: Setup WiFi for download (this will deinit ESP-NOW)
+    ESP_LOGW(TAG, "NextionOTA: Setting up WiFi for download...");
     if (!digitels_ota_ensure_wifi()) {
-        publish_ota_status("nextion_failed", "WiFi tidak siap");
-        resume_other_tasks();
-        free(job);
-        s_nextion_ota_running = false;
-        vTaskDelete(NULL);
-        return;
+        ESP_LOGE(TAG, "NextionOTA: WiFi setup failed");
+        goto failed;
     }
 
+    // STEP 4: Open HTTP stream and verify firmware
     nextion_http_stream_t stream = {0};
     if (!nextion_http_open(job->url, 0, &stream)) {
-        publish_ota_status("nextion_failed", "HTTP open gagal");
-        resume_other_tasks();
-        free(job);
-        s_nextion_ota_running = false;
-        vTaskDelete(NULL);
-        return;
+        ESP_LOGE(TAG, "NextionOTA: HTTP open failed");
+        goto failed;
     }
 
     int content_length = stream.content_length;
-    ESP_LOGW(TAG, "NextionOTA: HTTP Content-Length: %d bytes (%d MB)", content_length, content_length / 1024 / 1024);
+    ESP_LOGW(TAG, "NextionOTA: Content-Length=%d bytes (%.2f MB)",
+             content_length, (float)content_length / 1024 / 1024);
     if (content_length <= 0) {
-        publish_ota_status("nextion_failed", "Content-Length .tft kosong");
+        ESP_LOGE(TAG, "NextionOTA: Invalid content length");
         nextion_http_close(&stream);
-        resume_other_tasks();
-        free(job);
-        s_nextion_ota_running = false;
-        vTaskDelete(NULL);
-        return;
+        goto failed;
     }
 
+    // STEP 5: Allocate chunk buffer
     uint8_t *chunk = malloc(NEXTION_OTA_CHUNK_SIZE);
     if (!chunk) {
-        publish_ota_status("nextion_failed", "Memori chunk tidak cukup");
+        ESP_LOGE(TAG, "NextionOTA: Memory allocation failed");
         nextion_http_close(&stream);
-        resume_other_tasks();
-        free(job);
-        s_nextion_ota_running = false;
-        vTaskDelete(NULL);
-        return;
+        goto failed;
     }
 
-    bool ok = false;
-    int total = 0;
-    int fill = 0;
-    int last_percent = -1;
-    int zero_reads = 0;
-    int http_retries = 0;
-
+    // STEP 6: Start Nextion upload mode
+    ESP_LOGW(TAG, "NextionOTA: Starting Nextion upload mode...");
     if (!nextion_begin_exclusive(pdMS_TO_TICKS(2000))) {
-        publish_ota_status("nextion_failed", "UART Nextion sibuk");
-        goto done;
+        ESP_LOGE(TAG, "NextionOTA: UART busy");
+        free(chunk);
+        nextion_http_close(&stream);
+        goto failed;
     }
 
     if (!nextion_upload_begin((size_t)content_length, NEXTION_OTA_BAUD, pdMS_TO_TICKS(30000))) {
-        publish_ota_status("nextion_failed", "Nextion tidak ACK mode upload");
+        ESP_LOGE(TAG, "NextionOTA: Nextion upload begin failed (no ACK)");
         nextion_end_exclusive();
-        goto done;
+        free(chunk);
+        nextion_http_close(&stream);
+        goto failed;
     }
-    publish_ota_status("nextion_progress", "Nextion upload baud 115200");
+
+    // STEP 7: Stream download and upload (CLEAN - no status, no interference)
+    ESP_LOGW(TAG, "NextionOTA: Starting firmware transfer...");
+    bool ok = false;
+    int total = 0;
+    int fill = 0;
+    int last_log_time = 0;
+    int zero_reads = 0;
+    int http_retries = 0;
 
     while (total < content_length) {
         int need = NEXTION_OTA_CHUNK_SIZE - fill;
@@ -1159,24 +1004,23 @@ static void nextion_ota_task(void *arg) {
         int read = esp_http_client_read(stream.client, (char *)chunk + fill, need);
         if (read < 0) {
             if (http_retries++ >= NEXTION_OTA_HTTP_RETRY_MAX) {
-                publish_ota_status("nextion_failed", "HTTP read gagal");
+                ESP_LOGE(TAG, "NextionOTA: HTTP read failed after %d retries", http_retries);
                 break;
             }
             int resume_at = total + fill;
-            char msg[80];
-            snprintf(msg, sizeof(msg), "HTTP retry %d @%d", http_retries, resume_at);
-            publish_ota_status("nextion_progress", msg);
+            ESP_LOGW(TAG, "NextionOTA: HTTP retry %d @ offset %d", http_retries, resume_at);
             nextion_http_close(&stream);
             if (!nextion_http_open(job->url, resume_at, &stream)) {
-                publish_ota_status("nextion_failed", "HTTP resume gagal");
+                ESP_LOGE(TAG, "NextionOTA: HTTP resume failed");
                 break;
             }
             zero_reads = 0;
             continue;
         }
+
         if (read == 0) {
             if (++zero_reads > 500) {
-                publish_ota_status("nextion_failed", "HTTP read timeout");
+                ESP_LOGE(TAG, "NextionOTA: HTTP timeout");
                 break;
             }
             vTaskDelay(pdMS_TO_TICKS(20));
@@ -1186,46 +1030,85 @@ static void nextion_ota_task(void *arg) {
         http_retries = 0;
 
         fill += read;
+
+        // When chunk is full OR last data, send to Nextion
         if (fill == NEXTION_OTA_CHUNK_SIZE || total + fill == content_length) {
             if (!nextion_upload_write_chunk(chunk, (size_t)fill, pdMS_TO_TICKS(30000))) {
-                publish_ota_status("nextion_failed", "Nextion chunk gagal dikirim");
+                ESP_LOGE(TAG, "NextionOTA: Chunk write failed");
                 break;
             }
             total += fill;
             fill = 0;
 
+            // Progress logging every ~10%
             int percent = (total * 100) / content_length;
-            if (percent >= last_percent + 10 || percent == 100) {
-                char msg[64];
-                snprintf(msg, sizeof(msg), "Nextion %d%%", percent);
-                publish_ota_status("nextion_progress", msg);
-                last_percent = percent;
+            if (percent >= last_log_time + 10 || percent == 100) {
+                ESP_LOGW(TAG, "NextionOTA: Progress %d%% (%d/%d bytes)",
+                         percent, total, content_length);
+                last_log_time = percent;
             }
         }
     }
 
+    // STEP 8: Finish upload and check result
     bool transfer_complete = nextion_upload_finish();
-    ok = total == content_length && transfer_complete;
-    if (!ok && total == content_length) {
-        publish_ota_status("nextion_failed", "Transfer Nextion tidak lengkap");
-    }
-    nextion_end_exclusive();
+    ok = (total == content_length) && transfer_complete;
 
-done:
+    if (!ok) {
+        if (total == content_length && !transfer_complete) {
+            ESP_LOGE(TAG, "NextionOTA: Transfer incomplete (no final ACK)");
+        } else {
+            ESP_LOGE(TAG, "NextionOTA: Transfer failed (%d/%d bytes)", total, content_length);
+        }
+        nextion_end_exclusive();
+        free(chunk);
+        nextion_http_close(&stream);
+        goto failed;
+    }
+
+    // SUCCESS
+    nextion_end_exclusive();
     free(chunk);
     nextion_http_close(&stream);
 
-    if (ok) {
-        publish_ota_status("nextion_done", job->type[0] ? job->type : "tft");
-        nextion_log("Nextion OTA selesai");
-    }
+    ESP_LOGW(TAG, "NextionOTA: Upload complete! (%d bytes)", total);
+
+    // STEP 9: Resume tasks and restore ESP-NOW
+    resume_other_tasks();
+    ESP_LOGW(TAG, "NextionOTA: Tasks resumed, ESP-NOW restored");
+
+    // STEP 10: Send SUCCESS status via ESP-NOW/MQTT
+    char success_msg[128];
+    snprintf(success_msg, sizeof(success_msg),
+             "Nextion OTA selesai, type=%s, size=%d bytes", ota_type, content_length);
+    publish_ota_result("nextion_done", success_msg);
+    nextion_log("Nextion OTA selesai");
+
+    // STEP 11: Reboot to stabilize ESP32 firmware
+    ESP_LOGW(TAG, "NextionOTA: Scheduling reboot in 2 seconds...");
+    xTaskCreate(delayed_reboot_task, "ota_reboot", 2048, (void *)(uintptr_t)2000, 5, NULL);
+
     free(job);
     s_nextion_ota_running = false;
+    vTaskDelete(NULL);
+    return;
 
-    // CRITICAL: Resume all other tasks after OTA completes
-    ESP_LOGW(TAG, "NextionOTA: Resuming other tasks...");
+failed:
+    // Resume tasks and restore ESP-NOW on failure
     resume_other_tasks();
+    ESP_LOGW(TAG, "NextionOTA: Tasks resumed after failure");
 
+    // Send FAILURE status via MQTT
+    publish_ota_result("nextion_failed", "Nextion OTA gagal");
+    nextion_log("Nextion OTA gagal");
+
+    // Reboot after failure to recover system (Nextion might be in bad state)
+    ESP_LOGW(TAG, "NextionOTA: Scheduling reboot in 3 seconds to recover...");
+    xTaskCreate(delayed_reboot_task, "ota_fail_reboot", 2048, (void *)(uintptr_t)3000, 5, NULL);
+
+    // Clear job and exit (reboot will happen after delay)
+    free(job);
+    s_nextion_ota_running = false;
     vTaskDelete(NULL);
 }
 
@@ -1257,15 +1140,21 @@ static bool start_nextion_ota_from_json(cJSON *root) {
     }
     ESP_LOGW(TAG, "NextionOTA: URL=%s", jurl->valuestring);
 
+    cJSON *jtype = cJSON_GetObjectItem(root, "nextion_type");
+    if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "gateway") == 0) {
+        ESP_LOGE(TAG, "NextionOTA: Gateway TFT slot is not valid for LCD Pure");
+        publish_ota_status("nextion_failed", "Slot TFT Gateway tidak sesuai untuk LCD Pure");
+        return false;
+    }
+
     nextion_ota_job_t *job = calloc(1, sizeof(*job));
     if (!job) {
         ESP_LOGE(TAG, "NextionOTA: Memory alloc failed");
         publish_ota_status("nextion_failed", "Memori job tidak cukup");
         return false;
     }
-
     strncpy(job->url, jurl->valuestring, sizeof(job->url) - 1);
-    cJSON *jtype = cJSON_GetObjectItem(root, "nextion_type");
+    strncpy(job->url, jurl->valuestring, sizeof(job->url) - 1);
     if (cJSON_IsString(jtype)) strncpy(job->type, jtype->valuestring, sizeof(job->type) - 1);
     job->node_id = lcd_node_id();
 
@@ -1680,30 +1569,6 @@ static bool send_control_to_gateway(const char *target, int id, int value) {
     return ok;
 }
 
-static bool send_control_to_gateway_stream(const char *target, int id, int value) {
-    if (s_integrated_gateway) {
-        return send_control_to_gateway(target, id, value);
-    }
-    // Skip if gateway not connected - local control already sent directly
-    if (!s_gw_paired || !s_gw_connected || !target) return false;
-
-    cJSON *root = cJSON_CreateObject();
-    cJSON_AddStringToObject(root, "type", "control");
-    cJSON_AddStringToObject(root, "target", target);
-    cJSON_AddNumberToObject(root, "id", id);
-    cJSON_AddNumberToObject(root, "value", value);
-
-    char *msg = cJSON_PrintUnformatted(root);
-    cJSON_Delete(root);
-    if (!msg) return false;
-
-    char coalesce_key[48];
-    snprintf(coalesce_key, sizeof(coalesce_key), "slider-gw:%s:%d", target, id);
-    bool ok = radio_link_send_coalesced(s_gw_mac, msg, false, coalesce_key);
-    free(msg);
-    return ok;
-}
-
 static void update_selected_map_lamp_display(int lamp_id) {
     char cmd_buf[64];
 
@@ -1922,8 +1787,6 @@ static void update_group_button_display(int group_id, int on);
 static void refresh_group_button_from_routes(int group_id);
 static void set_route_state_local(int lamp_id, int value);
 static void set_group_state_local(int group_id, int value);
-static void set_group_state_local_if_valid(int group_id, int value);
-static void set_lamp_state_local_if_valid(int lamp_id, int value);
 static void sync_all_hmi_state(void);
 static bool handle_hmi_command_id(int id);
 static void clear_all_maps_local_and_gateway(void);
@@ -1980,22 +1843,16 @@ static bool send_group_value(int group_id, int value) {
         }
         cJSON_AddNumberToObject(cmd, "v", value);
 
-        // Kirim langsung ke node tanpa ACK (fire-and-forget untuk responsivitas)
-        bool ok = radio_link_send_queued(s_nodes[idx].mac, NULL, false);
-        if (!ok) {
-            // Build message and send
-            char *msg = cJSON_PrintUnformatted(cmd);
-            if (msg) {
-                ok = radio_link_send_queued(s_nodes[idx].mac, msg, false);
-                free(msg);
-            }
+        char *msg = cJSON_PrintUnformatted(cmd);
+        bool ok = false;
+        if (msg) {
+            ok = radio_link_send_urgent(s_nodes[idx].mac, msg);
+            free(msg);
         }
         cJSON_Delete(cmd);
         any = any || ok;
 
     }
-
-    if (any) set_group_state_local(group_id, value);
 
     if (any) return true;
 
@@ -2027,7 +1884,7 @@ static bool send_route_value(const lamp_route_t *route, int value) {
     cJSON_Delete(cmd);
     if (!msg) return false;
 
-    bool ok = radio_link_send_queued(s_nodes[idx].mac, msg, false);
+    bool ok = radio_link_send_urgent(s_nodes[idx].mac, msg);
     free(msg);
     return ok;
 }
@@ -2119,7 +1976,6 @@ static bool send_group_value_stream(int group_id, int value) {
         any = any || ok;
     }
 
-    if (any) set_group_state_local(group_id, value);
     if (any) return true;
 
     // LCD Pure: No gateway fallback - kontrol langsung ke node
@@ -2284,26 +2140,16 @@ static void set_route_state_local(int lamp_id, int value) {
 static void set_group_state_local(int group_id, int value) {
     if (group_id < 0 || group_id >= MAX_GROUPS) return;
 
+    bool has_lamps = false;
     for (int lamp = 0; lamp < MAX_LAMPS; lamp++) {
-        if (!s_routes[lamp].assigned || s_routes[lamp].group_id != group_id) continue;
+        if (!lamp_catalog_is_active(lamp) || !s_routes[lamp].assigned ||
+            s_routes[lamp].group_id != group_id) continue;
+        has_lamps = true;
         s_routes[lamp].last_state = value;
+        update_lamp_button_display(lamp, value > 0);
     }
 
-    sync_all_hmi_state();
-}
-
-static void set_group_state_local_if_valid(int group_id, int value) {
-    if (!s_integrated_gateway) return;
-    if (group_id >= 0 && group_id < MAX_GROUPS) {
-        set_group_state_local(group_id, value);
-    }
-}
-
-static void set_lamp_state_local_if_valid(int lamp_id, int value) {
-    if (!s_integrated_gateway) return;
-    if (lamp_id >= 0 && lamp_id < MAX_LAMPS && s_routes[lamp_id].assigned) {
-        set_route_state_local(lamp_id, value);
-    }
+    if (has_lamps) update_group_button_display(group_id, value > 0);
 }
 
 static void send_hello_packet(void) {
@@ -4057,16 +3903,47 @@ void lcd_logic_init(bool integrated_gateway) {
     // WiFi channel TIDAK disimpan ke NVS, hanya untuk download firmware sementara
     digitels_ota_lcd_init();
 
-    // Set MQTT room for Nextion OTA status publishing (reuses room_name from above)
+    // Set MQTT room for Nextion OTA status publishing
+    // MUST use same format as gateway: wrart/<room_slug>
     char mqtt_room[96];
     if (lcd_store_load_room_name(room_name, sizeof(room_name))) {
-        snprintf(mqtt_room, sizeof(mqtt_room), "rooms/%s", room_name);
+        // Convert room_name to slug format (lowercase, no spaces)
+        char room_slug[64];
+        int j = 0;
+        for (int i = 0; room_name[i] && j < (int)sizeof(room_slug) - 1; i++) {
+            char c = room_name[i];
+            if (c >= 'A' && c <= 'Z') c = c + 32;  // lowercase
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+                room_slug[j++] = c;
+            }
+        }
+        room_slug[j] = '\0';
+        if (room_slug[0] == '\0') {
+            snprintf(mqtt_room, sizeof(mqtt_room), "wrart");
+        } else {
+            snprintf(mqtt_room, sizeof(mqtt_room), "wrart/%s", room_slug);
+        }
     } else {
         const digitels_runtime_config_t *cfg = digitels_config_current();
         if (cfg->room_name[0] != '\0') {
-            snprintf(mqtt_room, sizeof(mqtt_room), "rooms/%s", cfg->room_name);
+            // Convert room_name to slug format
+            char room_slug[64];
+            int j = 0;
+            for (int i = 0; cfg->room_name[i] && j < (int)sizeof(room_slug) - 1; i++) {
+                char c = cfg->room_name[i];
+                if (c >= 'A' && c <= 'Z') c = c + 32;  // lowercase
+                if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+                    room_slug[j++] = c;
+                }
+            }
+            room_slug[j] = '\0';
+            if (room_slug[0] == '\0') {
+                snprintf(mqtt_room, sizeof(mqtt_room), "wrart");
+            } else {
+                snprintf(mqtt_room, sizeof(mqtt_room), "wrart/%s", room_slug);
+            }
         } else {
-            snprintf(mqtt_room, sizeof(mqtt_room), "rooms/default");
+            snprintf(mqtt_room, sizeof(mqtt_room), "wrart");
         }
     }
     digitels_ota_set_mqtt_room(mqtt_room);

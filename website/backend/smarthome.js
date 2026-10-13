@@ -557,6 +557,7 @@ export class SmartHomeBackend {
     this.commandAcks = {};
     this.lastHeartbeat = null;
     this.lastOtaStatus = null;
+    this.nextionOtaStatus = null;  // Dedicated Nextion OTA status
     this.lastMappingResponse = null;
     this.roomPresence = {};
     this.roomLampStates = {}; // Store lamp states per room: { roomId: { lampId: { value, name, alias } } }
@@ -1434,10 +1435,13 @@ export class SmartHomeBackend {
     // Check if status is stale (older than 5 minutes)
     const now = Date.now();
     const isStale = this.lastOtaStatus?.received_at && (now - this.lastOtaStatus.received_at) > 300000;
+    const isNextionStale = this.nextionOtaStatus?.received_at && (now - this.nextionOtaStatus.received_at) > 300000;
 
     return {
       status: this.lastOtaStatus,
+      nextionOtaStatus: this.nextionOtaStatus,
       isStale,
+      isNextionStale,
       lastUpdated: this.lastOtaStatus?.received_at ? new Date(this.lastOtaStatus.received_at).toISOString() : null,
     };
   }
@@ -1496,6 +1500,8 @@ export class SmartHomeBackend {
       commandAcks: this.commandAcks,
       lastHeartbeat: this.lastHeartbeat,
       lastOtaStatus: this.lastOtaStatus,
+      nextionOtaStatus: this.nextionOtaStatus,
+      lastGatewayStatus: this.lastGatewayStatus,
       lastMappingResponse: this.lastMappingResponse,
       roomPresence: this.roomPresence,
       roomLampStates: this.roomLampStates,
@@ -1907,13 +1913,18 @@ export class SmartHomeBackend {
     const mapAllMatch = topicName.match(/state\/map\/lamp\/all/);
     const ackMatch = topicName.match(/state\/ack\/([^/]+)$/);
     const otaMatch = topicName.match(/state\/ota$/);
-    const lcdOtaMatch = topicName.match(/lcd\/[^/]+\/ota$/);  // Match: rooms/<room>/lcd/<mac>/ota
+    const lcdOtaMatch = topicName.match(/\/lcd\/[^/]+\/ota$/);  // Match: wrart/<room>/lcd/<mac>/ota
 
     try {
       const data = JSON.parse(payload);
 
+      // Debug log for LCD OTA messages
+      if (data.type === 'nextion_ota' || (lcdOtaMatch && data.device === 'lcd')) {
+        console.log('[LCD-OTA] Topic:', topicName, '| Match:', lcdOtaMatch, '| Payload:', payload);
+      }
+
       // Handle Nextion OTA status from LCD Pure via direct MQTT
-      // Topic: rooms/<room>/lcd/<mac>/ota
+      // Topic: wrart/<room>/lcd/<mac>/ota
       // Payload: { type: "nextion_ota", device: "lcd", phase: "download", progress: 50, ... }
       if (lcdOtaMatch || data.type === 'nextion_ota') {
         this.mqttStats.lastOtaMessageAt = Date.now();
@@ -1923,7 +1934,7 @@ export class SmartHomeBackend {
 
         // Map phase to status for consistency with ESP32 OTA format
         const statusMap = {
-          'download': 'downloading',
+          'download': 'nextion_downloading',
           'flash': 'nextion_progress',
           'done': 'nextion_done',
           'failed': 'nextion_failed',
@@ -1932,6 +1943,7 @@ export class SmartHomeBackend {
         };
         const mappedStatus = statusMap[data.phase] || data.phase || data.status || 'unknown';
 
+        // Update BOTH lastOtaStatus (for ESP32 OTA compatibility) and nextionOtaStatus (dedicated Nextion OTA)
         this.lastOtaStatus = {
           role: 'lcd',
           node: 0,
@@ -1954,6 +1966,30 @@ export class SmartHomeBackend {
           mac: data.mac,
           timestamp: data.timestamp,
         };
+
+        // Also update dedicated Nextion OTA status for the sticky top bar
+        this.nextionOtaStatus = {
+          role: 'lcd',
+          node: 0,
+          status: mappedStatus,
+          message: data.message || data.phase || '',
+          progress: newProgress,
+          total_bytes: newTotalBytes,
+          speed_kbps: data.speed_kbps || 0,
+          eta_seconds: data.eta_seconds || 0,
+          bytes_current: data.bytes_current || 0,
+          topic: topicName,
+          topicRoomId: topicRoomId,
+          room_name: topicRoom?.room_name || topicRoomId,
+          received_at: Date.now(),
+          source: 'mqtt',
+          cmd_id: null,
+          phase: data.phase,
+          device: data.device,
+          mac: data.mac,
+          timestamp: data.timestamp,
+        };
+
         this.addLog("ota-status", `Nextion OTA [${topicRoom?.room_name || topicRoomId}] <- ${mappedStatus}`, `${data.message || data.phase || ''} | progress=${newProgress}%`);
         return;
       }
@@ -1980,6 +2016,20 @@ export class SmartHomeBackend {
           cmd_id: data.cmd_id || null,  // Track cmd_id for OTA completion detection
         };
         this.addLog("ota-status", `OTA [${topicRoom?.room_name || topicRoomId}] <- ${data.status}`, `${data.message || ''} | progress=${newProgress}% | role=${data.role || 'unknown'}`);
+        return;
+      }
+
+      // Handle gateway status messages (rebooting, online, etc.)
+      if (topicName.endsWith("/state/gateway/status")) {
+        // Store last gateway status for frontend notification
+        this.lastGatewayStatus = {
+          status: data.status || 'unknown',
+          message: data.message || '',
+          received_at: Date.now(),
+          topicRoomId: topicRoomId,
+          room_name: topicRoom?.room_name || topicRoomId,
+        };
+        this.addLog("gateway", `Gateway status <- ${data.status || 'unknown'}`, data.message || '');
         return;
       }
 

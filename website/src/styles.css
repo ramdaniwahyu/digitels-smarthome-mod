@@ -4140,3 +4140,300 @@ button:disabled {
     }
   }
 }
+
+/* ========== Nextion OTA Sticky Top Bar ========== */
+.nextion-ota-bar {
+  position: sticky;
+  top: 56px;  /* Below the page-top-bar-wrapper */
+  z-index: 90;
+  background: linear-gradient(135deg, #1e293b 0%, #334155 100%);
+  color: white;
+  padding: 12px 20px;
+  margin: 0 -16px 16px -16px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  transition: all 0.3s ease;
+  border-radius: 0 0 12px 12px;
+}
+
+.nextion-ota-bar.idle {
+  background: linear-gradient(135deg, #374151 0%, #4b5563 100%);
+}
+
+.nextion-ota-bar.active {
+  background: linear-gradient(135deg, #2563eb 0%, #3b82f6 100%);
+  animation: nextion-bar-pulse 2s ease-in-out infinite;
+}
+
+.nextion-ota-bar.flashing {
+  background: linear-gradient(135deg, #7c3aed 0%, #8b5cf6 100%);
+  animation: nextion-bar-pulse 1.5s ease-in-out infinite;
+}
+
+.nextion-ota-bar.success {
+  background: linear-gradient(135deg, #059669 0%, #10b981 100%);
+}
+
+.nextion-ota-bar.error {
+  background: linear-gradient(135deg, #dc2626 0%, #ef4444 100%);
+}
+
+@keyframes nextion-bar-pulse {
+  0%, 100% {
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  }
+  50% {
+    box-shadow: 0 4px 20px rgba(59, 130, 246, 0.4);
+  }
+}
+
+.nextion-ota-bar-content {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  max-width: 1400px;
+  margin: 0 auto;
+}
+
+.nextion-ota-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+}
+
+.nextion-ota-icon {
+  font-size: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+}
+
+.nextion-ota-label {
+  font-weight: 600;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.nextion-ota-message {
+  font-size: 12px;
+  opacity: 0.9;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 300px;
+}
+
+.nextion-ota-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.nextion-ota-device {
+  font-size: 11px;
+  background: rgba(255, 255, 255, 0.2);
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-weight: 500;
+}
+
+.nextion-ota-progress-bar {
+  width: 120px;
+  height: 8px;
+  background: rgba(255, 255, 255, 0.3);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.nextion-ota-progress-fill {
+  height: 100%;
+  border-radius: 4px;
+  transition: width 0.3s ease;
+}
+
+.nextion-ota-progress-fill.idle {
+  background: #9ca3af;
+}
+
+.nextion-ota-progress-fill.active {
+  background: #60a5fa;
+}
+
+.nextion-ota-progress-fill.flashing {
+  background: #a78bfa;
+}
+
+.nextion-ota-progress-fill.success {
+  background: #34d399;
+}
+
+.nextion-ota-progress-fill.error {
+  background: #f87171;
+}
+
+.nextion-ota-percent {
+  font-size: 12px;
+  font-weight: 600;
+  min-width: 36px;
+  text-align: right;
+}
+
+/* Nextion OTA Spinner */
+.nextion-spinner {
+  width: 20px;
+  height: 20px;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  border-top-color: white;
+  border-radius: 50%;
+  animation: nextion-spin 0.8s linear infinite;
+}
+
+@keyframes nextion-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Nextion OTA Popup */
+.nextion-ota-popup {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 1000;
+  background: white;
+  border-radius: 16px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+  padding: 24px;
+  min-width: 320px;
+  max-width: 90vw;
+  animation: nextion-popup-in 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+}
+
+@keyframes nextion-popup-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.8);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+.nextion-ota-popup.fade-out {
+  animation: nextion-popup-out 0.3s ease forwards;
+}
+
+@keyframes nextion-popup-out {
+  to {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.9);
+  }
+}
+
+.nextion-ota-popup.success {
+  border-top: 4px solid #10b981;
+}
+
+.nextion-ota-popup.error {
+  border-top: 4px solid #ef4444;
+}
+
+.nextion-ota-popup-content {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.nextion-ota-popup-icon {
+  font-size: 48px;
+  flex-shrink: 0;
+}
+
+.nextion-ota-popup-text {
+  flex: 1;
+}
+
+.nextion-ota-popup-text h3 {
+  font-size: 18px;
+  font-weight: 700;
+  margin: 0 0 8px 0;
+  color: #1f2937;
+}
+
+.nextion-ota-popup-text p {
+  font-size: 14px;
+  color: #6b7280;
+  margin: 0;
+  line-height: 1.5;
+}
+
+.nextion-ota-popup-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 28px;
+  height: 28px;
+  border: none;
+  background: #f3f4f6;
+  border-radius: 50%;
+  cursor: pointer;
+  font-size: 18px;
+  line-height: 1;
+  color: #6b7280;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.2s;
+}
+
+.nextion-ota-popup-close:hover {
+  background: #e5e7eb;
+  color: #374151;
+}
+
+/* Mobile responsive for Nextion OTA */
+@media (max-width: 640px) {
+  .nextion-ota-bar {
+    position: sticky;
+    top: 0;
+    z-index: 100;
+    padding: 10px 12px;
+    margin: 0 -12px 12px -12px;
+    border-radius: 0;
+  }
+
+  .nextion-ota-bar-content {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .nextion-ota-bar-left {
+    justify-content: center;
+  }
+
+  .nextion-ota-bar-right {
+    justify-content: space-between;
+  }
+
+  .nextion-ota-message {
+    display: none;
+  }
+
+  .nextion-ota-progress-bar {
+    width: 80px;
+  }
+
+  .nextion-ota-popup {
+    min-width: auto;
+    margin: 16px;
+    width: calc(100% - 32px);
+  }
+}

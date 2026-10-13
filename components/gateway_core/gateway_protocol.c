@@ -23,7 +23,7 @@
 #include <time.h>
 #include <stdarg.h>
 
-#define RETRY_TICK_MS        20
+#define RETRY_TICK_MS        50  // Reduced from 20 to reduce CPU load
 #define PAIRING_DURATION_MS  60000UL
 #define COMPACT_ROLE_RELAY   1
 #define COMPACT_ROLE_DIMMER  2
@@ -329,7 +329,7 @@ static void send_heartbeat_ack(const uint8_t *mac) {
     cJSON_Delete(ack);
 
     if (msg) {
-        radio_link_send_direct(mac, msg);
+        radio_link_send_urgent(mac, msg);
         free(msg);
     }
 }
@@ -364,12 +364,12 @@ static void apply_status_update(const char *role, int node_id, int pin, int valu
 
 static void publish_status_updates(status_update_t *updates, int update_count) {
     for (int i = 0; i < update_count; i++) {
+        gw_mqtt_publish_lamp_state(updates[i].lamp_id, updates[i].value);
+        // Forward status before updating the local HMI, which may wait for UART access.
+        broadcast_lamp_state_to_lcds(updates[i].lamp_id, updates[i].value);
         if (s_lamp_state_cb) {
             s_lamp_state_cb(updates[i].lamp_id, updates[i].value);
         }
-        gw_mqtt_publish_lamp_state(updates[i].lamp_id, updates[i].value);
-        // Broadcast to LCD nodes so Nextion display updates in real-time
-        broadcast_lamp_state_to_lcds(updates[i].lamp_id, updates[i].value);
     }
 }
 
