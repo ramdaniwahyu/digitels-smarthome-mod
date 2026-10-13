@@ -1,5 +1,59 @@
 # engineeringtus production deployment
 
+## Website (frontend + backend) dengan layanan yang sudah ada
+
+Gunakan langkah ini bila Nginx, Mosquitto, dan PocketBase sudah berjalan. Installer membangun dua image aplikasi secara otomatis: frontend Vite dilayani Nginx internal container, sedangkan backend Node menangani API. Container layanan lama tidak dihentikan, dihapus, atau dibangun ulang.
+
+1. Clone/copy repository ke Ubuntu Server agar folder `website/` dan `deployment/engineeringtus/` tersedia.
+2. Masuk ke folder repository dan jalankan:
+
+   ```bash
+   sudo bash deployment/engineeringtus/setup-backend.sh
+   ```
+
+3. Pilih Docker network yang dipakai bersama oleh Nginx, PocketBase, dan Mosquitto, lalu pilih container PocketBase dan Mosquitto. Masukkan URL PocketBase yang dapat diakses browser dan kredensial superuser PocketBase saat diminta. Installer membuat `JWT_SECRET` acak; secret disimpan lokal dengan permission terbatas dan diabaikan Git.
+4. Setelah image frontend dan backend selesai dibangun, ganti blok `location /` lama pada `server` block domain website dengan konfigurasi yang dicetak installer. Pastikan container Nginx bergabung ke Docker network yang dipilih, lalu jalankan `nginx -t` dan reload Nginx. Konfigurasi ini mengharuskan Nginx berjalan sebagai container di network tersebut.
+5. Buka `https://DOMAIN_WEBSITE` dan tes `https://DOMAIN_WEBSITE/api/health`. Respons API yang diharapkan berisi `{"ok":true,"service":"engineeringTus-backend"}`.
+
+Installer menaruh file deployment di `/opt/engineeringtus`:
+
+```text
+/opt/engineeringtus/
+├─ docker-compose.yml
+├─ .env
+├─ backend.env
+├─ backend-data/
+└─ nginx-website-location.conf
+```
+
+Source repository tetap berada di lokasi clone/copy saat ini. Installer menaruh path tersebut pada konfigurasi Compose agar backend bisa dibangun dari source. Installer berhenti bila file deployment atau data backend sudah ada, supaya tidak menimpa secret/data sebelumnya.
+
+Jika versi backend-only dari installer sebelumnya sudah terpasang, jangan jalankan installer lagi dan jangan hapus folder deployment. Dari source repository, perbarui hanya file Compose lalu rebuild aplikasi:
+
+```bash
+sudo cp deployment/engineeringtus/docker-compose.backend.yml /opt/engineeringtus/docker-compose.yml
+sudo docker compose --project-directory /opt/engineeringtus \
+  --env-file /opt/engineeringtus/.env \
+  -f /opt/engineeringtus/docker-compose.yml up -d --build
+```
+
+Perintah ini mempertahankan `.env`, `backend.env`, dan `backend-data/`; setelahnya tetap ubah routing Nginx dari API backend langsung ke frontend `engineeringtus-web`.
+
+Untuk memperbarui frontend dan backend setelah mengubah kode, masuk ke source repository lalu tarik perubahan terbaru; setelah itu bangun ulang kedua image aplikasi:
+
+```bash
+cd /lokasi/repository
+git pull
+cd /opt/engineeringtus
+sudo docker compose --env-file .env up -d --build
+```
+
+Compose hanya menjalankan/memperbarui container `engineeringtus-web` dan `engineeringtus-backend`; Nginx/Mosquitto/PocketBase yang sudah ada tetap berjalan. Jangan gunakan `docker compose down` untuk update. Jangan membuka port MQTT ke Internet hanya untuk menghubungkan backend: backend terhubung melalui Docker network. Gateway ESP32 tetap memakai alamat broker yang bisa dicapai dari LAN, bukan hostname internal Docker.
+
+## Alternative: deploy on a server without existing services
+
+Bagian berikut adalah konfigurasi terpisah untuk server baru yang belum memiliki Nginx, Mosquitto, atau PocketBase. Jangan gunakan konfigurasi ini untuk memperbarui deployment di atas karena ia mengelola stack dan volume layanan tersebut sendiri.
+
 Production layout on the server:
 
 ```text
