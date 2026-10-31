@@ -1,0 +1,24 @@
+idf_component_register(
+    SRCS
+        "app_main.c"
+        "relay_logic.c"
+        "relay_gpio.c"
+        "node_storage.c"
+        "wifi_manager.c"
+        "web_server.c"
+    INCLUDE_DIRS
+        "."
+    REQUIRES
+        common_protocol
+        rf_receiver
+        esp_wifi
+        esp_event
+        esp_netif
+        mdns
+        esp_http_server
+        nvs_flash
+        app_update
+        esp_driver_gpio
+    EMBED_FILES
+        "web_ui.html"
+)

@@ -1,0 +1,10 @@
+menu "Digitels RF receiver"
+
+    config DIGITELS_RF_RX_GPIO
+        int "GPIO connected to RF receiver DAT"
+        default 25
+        range 0 39
+        help
+            GPIO input used by the 315/433 MHz RF receiver module data pin.
+
+endmenu

@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relay Standalone</title>
+<style>
+  :root{
+    --bg:#0f1216; --card:#171c22; --card2:#1f262e; --line:#2a323c;
+    --txt:#e8edf2; --muted:#93a1b0; --accent:#3fa9f5; --on:#22c55e; --off:#ef4444; --warn:#f59e0b;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--txt)}
+  header{padding:16px 20px;background:linear-gradient(135deg,#182029,#12161b);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+  .hrow{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+  h1{font-size:18px;margin:0;letter-spacing:.5px}
+  h1 span{color:var(--accent)}
+  .badge{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:5px 10px;border-radius:999px;background:var(--card2);border:1px solid var(--line);color:var(--muted)}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
+  .dot.on{background:var(--on);box-shadow:0 0 8px var(--on)}
+  .dot.off{background:var(--off)}
+  .dot.ap{background:var(--warn)}
+  main{padding:18px;max-width:1100px;margin:0 auto;display:grid;gap:18px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+  .relay{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;text-align:center;cursor:pointer;transition:.15s;user-select:none}
+  .relay:hover{border-color:var(--accent);transform:translateY(-2px)}
+  .relay .name{font-size:13px;color:var(--muted);margin-bottom:8px}
+  .relay .state{font-size:22px;font-weight:700}
+  .relay.on{background:linear-gradient(160deg,#123322,#0f2a1b);border-color:var(--on)}
+  .relay.on .state{color:var(--on)}
+  .relay.off .state{color:var(--off)}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+  .card h2{font-size:14px;margin:0 0 12px;color:var(--muted);text-transform:uppercase;letter-spacing:1px}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  button{background:var(--card2);color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:9px 14px;font-size:13px;cursor:pointer}
+  button:hover{border-color:var(--accent)}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#06121c;font-weight:600}
+  button.danger{color:#ffb4b4;border-color:#5a2b2b}
+  select,input{background:#11161b;color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:9px 11px;font-size:13px}
+  input{flex:1;min-width:160px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line)}
+  th{color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase}
+  .log{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;color:var(--muted);max-height:190px;overflow:auto;white-space:pre-wrap}
+  .muted{color:var(--muted);font-size:12px}
+  .kv{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;font-size:13px}
+  .kv b{color:var(--muted);font-weight:500}
+  #toast{position:fixed;left:50%;transform:translateX(-50%);bottom:22px;background:var(--accent);color:#06121c;padding:10px 18px;border-radius:999px;font-size:13px;font-weight:600;opacity:0;transition:.25s;pointer-events:none;z-index:20}
+  #toast.show{opacity:1;bottom:34px}
+</style>
+</head>
+<body>
+<header>
+  <div class="hrow">
+    <h1>RELAY <span>STANDALONE</span></h1>
+    <div class="row">
+      <span class="badge"><span class="dot" id="wdot"></span><span id="wtext">WiFi...</span></span>
+      <span class="badge" id="iptext">IP -</span>
+      <span class="badge" id="uptext">Uptime -</span>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="card">
+    <h2>Kontrol Relay</h2>
+    <div class="grid" id="relayGrid"></div>
+    <div class="row" style="margin-top:14px">
+      <button class="primary" onclick="allRelay(1)">Semua ON</button>
+      <button class="danger" onclick="allRelay(0)">Semua OFF</button>
+      <span class="muted">Klik channel untuk menyalakan / mematikan</span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Remote RF 433 (Saklar Kinetik)</h2>
+    <div class="row">
+      <select id="pairCh">
+        <option value="0">Relay 1</option><option value="1">Relay 2</option>
+        <option value="2">Relay 3</option><option value="3">Relay 4</option>
+        <option value="4">Relay 5</option><option value="5">Relay 6</option>
+      </select>
+      <button class="primary" onclick="startPair()">Mulai Pairing</button>
+      <button onclick="unpairAll()">Hapus Semua Pairing</button>
+      <span class="muted" id="pairHint">Tekan tombol remote saat pairing berjalan.</span>
+    </div>
+    <table style="margin-top:12px">
+      <thead><tr><th>Kode Remote</th><th>Dipasangkan ke</th><th style="width:90px"></th></tr></thead>
+      <tbody id="rfBody"><tr><td colspan="3" class="muted">Belum ada remote terdaftar</td></tr></tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>Jaringan WiFi</h2>
+    <div class="row">
+      <label class="muted" style="width:100%">Mode</label>
+      <select id="mode">
+        <option value="ap">Access Point — ESP32 memancarkan WiFi (utama)</option>
+        <option value="sta">Router — connect ke WiFi rumah</option>
+        <option value="apsta">Keduanya — router + AP ESP32 selalu aktif</option>
+      </select>
+      <button class="primary" onclick="saveMode()">Simpan Mode</button>
+      <span class="muted" id="modeLabel">-</span>
+    </div>
+
+    <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--line)">
+      <div class="row">
+        <label class="muted" style="width:100%">Access Point (ESP32 yang memancarkan)</label>
+        <input id="apSsid" placeholder="SSID AP" maxlength="32">
+        <input id="apPass" placeholder="Password AP (min. 8 karakter)" type="password" maxlength="64">
+        <select id="apCh">
+          <option value="1">Channel 1</option><option value="6">Channel 6</option>
+          <option value="11">Channel 11</option>
+        </select>
+        <button class="primary" onclick="saveAp()">Simpan AP</button>
+      </div>
+      <p class="muted" style="margin-bottom:0">
+        WiFi ini memakai WPA2 (password minimal 8 karakter). Setelah disimpan, perangkat restart
+        dan harus dikonek ulang ke SSID baru. Akses web UI: <b>http://wrart.local/</b>
+        (alternatif: http://192.168.4.1/).
+      </p>
+    </div>
+
+    <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--line)">
+      <div class="row">
+        <label class="muted" style="width:100%">Router rumah (opsional)</label>
+        <input id="ssid" placeholder="SSID router" maxlength="32">
+        <input id="pass" placeholder="Password router" type="password" maxlength="64">
+        <button onclick="saveWifi()">Simpan Router</button>
+      </div>
+      <p class="muted" style="margin-bottom:0">
+        Dipakai saat mode Router atau Keduanya. Dalam mode Access Point, kredensial ini
+        disimpan dulu dan baru dipakai setelah mode diubah.
+      </p>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Perangkat</h2>
+    <div class="kv">
+      <b>IP Address</b><span id="sysIp">-</span>
+      <b>Mode</b><span id="sysMode">-</span>
+      <b>Access Point</b><span id="sysAp">-</span>
+      <b>Signal RSSI</b><span id="sysRssi">-</span>
+      <b>Node ID</b><span id="sysNode">-</span>
+      <b>Free Heap</b><span id="sysHeap">-</span>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button onclick="reboot()">Reboot</button>
+      <button class="danger" onclick="factoryReset()">Factory Reset</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Log Kejadian</h2>
+    <div class="log" id="log"></div>
+  </section>
+</main>
+
+<div id="toast"></div>
+
+<script>
+const CH = 6;
+let names = JSON.parse(localStorage.getItem('relay_names') || 'null') || ['Relay 1','Relay 2','Relay 3','Relay 4','Relay 5','Relay 6'];
+let lastLog = '';
+
+function toast(msg){
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(t._h); t._h = setTimeout(()=>t.classList.remove('show'), 1800);
+}
+
+function buildGrid(){
+  const g = document.getElementById('relayGrid');
+  g.innerHTML = '';
+  for(let i=0;i<CH;i++){
+    const d = document.createElement('div');
+    d.className = 'relay off'; d.id = 'ch'+i;
+    d.onclick = () => setRelay(i);
+    d.oncontextmenu = (e) => { e.preventDefault(); rename(i); };
+    d.innerHTML = '<div class="name" id="nm'+i+'">'+names[i]+'</div><div class="state" id="st'+i+'">OFF</div>';
+    g.appendChild(d);
+  }
+}
+
+function rename(i){
+  const n = prompt('Nama channel '+(i+1), names[i]);
+  if(n){ names[i] = n; localStorage.setItem('relay_names', JSON.stringify(names)); document.getElementById('nm'+i).textContent = n; }
+}
+
+async function post(url, body){
+  const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body||{})});
+  const j = await r.json().catch(()=>({ok:false}));
+  toast(j.msg || (j.ok ? 'OK' : 'Gagal'));
+  return j;
+}
+
+async function setRelay(i){
+  const cur = document.getElementById('ch'+i).classList.contains('on');
+  await post('/api/relay', {ch:i, v: cur ? 0 : 1});
+  refresh();
+}
+async function allRelay(v){ await post('/api/relay/all', {v:v}); refresh(); }
+async function startPair(){ await post('/api/rf/pair', {ch: parseInt(document.getElementById('pairCh').value,10)}); refresh(); }
+async function unpairAll(){ await post('/api/rf/unpair/all', {}); refresh(); }
+async function saveWifi(){
+  await post('/api/wifi', {ssid: document.getElementById('ssid').value, password: document.getElementById('pass').value});
+}
+async function saveAp(){
+  const r = await post('/api/wifi/ap', {
+    ssid: document.getElementById('apSsid').value,
+    password: document.getElementById('apPass').value,
+    channel: parseInt(document.getElementById('apCh').value,10)
+  });
+  if(r.ok) setTimeout(()=>location.reload(), 3000);
+}
+async function saveMode(){
+  const r = await post('/api/wifi/mode', {mode: document.getElementById('mode').value});
+  if(r.ok) setTimeout(()=>location.reload(), 3000);
+}
+async function reboot(){ await post('/api/reboot', {}); }
+async function factoryReset(){
+  if(confirm('Hapus semua pairing remote RF dan restart perangkat?')) await post('/api/factory/reset', {});
+}
+
+function fmtUptime(s){
+  const d = Math.floor(s/86400), h = Math.floor(s%86400/3600), m = Math.floor(s%3600/60), sec = s%60;
+  return (d? d+'h ':'') + (h? h+'j ':'') + (m? m+'m ':'') + sec+'d';
+}
+
+async function refresh(){
+  try{
+    const r = await fetch('/api/status', {cache:'no-store'});
+    const s = await r.json();
+
+    s.relay.forEach((v,i)=>{
+      const el = document.getElementById('ch'+i);
+      el.classList.toggle('on', v === 1);
+      el.classList.toggle('off', v !== 1);
+      document.getElementById('st'+i).textContent = v === 1 ? 'ON' : 'OFF';
+    });
+
+    const wdot = document.getElementById('wdot');
+    const inAp = s.wifi.mode === 'ap' || (s.wifi.mode === 'apsta' && !s.wifi.connected);
+    wdot.className = 'dot ' + (s.wifi.connected ? 'on' : (s.wifi.ap ? 'ap' : 'off'));
+    document.getElementById('wtext').textContent = s.wifi.connected
+      ? ('Router: '+s.wifi.ssid) : ('AP: '+s.wifi.ap_ssid);
+    document.getElementById('iptext').textContent = 'IP '+s.wifi.ip;
+    document.getElementById('uptext').textContent = 'Uptime '+fmtUptime(s.sys.uptime);
+    document.getElementById('sysIp').textContent = s.wifi.ip;
+    document.getElementById('sysMode').textContent = s.wifi.mode_label;
+    document.getElementById('sysAp').textContent = s.wifi.ap_ssid + ' (ch ' + s.wifi.ap_ch + ')';
+    document.getElementById('sysRssi').textContent = s.wifi.connected ? (s.wifi.rssi+' dBm') : '-';
+    document.getElementById('sysNode').textContent = s.sys.node_id;
+    document.getElementById('sysHeap').textContent = Math.round(s.sys.heap/1024)+' KB';
+
+    document.getElementById('pairHint').textContent = s.rf.pairing
+      ? ('Pairing aktif untuk Relay '+(s.rf.channel+1)+' - tekan remote sekarang')
+      : 'Tekan tombol remote saat pairing berjalan.';
+
+    const tb = document.getElementById('rfBody');
+    if(s.rf.routes.length === 0){
+      tb.innerHTML = '<tr><td colspan="3" class="muted">Belum ada remote terdaftar</td></tr>';
+    } else {
+      tb.innerHTML = s.rf.routes.map(r =>
+        '<tr><td>'+r.code+'</td><td>Relay '+(r.ch+1)+'</td>'+
+        '<td><button onclick="unpairCh('+r.ch+')">Hapus</button></td></tr>').join('');
+    }
+    if(s.log && s.log.length){
+      document.getElementById('log').textContent = s.log.slice().reverse().join('\n');
+    }
+
+    // Isi form jaringan (hanya bila tidak sedang diketik user)
+    const ms = document.getElementById('mode');
+    const apS = document.getElementById('apSsid');
+    const apC = document.getElementById('apCh');
+    if(document.activeElement !== ms) ms.value = s.wifi.mode;
+    document.getElementById('modeLabel').textContent = s.wifi.mode_label;
+    if(document.activeElement !== apS && !apS.value) apS.value = s.wifi.ap_ssid;
+    if(document.activeElement !== apC) apC.value = String(s.wifi.ap_ch);
+  }catch(e){}
+}
+
+async function unpairCh(ch){ await post('/api/rf/unpair', {ch:ch}); refresh(); }
+
+buildGrid();
+refresh();
+setInterval(refresh, 1200);
+</script>
+</body>
+</html>
