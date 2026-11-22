@@ -1,12 +1,10 @@
 import http from "node:http";
-import fs from "node:fs/promises";
 import { authenticateUser, authStatus, createToken, createUser, deleteUser, listUsers, readBearerToken, setupInitialAdmin, updateUser, verifyToken } from "./auth.js";
 import { SmartHomeBackend } from "./smarthome.js";
+import { BotBackend, computeBotStats } from "./features/bot.js";
 
 const PORT = Number(process.env.BACKEND_PORT || 3001);
 const app = new SmartHomeBackend();
-const TUS_DATABASE_FILE = new URL("./data/tus-database.json", import.meta.url);
-const KWH_REPORT_DIR = new URL("./data/kwh-reports/", import.meta.url);
 const DEFAULT_JSON_LIMIT = 2 * 1024 * 1024;
 const LANDING_JSON_LIMIT = 6 * 1024 * 1024;
 const TUS_JSON_LIMIT = 12 * 1024 * 1024;
@@ -56,43 +54,9 @@ function requireAdmin(user, res) {
   return true;
 }
 
-async function readTusDatabase() {
-  try {
-    return JSON.parse(await fs.readFile(TUS_DATABASE_FILE, "utf8"));
-  } catch {
-    return null;
-  }
-}
-
-async function writeTusDatabase(input = {}) {
-  if (!Array.isArray(input.workbooks)) throw new Error("format database TUS tidak valid");
-  await fs.mkdir(new URL("./data/", import.meta.url), { recursive: true });
-  const payload = {
-    workbooks: input.workbooks,
-    updated_at: new Date().toISOString(),
-  };
-  await fs.writeFile(TUS_DATABASE_FILE, JSON.stringify(payload, null, 2));
-  return payload;
-}
-
-async function writeKwhReport(input = {}) {
-  const date = String(input.date || "").trim();
-  const rawBase64 = String(input.file_base64 || "").replace(/^data:.*?;base64,/, "");
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("tanggal report KWH tidak valid");
-  if (!rawBase64) throw new Error("file report KWH kosong");
-
-  const buffer = Buffer.from(rawBase64, "base64");
-  await fs.mkdir(KWH_REPORT_DIR, { recursive: true });
-  const fileName = `pendataan-kwh-${date}.xlsx`;
-  await fs.writeFile(new URL(fileName, KWH_REPORT_DIR), buffer);
-  return {
-    ok: true,
-    file: fileName,
-    saved_at: new Date().toISOString(),
-  };
-}
-
 await app.init();
+const bot = new BotBackend(app);
+await bot.init();
 
 const server = http.createServer(async (req, res) => {
   try {
@@ -102,10 +66,27 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/api/health") return sendJson(res, 200, { ok: true, service: "engineeringTus-backend" });
     if (url.pathname === "/api/auth/status" && req.method === "GET") return sendJson(res, 200, await authStatus());
     if (url.pathname === "/api/landing" && req.method === "GET") return sendJson(res, 200, { landing: app.landing });
-    if (url.pathname === "/api/tus-database" && req.method === "GET") return sendJson(res, 200, await readTusDatabase() || { workbooks: null });
+    if (url.pathname === "/api/tus-database" && req.method === "GET") return sendJson(res, 200, await app.loadTusDatabase());
     if (url.pathname === "/api/electricity" && req.method === "GET") {
       await app.loadElectricityRooms();
       return sendJson(res, 200, { electricityRooms: app.electricityRooms });
+    }
+
+    // Halaman publik "Data Masuk" - ticket bot WhatsApp (tanpa auth)
+    if (url.pathname === "/api/bot/incoming" && req.method === "GET") {
+      const tickets = await bot.listTickets();
+      const type = String(url.searchParams.get("type") || "").toUpperCase();
+      const status = String(url.searchParams.get("status") || "").toUpperCase();
+      const limit = Math.min(Number(url.searchParams.get("limit") || 100), 500);
+      const filtered = tickets
+        .filter((ticket) => (type ? String(ticket.type).toUpperCase() === type : true))
+        .filter((ticket) => (status ? String(ticket.status).toUpperCase() === status : true))
+        .slice(0, limit);
+      return sendJson(res, 200, {
+        tickets: filtered,
+        stats: computeBotStats(tickets),
+        updated_at: new Date().toISOString(),
+      });
     }
 
     if (url.pathname === "/api/auth/setup" && req.method === "POST") {
@@ -166,6 +147,63 @@ const server = http.createServer(async (req, res) => {
 
     if (url.pathname === "/api/auth/me") return sendJson(res, 200, { user: { id: user.uid, email: user.sub, role: user.role } });
 
+    // ===================== BOT ENGINEERING =====================
+    if (url.pathname === "/api/bot/status" && req.method === "GET") {
+      return sendJson(res, 200, await bot.status());
+    }
+    if (url.pathname === "/api/bot/tickets" && req.method === "GET") {
+      const tickets = await bot.listTickets();
+      return sendJson(res, 200, { tickets, stats: computeBotStats(tickets) });
+    }
+    if (url.pathname.startsWith("/api/bot/tickets/") && req.method === "PATCH") {
+      if (!requireAdmin(user, res)) return;
+      const ticketId = decodeURIComponent(url.pathname.split("/")[4]);
+      const body = await readJson(req);
+      let result = null;
+      if (body.status) {
+        result = await bot.changeTicketStatus(ticketId, body.status, body.note || "", user.sub || "admin");
+      } else if (typeof body.pic === "string") {
+        result = await bot.assignTicketPic(ticketId, body.pic, user.sub || "admin");
+      } else {
+        return sendJson(res, 400, { error: "invalid_payload" });
+      }
+      if (!result.ok) {
+        const code = result.error === "ticket_not_found" ? 404 : 400;
+        return sendJson(res, code, { error: result.error, allowed: result.allowed || null });
+      }
+      return sendJson(res, 200, { ticket: result.ticket });
+    }
+    if (url.pathname.startsWith("/api/bot/tickets/") && req.method === "DELETE") {
+      if (!requireAdmin(user, res)) return;
+      const ticketId = decodeURIComponent(url.pathname.split("/")[4]);
+      const deleted = await bot.deleteTicket(ticketId);
+      return sendJson(res, deleted ? 200 : 404, { ok: deleted });
+    }
+    if (url.pathname === "/api/bot/logs" && req.method === "GET") {
+      const limit = Number(url.searchParams.get("limit") || 200);
+      return sendJson(res, 200, { logs: await bot.listLogs(limit) });
+    }
+    if (url.pathname === "/api/bot/settings" && req.method === "GET") {
+      return sendJson(res, 200, { settings: await bot.getSettings() });
+    }
+    if (url.pathname === "/api/bot/settings" && req.method === "PUT") {
+      if (!requireAdmin(user, res)) return;
+      const body = await readJson(req);
+      return sendJson(res, 200, { settings: await bot.saveSettings(body.settings || body) });
+    }
+    if (url.pathname.match(/^\/api\/bot\/session\/[a-z]+$/) && req.method === "POST") {
+      if (!requireAdmin(user, res)) return;
+      const action = url.pathname.split("/").pop();
+      const result = await bot.control(action);
+      return sendJson(res, result.ok ? 200 : 500, result);
+    }
+    if (url.pathname === "/api/bot/send" && req.method === "POST") {
+      if (!requireAdmin(user, res)) return;
+      const body = await readJson(req);
+      const result = await bot.sendMessage(body.chatId, body.text);
+      return sendJson(res, result.ok ? 200 : 500, result);
+    }
+
     // Room Database CRUD endpoints (requires auth)
     if (url.pathname === "/api/rooms" && req.method === "GET") {
       const rooms = await app.dbReadRooms();
@@ -205,11 +243,11 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === "/api/electricity/kwh-report" && req.method === "POST") {
       if (!requireAdmin(user, res)) return;
-      return sendJson(res, 200, await writeKwhReport(await readJson(req, { maxBytes: KWH_REPORT_JSON_LIMIT })));
+      return sendJson(res, 200, await app.saveKwhReport(await readJson(req, { maxBytes: KWH_REPORT_JSON_LIMIT })));
     }
     if (url.pathname === "/api/tus-database" && req.method === "PUT") {
       if (!requireAdmin(user, res)) return;
-      return sendJson(res, 200, await writeTusDatabase(await readJson(req, { maxBytes: TUS_JSON_LIMIT })));
+      return sendJson(res, 200, await app.saveTusDatabase(await readJson(req, { maxBytes: TUS_JSON_LIMIT })));
     }
     if (url.pathname.startsWith("/api/electricity/") && req.method === "DELETE") {
       if (!requireAdmin(user, res)) return;

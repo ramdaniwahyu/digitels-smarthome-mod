@@ -30,4 +30,5 @@ process.on("SIGINT", () => stopAll(0));
 process.on("SIGTERM", () => stopAll(0));
 
 run("backend", ["run", "dev:backend"]);
+run("bot", ["run", "dev:bot"]);
 run("frontend", ["run", "dev:frontend", "--", "--host", "0.0.0.0"]);

@@ -539,18 +539,29 @@ static void send_lamp_map_resp(const uint8_t *mac, int lamp_id) {
 }
 
 static void broadcast_lamp_map_resp_to_lcds(int lamp_id, const uint8_t *except_mac) {
+#if !DIGITELS_HAS_STANDALONE_LCD
+    // 1BR: tidak ada LCD terpisah. Update untuk LCD dikirim via gateway_lcd internal.
+    (void)lamp_id;
+    (void)except_mac;
+    return;
+#else
     for (int i = 0; i < gw_node_count(); i++) {
         node_entry_t *n = gw_node_at(i);
         if (!n || !n->active || strcmp(n->role, "lcd") != 0) continue;
         if (except_mac && mac_equal(n->mac, except_mac)) continue;
         send_lamp_map_resp(n->mac, lamp_id);
     }
+#endif
 }
 
 // Broadcast lamp state update to all LCD nodes
 static void broadcast_lamp_state_to_lcds(int lamp_id, int value) {
     if (lamp_id < 0 || lamp_id >= MAX_LAMPS) return;
-
+#if !DIGITELS_HAS_STANDALONE_LCD
+    // 1BR: tidak ada LCD terpisah. Update untuk LCD dikirim via gateway_lcd internal.
+    (void)value;
+    return;
+#else
     for (int i = 0; i < gw_node_count(); i++) {
         node_entry_t *n = gw_node_at(i);
         if (!n || !n->active) continue;
@@ -569,6 +580,7 @@ static void broadcast_lamp_state_to_lcds(int lamp_id, int value) {
             free(msg);
         }
     }
+#endif
 }
 
 void gw_protocol_broadcast_lamp_map(int lamp_id) {
@@ -765,7 +777,8 @@ static void add_pairing_status_fields(cJSON *resp) {
 
     for (int i = 0; i < gw_node_count(); i++) {
         node_entry_t *n = gw_node_at(i);
-        if (n && n->active && strcmp(n->role, "lcd") == 0) {
+        if (DIGITELS_HAS_STANDALONE_LCD &&
+            n && n->active && strcmp(n->role, "lcd") == 0) {
             lcd_paired++;
         }
     }
@@ -779,7 +792,7 @@ static void add_pairing_status_fields(cJSON *resp) {
     cJSON_AddNumberToObject(resp, "relay_paired", relay_paired);
     cJSON_AddNumberToObject(resp, "relay_expected", DIGITELS_EXPECTED_RELAY_NODES);
     cJSON_AddNumberToObject(resp, "lcd_paired", lcd_paired);
-    cJSON_AddNumberToObject(resp, "lcd_expected", DIGITELS_MAX_LCD_CONTROLLERS);
+    cJSON_AddNumberToObject(resp, "lcd_expected", DIGITELS_HAS_STANDALONE_LCD ? DIGITELS_MAX_LCD_CONTROLLERS : 0);
     cJSON_AddStringToObject(resp, "missing_text", missing);
 }
 
@@ -1341,7 +1354,13 @@ void gw_protocol_process_json(const uint8_t *mac, const char *json_str) {
                      jrole->valuestring, jnode->valueint, is_lcd_role ? 1 : 0,
                      s_pairing_mode ? 1 : 0, known_mac ? 1 : 0);
 
-            if (s_pairing_mode || known_mac || is_lcd_role) {
+            // 1BR: tidak ada LCD master/guest terpisah, jadi hello dengan role "lcd"
+            // tidak boleh mendaftarkan node baru (LCD 1BR adalah gateway_lcd sendiri).
+            bool accept_hello = DIGITELS_HAS_STANDALONE_LCD
+                ? (s_pairing_mode || known_mac || is_lcd_role)
+                : (!is_lcd_role && (s_pairing_mode || known_mac));
+
+            if (accept_hello) {
                 gw_register_or_update_node(mac, jrole->valuestring, jnode->valueint);
                 radio_link_add_peer(mac);
                 send_req_to_node(mac, jrole->valuestring, jnode->valueint);

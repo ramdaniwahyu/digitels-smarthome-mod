@@ -1,5 +1,6 @@
 #include "gateway_registry.h"
 #include "gateway_store.h"
+#include "app_config.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -104,6 +105,14 @@ void gw_registry_load_from_store(void) {
     }
 
     for (int i = s_node_count - 1; i >= 0; i--) {
+#if !DIGITELS_HAS_STANDALONE_LCD
+        if (strcmp(s_nodes[i].role, "lcd") == 0) {
+            ESP_LOGI(TAG, "Menghapus registry LCD terpisah pada profil 1BR, node=%d",
+                     s_nodes[i].node_id);
+            remove_node_at(i);
+            continue;
+        }
+#endif
         remove_duplicate_role_id_entries(i);
     }
 

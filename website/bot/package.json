@@ -1,0 +1,16 @@
+{
+  "name": "engineeringtus-bot",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Bot WhatsApp Engineering - whatsapp-web.js service untuk engineeringTus",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/"
+  },
+  "dependencies": {
+    "pocketbase": "^0.26.2",
+    "qrcode": "^1.5.4",
+    "whatsapp-web.js": "^1.26.1"
+  }
+}

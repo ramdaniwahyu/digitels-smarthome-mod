@@ -1,7 +1,6 @@
 import "./styles.css";
-import { TUS_WORKBOOKS } from "./tusWorkbookData.js";
 import {
-  electricityPositionScore,
+  compareElectricityRooms,
   normalizeElectricityRoom,
   normalizeElectricityRooms,
   parseElectricityRoomInput,
@@ -10,113 +9,30 @@ import {
 } from "./features/electricity.js";
 import { renderElectricityPage } from "./features/electricityPage.js";
 import { renderTusDatabasePage } from "./features/tusDatabasePage.js";
+import { renderBotPage } from "./features/botPage.js";
+import { renderBotInboxPage } from "./features/botInboxPage.js";
+import { mergeBackendLamps } from "./features/lampState.js";
+import { normalizeProfileId } from "../backend/shared/lamp-catalog.js";
 const STORAGE_KEY = "engineeringTus.state.v1";
 const AUTH_STORAGE_KEY = "engineeringTus.authToken.v1";
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
 const MAX_LANDING_IMAGE_BYTES = 1024 * 1024;
-const DEFAULT_BROKER_URL = "mqtt://engineering:engineering2026@172.16.0.75:1883";
-const LANDING_SLIDES = [
-  {
-    image: "https://images.unsplash.com/photo-1486406146926-c627a92ad1ab?auto=format&fit=crop&w=1800&q=82",
-    title: "Building Operation Center",
-    text: "Monitoring ruang, perangkat, dan kesiapan operasional dalam satu portal engineering.",
-  },
-  {
-    image: "https://images.unsplash.com/photo-1497366754035-f200968a6e72?auto=format&fit=crop&w=1800&q=82",
-    title: "Coordinated Field Work",
-    text: "Jadwal, overhandle, dan eskalasi kerja dibuat mudah dibaca oleh tim lapangan.",
-  },
-  {
-    image: "https://images.unsplash.com/photo-1581092160562-40aa08e78837?auto=format&fit=crop&w=1800&q=82",
-    title: "Engineering Reliability",
-    text: "Smart room, MQTT, OTA, dan database room tetap berada di area aman setelah login.",
-  },
-];
-
-const LANDING_HANDOVERS = [
-  ["08:00", "Panel D Tower", "Cek status breaker, suhu panel, dan catat temuan abnormal."],
-  ["10:30", "Smart Room D107", "Verifikasi gateway online, lamp mapping, dan respon channel fisik."],
-  ["14:00", "Public Area", "Follow up laporan lampu, sensor, dan koordinasi material pengganti."],
-  ["17:00", "Shift Closing", "Serahkan catatan pending, prioritas besok, dan kondisi kritikal."],
-];
-
-const LANDING_CONTACTS = [
-  ["Building Management", "Koordinasi tenant, akses area, approval pekerjaan, dan laporan prioritas.", "domain"],
-  ["Supervisor Engineering", "Validasi teknis, pembagian manpower, eskalasi gangguan, dan inspeksi hasil.", "engineering"],
-  ["Staff Engineering", "Eksekusi lapangan, monitoring perangkat, dokumentasi temuan, dan closing tiket.", "badge"],
-];
-
-const DEFAULT_LANDING_CONTENT = {
-  slides: LANDING_SLIDES,
-  schedule: {
-    title: "Informasi jadwal operasional hari ini",
-    text: "Area ini disiapkan untuk poster jadwal, pengumuman kerja, atau informasi visual dari tim engineering.",
-    image: "https://images.unsplash.com/photo-1517048676732-d65bc937f952?auto=format&fit=crop&w=2200&q=82",
-  },
-  handovers: LANDING_HANDOVERS.map(([time, title, text]) => ({ time, title, text })),
-  teamImage: "https://images.unsplash.com/photo-1556761175-b413da4baf72?auto=format&fit=crop&w=1400&q=82",
-  team: LANDING_CONTACTS.map(([role, text, iconName]) => ({ role, name: role, text, image: "", icon: iconName })),
-};
-
-const groups = ["Living", "Kitchen", "Balkon", "M.Bath", "M.Bed", "G.Bath", "G.Bed"];
+// Role merupakan pilihan protokol; katalog lampu aktual dimuat dari backend.
 const roles = ["dimmer", "relay", "lcd"];
-const LAMP_DEFINITIONS = [
-  // === LIVING (Group 0) ===
-  { id: 0,  name: "Entrance",                group: 0, alias: "Entrance" },
-  { id: 1,  name: "Living Track",            group: 0, alias: "LivTrack" },
-  { id: 2,  name: "Living Ceiling",          group: 0, alias: "LivCeil" },
-  { id: 3,  name: "Living Wall",             group: 0, alias: "LivWall" },
-  { id: 4,  name: "Symphony Living",         group: 0, alias: "SymphonyLiving" },
-
-  // === KITCHEN / DINING (Group 1) ===
-  { id: 5,  name: "Living Dining",           group: 1, alias: "LivDine" },
-  { id: 6,  name: "Kitchen Track Dining",    group: 1, alias: "KitTrackDining" },
-  { id: 7,  name: "Kitchen Pendant",          group: 1, alias: "KitPend" },
-  { id: 8,  name: "Kitchen Ceiling",          group: 1, alias: "KitCeil" },
-  { id: 9,  name: "Kitchen Wall",             group: 1, alias: "KitWall" },
-
-  // === BALKON (Group 2) ===
-  { id: 10, name: "Balkon Ceiling",          group: 2, alias: "BalCeil" },
-  { id: 11, name: "Balkon Storage",          group: 2, alias: "BalStor" },
-
-  // === MASTER BATH (Group 3) ===
-  { id: 12, name: "Master Bath Ceiling",     group: 3, alias: "MBathCeil" },
-  { id: 13, name: "Master Bath Wall",         group: 3, alias: "MBathWall" },
-  { id: 14, name: "Master Bath Blur",         group: 3, alias: "MBathBlur" },
-
-  // === MASTER BEDROOM (Group 4) ===
-  { id: 15, name: "Master Bedroom Ceiling",   group: 4, alias: "MBedCeil" },
-  { id: 16, name: "Master Bedroom Track",      group: 4, alias: "MBedTrack" },
-  { id: 17, name: "Master Bedroom Wall",      group: 4, alias: "MBedWall" },
-  { id: 18, name: "Master Bedroom Head",      group: 4, alias: "MBedHead" },
-  { id: 19, name: "Symphony Master Bedroom",  group: 4, alias: "SymphonyMasterBedroom" },
-
-  // === GUEST BATH (Group 5) ===
-  { id: 20, name: "Guest Bath Ceiling",       group: 5, alias: "GBathCeil" },
-  { id: 21, name: "Guest Bath Wall",         group: 5, alias: "GBathWall" },
-  { id: 22, name: "Guest Bath Blur",         group: 5, alias: "GBathBlur" },
-
-  // === GUEST BEDROOM (Group 6) ===
-  { id: 23, name: "Guest Bedroom Ceiling",    group: 6, alias: "GBedCeil" },
-  { id: 24, name: "Guest Bedroom Track",      group: 6, alias: "GBedTrack" },
-  { id: 25, name: "Guest Bedroom Wall",       group: 6, alias: "GBedWall" },
-  { id: 26, name: "Guest Bedroom Head",      group: 6, alias: "GBedHead" },
-  { id: 27, name: "Symphony Guest Bedroom",  group: 6, alias: "SymphonyGuestBedroom" },
-];
 
 const defaultState = {
   view: "landing",
   loggedIn: false,
   connection: "offline",
-  pbStatus: "local",
-  pbMessage: "JSON lokal",
-  backendServer: "192.168.55.6",  // Your computer's local IP on Mi TV network
-  backendPort: 3001,
+  pbStatus: "connecting",
+  pbMessage: "",
+  landingLoadError: "",
+  electricityLoadError: "",
   selectedRoomId: "",
-  brokerUrl: DEFAULT_BROKER_URL,
+  brokerUrl: "",
   rooms: [],
-  dbRooms: [], // Local room database from rooms.json
-  lamps: createDefaultLamps(),
+  dbRooms: [],
+  lamps: [],
   rf: Array.from({ length: 8 }, (_, slot) => ({
     slot,
     code: "",
@@ -126,8 +42,8 @@ const defaultState = {
     mode: 1,
   })),
   logs: [],
-  selectedCommandLamp: "LivTrack",
-  selectedMappingLamp: "LivTrack",
+  selectedCommandLamp: "",
+  selectedMappingLamp: "",
   mappingDraft: {
     role: "dimmer",
     node: 1,
@@ -160,10 +76,12 @@ const defaultState = {
   },
   roomPresence: {},
   roomLampStates: {}, // Store lamp states per room: { roomId: { lampId: { value, name, alias } } }
-  landingContent: DEFAULT_LANDING_CONTENT,
+  landingContent: null,
   electricityRooms: [],
   lampMappings: [], // Store lamp mappings for current room
   allLampMappings: [], // Store ALL lamp mappings for database view
+  lampGroups: [],
+  lampProfile: "",
   liveControl: {
     role: "dimmer",
     node: 1,
@@ -184,6 +102,31 @@ const defaultState = {
   users: [],
   gateways: [],
   setupRequired: false,
+  bot: {
+    status: { available: false, state: "UNAVAILABLE", qr: "", phone: "", push_name: "", connected_at: "", last_error: "", last_message_at: "", received_count: 0, module_available: false },
+    tickets: [],
+    stats: { total: 0, byStatus: {}, byType: {}, byPic: {}, byPriority: {}, todayCreated: 0, todayClosed: 0, open: 0 },
+    logs: [],
+    settings: {},
+    tab: "dashboard",
+    query: "",
+    statusFilter: "",
+    typeFilter: "",
+    busy: false,
+    error: "",
+    notice: "",
+    sendForm: { chatId: "", text: "" },
+  },
+  botInbox: {
+    tickets: [],
+    stats: { total: 0, byStatus: {}, byType: {}, open: 0 },
+    type: "",
+    status: "",
+    query: "",
+    busy: false,
+    error: "",
+    updatedAt: "",
+  },
 };
 
 let state = loadState();
@@ -230,7 +173,7 @@ function updateHeartbeatDisplay() {
 
 if (authToken) {
   state.loggedIn = true;
-} else if (!["landing", "electricity", "tus-database", "login", "register", "setup"].includes(state.view)) {
+} else if (!["landing", "electricity", "tus-database", "bot-inbox", "login", "register", "setup"].includes(state.view)) {
   state.loggedIn = false;
   state.currentUser = null;
   state.view = "landing";
@@ -242,15 +185,32 @@ if (authToken) {
 function loadState() {
   try {
     const stored = JSON.parse(localStorage.getItem(STORAGE_KEY));
-    return normalizeBrokerState(stored ? { ...defaultState, ...stored } : defaultState);
+    const preferences = stored && typeof stored === "object" ? {
+      view: stored.view,
+      selectedRoomId: stored.selectedRoomId,
+      selectedCommandLamp: stored.selectedCommandLamp,
+      selectedMappingLamp: stored.selectedMappingLamp,
+      mappingDraft: stored.mappingDraft,
+      mappingMultiChannels: stored.mappingMultiChannels,
+      liveControl: stored.liveControl,
+      electricityQuery: stored.electricityQuery,
+      electricityAdminPage: stored.electricityAdminPage,
+      electricityKwhInput: stored.electricityKwhInput,
+      electricityKwhSorted: stored.electricityKwhSorted,
+      tusTab: stored.tusTab,
+      tusSheet: stored.tusSheet,
+      tusQuery: stored.tusQuery,
+      bot: stored.bot,
+      botInbox: stored.botInbox,
+    } : {};
+    return normalizeBrokerState({ ...defaultState, ...preferences });
   } catch {
     return normalizeBrokerState(defaultState);
   }
 }
 
 function normalizeBrokerUrl(url) {
-  if (!url) return DEFAULT_BROKER_URL;
-  return url.includes("broker.hivemq.com") ? DEFAULT_BROKER_URL : url;
+  return String(url || "").trim();
 }
 
 function escapeHtml(value) {
@@ -271,20 +231,32 @@ function formatBytes(bytes) {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
 }
 
+// Nama grup aktif. Untuk 1BR gateway mengirim 5 grup (Living Room/Kitchen/Balcony/Bathroom/Bedroom),
+// untuk 2BR tetap 7 grup seperti DEFAULT_GROUPS. Fallback mengikuti profil unit aktif.
+function activeGroups() {
+  return Array.isArray(state.lampGroups) ? state.lampGroups : [];
+}
+
+function groupLabel(groupId) {
+  const list = activeGroups();
+  const id = Number(groupId);
+  return list[id] ?? `G${groupId}`;
+}
+
 function normalizeBrokerState(nextState) {
-  const lamps = mergeLampState(nextState.lamps);
-  const rooms = Array.isArray(nextState.rooms) ? nextState.rooms.filter((room) => !isLegacyDefaultRoom(room)) : [];
+  const lampProfile = nextState.lampProfile ? normalizeProfileId(nextState.lampProfile) : "";
+  const lamps = Array.isArray(nextState.lamps) ? nextState.lamps : [];
+  const rooms = Array.isArray(nextState.rooms) ? nextState.rooms : [];
   return {
     ...nextState,
     brokerUrl: normalizeBrokerUrl(nextState.brokerUrl),
-    backendServer: nextState.backendServer || defaultState.backendServer,
-    backendPort: Number(nextState.backendPort) || defaultState.backendPort,
     rooms: rooms.map((room) => ({
       ...room,
       broker_url: normalizeBrokerUrl(room.broker_url),
-      lamp_count: Math.max(Number(room.lamp_count ?? 0), lamps.length),
+      lamp_count: Number(room.lamp_count ?? 0),
     })),
     lamps,
+    lampProfile,
     selectedCommandLamp: nextState.selectedCommandLamp ?? lamps[0]?.alias ?? "",
     selectedMappingLamp: nextState.selectedMappingLamp ?? lamps[0]?.alias ?? "",
     mappingDraft: {
@@ -304,10 +276,11 @@ function normalizeBrokerState(nextState) {
     },
     uploadedFirmwares: nextState.uploadedFirmwares ?? {},
     roomPresence: nextState.roomPresence ?? {},
-    landingContent: normalizeLandingContent(nextState.landingContent),
+    landingContent: nextState.landingContent ? normalizeLandingContent(nextState.landingContent) : null,
     electricityRooms: normalizeElectricityRooms(nextState.electricityRooms),
     lampMappings: Array.isArray(nextState.lampMappings) ? nextState.lampMappings : [],
     allLampMappings: Array.isArray(nextState.allLampMappings) ? nextState.allLampMappings : [],
+    lampGroups: Array.isArray(nextState.lampGroups) ? nextState.lampGroups : [],
     currentUser: nextState.currentUser ?? null,
     users: nextState.users ?? [],
     gateways: nextState.gateways ?? [],
@@ -326,72 +299,55 @@ function normalizeBrokerState(nextState) {
     authError: nextState.authError ?? "",
     authNotice: nextState.authNotice ?? "",
     setupRequired: nextState.setupRequired ?? false,
+    bot: {
+      ...defaultState.bot,
+      ...(nextState.bot ?? {}),
+      sendForm: {
+        ...defaultState.bot.sendForm,
+        ...(nextState.bot?.sendForm ?? {}),
+      },
+    },
+    botInbox: {
+      ...defaultState.botInbox,
+      ...(nextState.botInbox ?? {}),
+    },
   };
 }
 
-function isLegacyDefaultRoom(room = {}) {
-  return room.id === "room-101" && room.room_name === "Room 101" && room.room_id === "room-101";
-}
-
 function normalizeLandingContent(content = {}) {
-  const slides = Array.from({ length: 3 }, (_, index) => ({
-    ...DEFAULT_LANDING_CONTENT.slides[index],
-    ...(content.slides?.[index] ?? {}),
-  }));
-  const sourceHandovers = Array.isArray(content.handovers) && content.handovers.length ? content.handovers : DEFAULT_LANDING_CONTENT.handovers;
-  const handovers = sourceHandovers
+  if (!content || typeof content !== "object") content = {};
+  const slides = Array.isArray(content.slides) ? content.slides : [];
+  const handovers = (Array.isArray(content.handovers) ? content.handovers : [])
     .map((item) => ({ time: item?.time || "", title: item?.title || "", text: item?.text || "" }))
     .filter((item) => item.time || item.title || item.text);
-  const team = Array.from({ length: 3 }, (_, index) => ({
-    ...DEFAULT_LANDING_CONTENT.team[index],
-    ...(content.team?.[index] ?? {}),
-  }));
+  const team = Array.isArray(content.team) ? content.team : [];
   return {
-    ...DEFAULT_LANDING_CONTENT,
     ...content,
     slides,
-    schedule: { ...DEFAULT_LANDING_CONTENT.schedule, ...(content.schedule ?? {}) },
+    schedule: content.schedule && typeof content.schedule === "object" ? content.schedule : {},
     handovers,
-    teamImage: content.teamImage || DEFAULT_LANDING_CONTENT.teamImage,
+    teamImage: content.teamImage || "",
     team,
   };
 }
 
-function normalizeTusRoomRows(rows = []) {
-  let activeRoom = "";
-  let activeArea = "";
-  return rows
-    .map((record) => {
-      const roomValue = String(record["NO ROOM / TYPE"] || "").trim();
-      const areaValue = String(record.AREA || "").trim();
-      if (roomValue.includes("/")) activeRoom = roomValue;
-      if (areaValue) activeArea = areaValue;
-      return {
-        ...record,
-        "NO ROOM / TYPE": roomValue.includes("/") ? roomValue : activeRoom,
-        AREA: areaValue || activeArea,
-        REFERENSI: roomValue && !roomValue.includes("/") ? roomValue : "",
-      };
-    })
-    .filter((record) => record["NO ROOM / TYPE"] || record.AREA || record.UTILITY || record.KONDISI || record.KETERANGAN);
+function landingEditorContent(content = null) {
+  const landing = normalizeLandingContent(content || {});
+  return {
+    ...landing,
+    slides: Array.from({ length: 3 }, (_, index) => landing.slides[index] || ({ image: "", title: "", text: "" })),
+    team: Array.from({ length: 3 }, (_, index) => landing.team[index] || ({ role: "", name: "", text: "", image: "", icon: "" })),
+  };
 }
-
-const TUS_DATABASES = TUS_WORKBOOKS.map((workbook) => ({
-  ...workbook,
-  sheets: workbook.sheets.map((sheet) => ({
-    ...sheet,
-    headers: sheet.headers.filter((header) => !/^Kolom \d+$/i.test(header) || sheet.rows.some((row) => row[header])),
-    rows: workbook.id === "rooms" ? normalizeTusRoomRows(sheet.rows) : sheet.rows,
-  })),
-}));
-let tusWorkbooks = structuredClone(TUS_DATABASES);
+let tusWorkbooks = [];
+let tusLoadError = "";
 
 function activeTusWorkbook() {
-  return tusWorkbooks.find((database) => database.id === state.tusTab) || tusWorkbooks[0];
+  return tusWorkbooks.find((database) => database.id === state.tusTab) || tusWorkbooks[0] || null;
 }
 
 function activeTusSheet(workbook = activeTusWorkbook()) {
-  return workbook.sheets.find((sheet) => sheet.name === state.tusSheet) || workbook.sheets[0] || { name: "Sheet", headers: [], rows: [] };
+  return workbook?.sheets?.find((sheet) => sheet.name === state.tusSheet) || workbook?.sheets?.[0] || { name: "", headers: [], rows: [] };
 }
 
 function tusRecordText(record = {}, sheet = activeTusSheet()) {
@@ -470,104 +426,56 @@ function currentElectricityPlannerItems() {
 }
 
 function saveState() {
-  const commandAcks = Object.fromEntries(
-    Object.entries(state.commandAcks ?? {})
-      .sort(([, a], [, b]) => (b.at ?? 0) - (a.at ?? 0))
-      .slice(0, 30),
+  localStorage.setItem(
+    STORAGE_KEY,
+    JSON.stringify({
+      view: state.view,
+      selectedRoomId: state.selectedRoomId,
+      selectedCommandLamp: state.selectedCommandLamp,
+      selectedMappingLamp: state.selectedMappingLamp,
+      mappingDraft: state.mappingDraft,
+      mappingMultiChannels: state.mappingMultiChannels,
+      liveControl: state.liveControl,
+      electricityQuery: state.electricityQuery,
+      electricityAdminPage: state.electricityAdminPage,
+      electricityKwhInput: state.electricityKwhInput,
+      electricityKwhSorted: state.electricityKwhSorted,
+      tusTab: state.tusTab,
+      tusSheet: state.tusSheet,
+      tusQuery: state.tusQuery,
+      bot: {
+        tab: state.bot?.tab || "dashboard",
+        query: state.bot?.query || "",
+        statusFilter: state.bot?.statusFilter || "",
+        typeFilter: state.bot?.typeFilter || "",
+      },
+      botInbox: {
+        type: state.botInbox?.type || "",
+        status: state.botInbox?.status || "",
+        query: state.botInbox?.query || "",
+      },
+    }),
   );
-  localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...state, logs: state.logs.slice(0, 50), commandAcks }));
 }
 
-function createDefaultLamps() {
-  return LAMP_DEFINITIONS.map((definition) => ({
-    id: definition.id,
-    name: definition.name,
-    alias: definition.alias ?? `Lamp${definition.id}`,
-    value: definition.id < 5 ? 255 : 0,
-    group: definition.group,
-    assigned: definition.id < 8,
-    role: definition.id % 2 === 0 ? "dimmer" : "relay",
-    node: Math.floor(definition.id / 4) + 1,
-    pin: definition.id % 4,
-  }));
-}
-
-function mergeLampState(currentLamps = []) {
-  const currentById = new Map(currentLamps.map((lamp) => [Number(lamp.id), lamp]));
-  return createDefaultLamps().map((defaults) => ({
-    ...defaults,
-    ...currentById.get(defaults.id),
-    name: defaults.name,
-    alias: defaults.alias,
-    group: defaults.group,
-  }));
-}
-
-// Merge backend lamp state INTO existing state (preserves optimistic updates)
+// Terapkan daftar lampu aktual dari backend.
 function mergeBackendLampsIntoState(backendLamps = []) {
-  if (!backendLamps || !Array.isArray(backendLamps)) return;
-  const backendById = new Map(backendLamps.map((lamp) => [Number(lamp.id), lamp]));
-  state.lamps = state.lamps.map((lamp) => {
-    const backend = backendById.get(lamp.id);
-    if (!backend) return lamp;
-    return {
-      ...lamp,
-      name: backend.name ?? lamp.name,
-      alias: backend.alias ?? lamp.alias,
-      group: backend.group ?? lamp.group,
-      // Note: backend may send "state" (catalog) or "value" (individual update)
-      value: (backend.value ?? backend.state) ?? lamp.value,
-      assigned: backend.assigned ?? lamp.assigned,
-      role: backend.role ?? lamp.role,
-      node: backend.node ?? lamp.node,
-      pin: backend.pin ?? lamp.pin,
-    };
-  });
-}
-
-function applyGatewayLampCatalog(items = []) {
-  const currentById = new Map(state.lamps.map((lamp) => [Number(lamp.id), lamp]));
-  const nextLamps = items
-    .map((item) => {
-      const id = Number(item.id ?? item.lamp);
-      if (!Number.isInteger(id) || id < 0) return null;
-      const current = currentById.get(id) ?? {};
-      return {
-        ...current,
-        id,
-        name: item.name || current.name || `Lamp ${id}`,
-        alias: item.alias || current.alias || `Lamp${id}`,
-        group: Number(item.group ?? current.group ?? 0),
-        order: Number(item.order ?? current.order ?? id),
-        assigned: Boolean(item.assigned ?? current.assigned ?? false),
-        value: Number(item.state ?? item.value ?? current.value ?? 0),
-        role: current.role ?? "dimmer",
-        node: Number(current.node ?? Math.floor(id / 4) + 1),
-        pin: Number(current.pin ?? id % 4),
-      };
-    })
-    .filter(Boolean)
-    .sort((a, b) => (a.group - b.group) || (Number(a.order ?? a.id) - Number(b.order ?? b.id)) || (a.id - b.id));
-
-  if (!nextLamps.length) return;
-
-  state.lamps = nextLamps;
-  state.selectedCommandLamp = nextLamps.some((lamp) => (lamp.alias || lamp.name) === state.selectedCommandLamp)
+  const next = mergeBackendLamps(backendLamps);
+  if (next === state.lamps) return;
+  state.lamps = next;
+  // Lamp yang dipilih harus masih ada di katalog baru (mis. pindah room 2BR -> 1BR)
+  state.selectedCommandLamp = next.some((lamp) => (lamp.alias || lamp.name) === state.selectedCommandLamp)
     ? state.selectedCommandLamp
-    : nextLamps[0]?.alias || nextLamps[0]?.name || "";
-  state.selectedMappingLamp = nextLamps.some((lamp) => (lamp.alias || lamp.name) === state.selectedMappingLamp)
+    : next[0]?.alias || next[0]?.name || "";
+  state.selectedMappingLamp = next.some((lamp) => (lamp.alias || lamp.name) === state.selectedMappingLamp)
     ? state.selectedMappingLamp
-    : nextLamps[0]?.alias || nextLamps[0]?.name || "";
-  state.rooms = state.rooms.map((room) => ({
-    ...room,
-    lamp_count: Math.max(Number(room.lamp_count ?? 0), nextLamps.length),
-  }));
-  addLog("catalog", "Lamp catalog loaded from gateway", `${nextLamps.length} lamps`);
+    : next[0]?.alias || next[0]?.name || "";
 }
 
 function resolveLampKey(value) {
   const raw = String(value).trim();
   if (/^\d+$/.test(raw)) return raw;
+  if (!state.lamps.length) return raw.replace(/\s+/g, "");
   const normalized = raw.toLowerCase().replace(/[^a-z0-9]/g, "");
   const stateLamp = state.lamps.find((lamp) => {
     const name = String(lamp.name ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -575,12 +483,7 @@ function resolveLampKey(value) {
     return name === normalized || alias === normalized;
   });
   if (stateLamp) return stateLamp.alias || stateLamp.name || String(stateLamp.id);
-  const lamp = LAMP_DEFINITIONS.find((definition) => {
-    const name = definition.name.toLowerCase().replace(/[^a-z0-9]/g, "");
-    const alias = String(definition.alias ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
-    return name === normalized || alias === normalized;
-  });
-  return lamp?.alias ?? raw.replace(/\s+/g, "");
+  return raw.replace(/\s+/g, "");
 }
 
 function findLampByKey(value) {
@@ -648,7 +551,7 @@ function renderMappingSummaryTable(mappings = [], rooms = []) {
               <td>${escapeHtml(m.role || "-")}</td>
               <td><span class="mapping-node-id" style="--node-color: ${getNodeColor(m.node_id)}; --node-text: ${getNodeTextColor(m.node_id)}">N${m.node_id}</span></td>
               <td>${m.pin ?? "-"}</td>
-              <td class="mapping-group-text">${groups[m.group_id] || `G${m.group_id}`}</td>
+              <td class="mapping-group-text">${groupLabel(m.group_id)}</td>
             </tr>
           `).join("")}
         </tbody>
@@ -758,24 +661,37 @@ function updateLampStatusGrid() {
 }
 
 function applyBackendState(data = {}, options = {}) {
-  if (data.connection) state.connection = data.connection;
+  const previousLampProfile = state.lampProfile;
+  const previousLampIds = state.lamps.map((lamp) => String(lamp.id)).join(",");
+  if (Object.prototype.hasOwnProperty.call(data, "connection")) state.connection = data.connection;
   if (data.database) {
-    state.pbStatus = data.database.status || data.database.mode || state.pbStatus;
-    state.pbMessage = data.database.message || state.pbMessage;
+    state.pbStatus = data.database.status || data.database.mode || "error";
+    state.pbMessage = data.database.message || "";
   }
   if (!options.liveOnly) {
     if (Array.isArray(data.rooms)) state.rooms = data.rooms;
-    if (data.selectedRoomId) state.selectedRoomId = data.selectedRoomId;
-    if (data.brokerUrl) state.brokerUrl = normalizeBrokerUrl(data.brokerUrl);
+    if (Object.prototype.hasOwnProperty.call(data, "selectedRoomId")) state.selectedRoomId = data.selectedRoomId || "";
+    if (Object.prototype.hasOwnProperty.call(data, "brokerUrl")) state.brokerUrl = normalizeBrokerUrl(data.brokerUrl);
     if (Array.isArray(data.rf)) state.rf = data.rf;
   }
-  // Always update lamps from backend (both foreground and background sync)
-  // Use mergeBackendLampsIntoState to preserve optimistic updates
+  // Profil unit (1BR / 2BR) & grup aktif - harus diupdate sebelum daftar lampu
+  // supaya katalog yang dipakai sesuai room yang sedang dipilih.
+  if (Object.prototype.hasOwnProperty.call(data, "lampProfile")) {
+    const profile = data.lampProfile ? normalizeProfileId(data.lampProfile) : "";
+    if (profile !== state.lampProfile) {
+      state.lampProfile = profile;
+      if (profile) addLog("catalog", "Lamp catalog profile", profile);
+    }
+  }
+  if (Array.isArray(data.lampGroups)) state.lampGroups = data.lampGroups;
+
+  // An empty catalog from the backend clears the previous room's catalog.
   if (Array.isArray(data.lamps)) {
     const hadLamps = state.lamps.length > 0;
     mergeBackendLampsIntoState(data.lamps);
+    const lampCatalogChanged = previousLampIds !== state.lamps.map((lamp) => String(lamp.id)).join(",");
     // Update UI immediately if lamps were updated
-    if (hadLamps) updateLampStatusGrid();
+    if (hadLamps && !lampCatalogChanged) updateLampStatusGrid();
   }
 
   // Also merge roomLampStates for more real-time updates (per-room lamp states)
@@ -802,15 +718,20 @@ function applyBackendState(data = {}, options = {}) {
   if (Array.isArray(data.gateways)) state.gateways = data.gateways;
   if (Array.isArray(data.logs)) state.logs = data.logs;
   if (data.commandAcks) state.commandAcks = data.commandAcks;
-  if (data.lastHeartbeat) state.lastHeartbeat = data.lastHeartbeat;
-  if (data.lastOtaStatus) state.lastOtaStatus = data.lastOtaStatus;
-  if (data.nextionOtaStatus) state.nextionOtaStatus = data.nextionOtaStatus;
-  if (data.lastGatewayStatus) state.lastGatewayStatus = data.lastGatewayStatus;
-  if (data.lastMappingResponse) applyMappingResponse(data.lastMappingResponse);
-  if (data.roomPresence) state.roomPresence = data.roomPresence;
-  if (data.roomLampStates) state.roomLampStates = data.roomLampStates;
-  if (data.landing) state.landingContent = normalizeLandingContent(data.landing);
-  if (data.electricityRooms) state.electricityRooms = normalizeElectricityRooms(data.electricityRooms);
+  if (Object.prototype.hasOwnProperty.call(data, "lastHeartbeat")) state.lastHeartbeat = data.lastHeartbeat;
+  if (Object.prototype.hasOwnProperty.call(data, "lastOtaStatus")) state.lastOtaStatus = data.lastOtaStatus;
+  if (Object.prototype.hasOwnProperty.call(data, "nextionOtaStatus")) state.nextionOtaStatus = data.nextionOtaStatus;
+  if (Object.prototype.hasOwnProperty.call(data, "lastGatewayStatus")) state.lastGatewayStatus = data.lastGatewayStatus;
+  if (Object.prototype.hasOwnProperty.call(data, "lastMappingResponse")) {
+    state.lastMappingResponse = data.lastMappingResponse;
+    if (data.lastMappingResponse) applyMappingResponse(data.lastMappingResponse);
+  }
+  if (Object.prototype.hasOwnProperty.call(data, "roomPresence")) state.roomPresence = data.roomPresence || {};
+  if (Object.prototype.hasOwnProperty.call(data, "roomLampStates")) state.roomLampStates = data.roomLampStates || {};
+  if (Object.prototype.hasOwnProperty.call(data, "landing")) {
+    state.landingContent = data.landing ? normalizeLandingContent(data.landing) : null;
+  }
+  if (Array.isArray(data.electricityRooms)) state.electricityRooms = normalizeElectricityRooms(data.electricityRooms);
   if (Array.isArray(data.lampMappings)) state.lampMappings = data.lampMappings;
   if (Array.isArray(data.allLampMappings)) state.allLampMappings = data.allLampMappings;
   if (data.mqttStats) {
@@ -820,6 +741,9 @@ function applyBackendState(data = {}, options = {}) {
     };
   }
   saveState();
+  const lampProfileChanged = previousLampProfile !== state.lampProfile;
+  const lampIdsChanged = previousLampIds !== state.lamps.map((lamp) => String(lamp.id)).join(",");
+  if (state.view === "dashboard" && (lampProfileChanged || lampIdsChanged)) render();
 }
 
 function applyMappingResponse(response) {
@@ -1016,7 +940,30 @@ async function syncStateFromBackend(options = {}) {
       navigateTo("login");
       return;
     }
+    state.rooms = [];
+    state.dbRooms = [];
+    state.gateways = [];
+    state.lamps = [];
+    state.lampGroups = [];
+    state.lampProfile = "";
+    state.roomPresence = {};
+    state.roomLampStates = {};
+    state.lampMappings = [];
+    state.allLampMappings = [];
+    state.lastHeartbeat = null;
+    state.lastOtaStatus = null;
+    state.nextionOtaStatus = null;
+    state.lastGatewayStatus = null;
+    state.lastMappingResponse = null;
+    state.logs = [];
+    state.landingContent = null;
+    state.electricityRooms = [];
+    state.selectedRoomId = "";
+    state.brokerUrl = "";
+    state.pbStatus = "error";
+    state.pbMessage = error.message;
     addLog("backend-error", "Gagal sinkron backend", error.message);
+    render();
   } finally {
     backendSyncInFlight = false;
   }
@@ -1267,12 +1214,17 @@ async function loadCurrentUser() {
 async function loadLandingContent() {
   try {
     const result = await apiRequest(`/landing?t=${Date.now()}`, { auth: false, cache: "no-store" });
-    state.landingContent = normalizeLandingContent(result.landing);
+    if (!Object.prototype.hasOwnProperty.call(result, "landing")) throw new Error("Respons konten landing dari backend tidak valid.");
+    state.landingContent = result.landing ? normalizeLandingContent(result.landing) : null;
+    state.landingLoadError = "";
     saveState();
     if (state.view === "landing") render();
     return state.landingContent;
   } catch (error) {
+    state.landingContent = null;
+    state.landingLoadError = error.message;
     addLog("landing-error", "Gagal memuat konten landing", error.message);
+    if (state.view === "landing") render();
     return null;
   }
 }
@@ -1280,14 +1232,226 @@ async function loadLandingContent() {
 async function loadElectricityRooms() {
   try {
     const result = await apiRequest(`/electricity?t=${Date.now()}`, { auth: false, cache: "no-store" });
+    if (!Array.isArray(result.electricityRooms)) throw new Error("Respons database electricity dari backend tidak valid.");
     state.electricityRooms = normalizeElectricityRooms(result.electricityRooms);
+    state.electricityLoadError = "";
     saveState();
     if (["electricity", "electricity-admin"].includes(state.view)) render();
     return state.electricityRooms;
   } catch (error) {
+    state.electricityRooms = [];
+    state.electricityLoadError = error.message;
     addLog("electricity-error", "Gagal memuat database electricity", error.message);
     saveState();
+    if (["electricity", "electricity-admin"].includes(state.view)) render();
     return state.electricityRooms;
+  }
+}
+
+// ========== Bot Engineering ==========
+
+let botPollTimer = null;
+
+async function loadBotInbox(options = {}) {
+  const { silent = false } = options;
+  state.botInbox.busy = true;
+  if (!silent) render();
+  try {
+    const params = new URLSearchParams();
+    if (state.botInbox.type) params.set("type", state.botInbox.type);
+    if (state.botInbox.status) params.set("status", state.botInbox.status);
+    params.set("limit", "500");
+    params.set("t", String(Date.now()));
+    const result = await apiRequest(`/bot/incoming?${params.toString()}`, { auth: false, cache: "no-store" });
+    if (!Array.isArray(result.tickets)) throw new Error("Respons ticket bot dari backend tidak valid.");
+    state.botInbox.tickets = result.tickets;
+    state.botInbox.stats = result.stats || { total: 0, byStatus: {}, byType: {}, open: 0 };
+    state.botInbox.updatedAt = result.updated_at || "";
+    state.botInbox.error = "";
+  } catch (error) {
+    state.botInbox.tickets = [];
+    state.botInbox.stats = { total: 0, byStatus: {}, byType: {}, open: 0 };
+    state.botInbox.updatedAt = "";
+    state.botInbox.error = error.message;
+  } finally {
+    state.botInbox.busy = false;
+    if (state.view === "bot-inbox") render();
+  }
+}
+
+async function loadBotData(options = {}) {
+  const { silent = false } = options;
+  if (!silent) {
+    state.bot.busy = true;
+    render();
+  }
+  try {
+    const results = await Promise.allSettled([
+      apiRequest("/bot/status", { cache: "no-store" }),
+      apiRequest("/bot/tickets", { cache: "no-store" }),
+      apiRequest("/bot/logs?limit=200", { cache: "no-store" }),
+      apiRequest("/bot/settings", { cache: "no-store" }),
+    ]);
+    const errors = [];
+    const [status, tickets, logs, settings] = results;
+    if (status.status === "fulfilled") {
+      state.bot.status = status.value;
+    } else {
+      state.bot.status = { ...defaultState.bot.status, last_error: status.reason.message };
+      errors.push(status.reason.message);
+    }
+    if (tickets.status === "fulfilled" && Array.isArray(tickets.value.tickets)) {
+      state.bot.tickets = tickets.value.tickets;
+      state.bot.stats = tickets.value.stats || { total: 0, byStatus: {}, byType: {}, byPic: {}, byPriority: {}, todayCreated: 0, todayClosed: 0, open: 0 };
+    } else {
+      state.bot.tickets = [];
+      state.bot.stats = { total: 0, byStatus: {}, byType: {}, byPic: {}, byPriority: {}, todayCreated: 0, todayClosed: 0, open: 0 };
+      errors.push(tickets.status === "rejected" ? tickets.reason.message : "Respons ticket bot dari backend tidak valid.");
+    }
+    if (logs.status === "fulfilled" && Array.isArray(logs.value.logs)) {
+      state.bot.logs = logs.value.logs;
+    } else {
+      state.bot.logs = [];
+      errors.push(logs.status === "rejected" ? logs.reason.message : "Respons log bot dari backend tidak valid.");
+    }
+    if (settings.status === "fulfilled" && settings.value.settings && typeof settings.value.settings === "object") {
+      state.bot.settings = settings.value.settings;
+    } else {
+      state.bot.settings = {};
+      errors.push(settings.status === "rejected" ? settings.reason.message : "Respons pengaturan bot dari backend tidak valid.");
+    }
+    state.bot.error = errors.join(" · ");
+  } finally {
+    state.bot.busy = false;
+    if (state.view === "bot") render();
+  }
+}
+
+async function runBotSessionAction(action) {
+  state.bot.busy = true;
+  state.bot.error = "";
+  state.bot.notice = "";
+  render();
+  try {
+    const result = await apiRequest(`/bot/session/${action}`, { method: "POST", body: JSON.stringify({}) });
+    state.bot.status = { ...state.bot.status, ...result };
+    state.bot.notice = `Aksi "${action}" selesai.`;
+    addLog("bot", `Sesi bot: ${action}`, result?.state || "");
+  } catch (error) {
+    state.bot.error = error.message;
+  } finally {
+    state.bot.busy = false;
+    render();
+    await loadBotData({ silent: true });
+  }
+}
+
+async function saveBotTicket(ticketId) {
+  const statusSelect = document.querySelector(`[data-bot-ticket-status="${CSS.escape(ticketId)}"]`);
+  const picInput = document.querySelector(`[data-bot-ticket-pic="${CSS.escape(ticketId)}"]`);
+  if (!statusSelect && !picInput) return;
+  const nextStatus = statusSelect ? statusSelect.value : "";
+  const nextPic = picInput ? picInput.value : "";
+  state.bot.busy = true;
+  state.bot.error = "";
+  state.bot.notice = "";
+  render();
+  try {
+    if (statusSelect) {
+      await apiRequest(`/bot/tickets/${encodeURIComponent(ticketId)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: nextStatus }),
+      });
+    }
+    if (picInput) {
+      await apiRequest(`/bot/tickets/${encodeURIComponent(ticketId)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ pic: nextPic }),
+      });
+    }
+    state.bot.notice = `Ticket ${ticketId} diperbarui.`;
+    addLog("bot", "Ticket bot diperbarui", ticketId);
+  } catch (error) {
+    state.bot.error = error.message;
+  } finally {
+    state.bot.busy = false;
+    render();
+    await loadBotData({ silent: true });
+  }
+}
+
+async function saveBotSettingsFromForm(form) {
+  const read = (key, fallback = "") => {
+    const field = form.querySelector(`[data-bot-setting="${key}"]`);
+    if (!field) return fallback;
+    if (field.type === "checkbox") return field.checked;
+    return field.value;
+  };
+  const settings = {
+    enabled: read("enabled", true),
+    groupOnly: read("groupOnly", true),
+    mentionSender: read("mentionSender", true),
+    autoReplyEnabled: read("autoReplyEnabled", true),
+    dailySummaryEnabled: read("dailySummaryEnabled", true),
+    prefix: String(read("prefix", "#")),
+    reportGroupId: String(read("reportGroupId", "")),
+    dailySummaryHour: Number(read("dailySummaryHour", 18)),
+    dailySummaryMinute: Number(read("dailySummaryMinute", 0)),
+    autoReplyText: String(read("autoReplyText", "")),
+    dedupeRetentionDays: Number(read("dedupeRetentionDays", 30)),
+  };
+  state.bot.busy = true;
+  state.bot.error = "";
+  state.bot.notice = "";
+  render();
+  try {
+    const result = await apiRequest("/bot/settings", { method: "PUT", body: JSON.stringify({ settings }) });
+    state.bot.settings = result.settings || settings;
+    state.bot.notice = "Pengaturan bot disimpan.";
+    addLog("bot", "Pengaturan bot disimpan", "");
+  } catch (error) {
+    state.bot.error = error.message;
+  } finally {
+    state.bot.busy = false;
+    render();
+  }
+}
+
+async function sendBotMessageFromForm(form) {
+  const data = Object.fromEntries(new FormData(form));
+  state.bot.sendForm = { chatId: String(data.chatId || ""), text: String(data.text || "") };
+  state.bot.busy = true;
+  state.bot.error = "";
+  state.bot.notice = "";
+  render();
+  try {
+    await apiRequest("/bot/send", {
+      method: "POST",
+      body: JSON.stringify({ chatId: state.bot.sendForm.chatId, text: state.bot.sendForm.text }),
+    });
+    state.bot.notice = "Pesan berhasil dikirim.";
+    state.bot.sendForm = { chatId: state.bot.sendForm.chatId, text: "" };
+    addLog("bot", "Pesan manual dikirim", state.bot.sendForm.chatId);
+  } catch (error) {
+    state.bot.error = error.message;
+  } finally {
+    state.bot.busy = false;
+    render();
+  }
+}
+
+function startBotPolling() {
+  stopBotPolling();
+  botPollTimer = setInterval(() => {
+    if (state.view !== "bot") return;
+    loadBotData({ silent: true });
+  }, 10000);
+}
+
+function stopBotPolling() {
+  if (botPollTimer) {
+    clearInterval(botPollTimer);
+    botPollTimer = null;
   }
 }
 
@@ -1372,12 +1536,15 @@ async function deleteLampMapping(id) {
 async function loadTusDatabase() {
   try {
     const result = await apiRequest(`/tus-database?t=${Date.now()}`, { auth: false, cache: "no-store" });
-    if (Array.isArray(result.workbooks)) {
-      tusWorkbooks = result.workbooks;
-      if (state.view === "tus-database") render();
-    }
+    if (!Array.isArray(result.workbooks)) throw new Error("Respons Database TUS dari backend tidak valid.");
+    tusWorkbooks = result.workbooks;
+    tusLoadError = "";
+    if (state.view === "tus-database") render();
   } catch (error) {
+    tusWorkbooks = [];
+    tusLoadError = error.message;
     addLog("tus-error", "Gagal memuat Database TUS", error.message);
+    if (state.view === "tus-database") render();
   }
 }
 
@@ -1387,12 +1554,14 @@ async function saveTusDatabase() {
     method: "PUT",
     body: JSON.stringify({ workbooks: tusWorkbooks }),
   });
-  tusWorkbooks = result.workbooks || tusWorkbooks;
+  if (!Array.isArray(result.workbooks)) throw new Error("Respons Database TUS dari backend tidak valid.");
+  tusWorkbooks = result.workbooks;
   addLog("tus", "Database TUS disimpan", result.updated_at || "");
 }
 
 function updateTusSheetRows(updater) {
   const workbook = activeTusWorkbook();
+  if (!workbook) return;
   const sheet = activeTusSheet(workbook);
   tusWorkbooks = tusWorkbooks.map((item) => item.id !== workbook.id ? item : {
     ...item,
@@ -1403,6 +1572,7 @@ function updateTusSheetRows(updater) {
 async function saveTusRowFromForm(form) {
   if (!isAdmin()) return;
   const workbook = activeTusWorkbook();
+  if (!workbook) return;
   const sheet = activeTusSheet(workbook);
   const data = Object.fromEntries(new FormData(form));
   const rowIndex = data.row_index === "new" ? -1 : Number(data.row_index);
@@ -1433,7 +1603,7 @@ async function deleteTusRow(rowIndex) {
 async function saveLandingContentFromForm(form) {
   if (!isAdmin()) return;
   const data = Object.fromEntries(new FormData(form));
-  const current = normalizeLandingContent(state.landingContent);
+  const current = landingEditorContent(state.landingContent);
   const slides = await Promise.all(current.slides.map(async (slide, index) => {
     const file = form.elements[`slide_${index}_image_file`]?.files?.[0];
     return {
@@ -1601,10 +1771,11 @@ async function updateRoomFromForm() {
   const slug = roomSlug(data.room_name);
   const roomId = data.room_id || currentRoom.room_id || slug;
   const baseTopic = `wrart/${roomId.toLowerCase()}`;
+  const unitType = String(data.unit_type || currentRoom.unit_type || "").trim().toUpperCase();
   const room = {
     ...currentRoom,
-    site_id: "wrart",
-    floor_id: "wrart",
+    site_id: String(data.site_id || "").trim(),
+    floor_id: String(data.floor_id || "").trim(),
     room_id: roomId,
     room_name: data.room_name,
     room_slug: slug,
@@ -1612,8 +1783,9 @@ async function updateRoomFromForm() {
     gateway_topic: `${baseTopic}/cmd/gateway`,
     aes_key: data.aes_key,
     broker_url: data.broker_url,
-    lamp_count: Number(data.lamp_count),
-    group_count: Number(data.group_count),
+    unit_type: unitType,
+    lamp_count: Number(data.lamp_count || 0),
+    group_count: Number(data.group_count || 0),
   };
   state.brokerUrl = room.broker_url;
   state.rooms = state.rooms.map((item) => (item.id === room.id ? room : item));
@@ -1640,6 +1812,7 @@ async function saveRoomToBackend(room = activeRoom()) {
         base_topic: room.base_topic,
         aes_key: room.aes_key,
         broker_url: room.broker_url,
+        unit_type: room.unit_type,
         lamp_count: room.lamp_count,
         group_count: room.group_count,
       }),
@@ -1647,7 +1820,8 @@ async function saveRoomToBackend(room = activeRoom()) {
     state.pbStatus = "synced";
     addLog("backend", "Room saved to backend", room.room_name);
   } catch (error) {
-    state.pbStatus = "local";
+    state.pbStatus = "error";
+    state.pbMessage = error.message;
     addLog("error", "Backend save failed", error.message);
   }
   saveState();
@@ -1665,9 +1839,9 @@ async function loadRoomsFromPocketBase() {
     dbRoomOriginal = [];
     dbRoomSearchQuery = "";
 
-    // Only load local room database from rooms.json
     const dbResult = await apiRequest("/rooms");
-    state.dbRooms = (dbResult.rooms || []).sort((a, b) =>
+    if (!Array.isArray(dbResult.rooms)) throw new Error("Respons database Room dari backend tidak valid.");
+    state.dbRooms = dbResult.rooms.sort((a, b) =>
       String(a.room_name || "").localeCompare(String(b.room_name || ""), undefined, { numeric: true })
     );
     dbRoomLoaded = true;
@@ -1675,7 +1849,10 @@ async function loadRoomsFromPocketBase() {
     addLog("backend", `Room database loaded: ${state.dbRooms.length} rooms`);
     render();
   } catch (error) {
-    state.pbStatus = "local";
+    state.dbRooms = [];
+    dbRoomLoaded = true;
+    state.pbStatus = "error";
+    state.pbMessage = error.message;
     addLog("error", "Failed to load room database", error.message);
     render();
   }
@@ -1685,10 +1862,12 @@ async function loadUsers() {
   if (!isAdmin()) return;
   try {
     const result = await apiRequest("/users");
-    state.users = result.users || [];
+    if (!Array.isArray(result.users)) throw new Error("Respons daftar akun dari backend tidak valid.");
+    state.users = result.users;
     saveState();
     render();
   } catch (error) {
+    state.users = [];
     addLog("user-error", "Gagal memuat akun", error.message);
     render();
   }
@@ -1705,6 +1884,7 @@ function openRoomModal(room = null) {
   const nameInput = document.getElementById("room-name");
   const shortInput = document.getElementById("room-short");
   const meterIdInput = document.getElementById("room-meter-id");
+  const unitTypeInput = document.getElementById("room-unit-type");
 
   if (room) {
     title.textContent = "Edit Room";
@@ -1712,12 +1892,14 @@ function openRoomModal(room = null) {
     nameInput.value = room.room_name || "";
     shortInput.value = room.room_short || "";
     meterIdInput.value = room.meter_id || "";
+    unitTypeInput.value = String(room.unit_type || "").toUpperCase().replace(/\s+/g, "");
   } else {
     title.textContent = "Tambah Room";
     originalName.value = "";
     nameInput.value = "";
     shortInput.value = "";
     meterIdInput.value = "";
+    unitTypeInput.value = "";
   }
 
   modal.classList.remove("hidden");
@@ -1740,6 +1922,7 @@ async function saveRoomFromModal() {
   const roomName = document.getElementById("room-name").value.trim();
   const roomShort = document.getElementById("room-short").value.trim();
   const meterId = document.getElementById("room-meter-id").value.trim();
+  const unitType = document.getElementById("room-unit-type").value;
 
   if (!roomName) {
     addLog("error", "Nama room wajib diisi");
@@ -1753,6 +1936,7 @@ async function saveRoomFromModal() {
     room_name: roomName,
     room_short: roomShort,
     meter_id: meterId,
+    unit_type: unitType,
   };
 
   try {
@@ -2384,6 +2568,7 @@ function renderLanding() {
               <a class="nav-link" href="#schedule">Jadwal</a>
               <button class="nav-link" data-view="electricity">Electricity</button>
               <button class="nav-link" data-view="tus-database">Database</button>
+              <button class="nav-link" data-view="bot-inbox">Data Masuk</button>
             </div>
             <button class="btn-primary btn-sm" data-login>${icon("login")}Login</button>
           </div>
@@ -2398,6 +2583,7 @@ function renderLanding() {
             <a class="side-link" href="#schedule">Jadwal</a>
             <button class="side-link" data-view="electricity">Electricity</button>
             <button class="side-link" data-view="tus-database">Database</button>
+            <button class="side-link" data-view="bot-inbox">Data Masuk</button>
             <div class="mt-4">${dashboardButton}</div>
         </div>
       </nav>
@@ -2416,6 +2602,11 @@ function renderLanding() {
           ${landing.slides.map((_, index) => `<span class="dot" data-slide="${index}"></span>`).join("")}
         </div>
       </section>
+      ${state.landingLoadError
+        ? `<div class="empty-state">${icon("error")}Gagal memuat konten PocketBase: ${escapeHtml(state.landingLoadError)}</div>`
+        : !state.landingContent
+          ? `<div class="empty-state">${icon("search_off")}Belum ada konten landing di PocketBase.</div>`
+          : ""}
 
       <!-- Schedule Section -->
       <section id="schedule" class="landing-section landing-schedule">
@@ -2465,6 +2656,13 @@ function renderElectricity() {
 
 function renderTusWorkspace(adminMode = false) {
   const workbook = activeTusWorkbook();
+  if (!workbook) {
+    return `
+      <section class="tus-workspace">
+        <div class="empty-state">${icon(tusLoadError ? "error" : "search_off")}${escapeHtml(tusLoadError || "Belum ada database TUS di PocketBase.")}</div>
+      </section>
+    `;
+  }
   const sheet = activeTusSheet(workbook);
   const rows = filterTusRows(sheet);
   const sheetRows = sheet.rows.length;
@@ -2678,6 +2876,14 @@ function renderTusAdmin() {
     renderTusWorkspace(true),
     "Database TUS",
     "Tambah, edit, hapus, dan simpan data TUS yang tampil pada halaman publik.",
+  );
+}
+
+function renderBotAdmin() {
+  return renderShell(
+    renderBotPage({ state, ui: { brandLogo, escapeHtml, icon, chip } }),
+    "Bot Engineering",
+    "Kontrol & konfigurasi bot WhatsApp Engineering (whatsapp-web.js).",
   );
 }
 
@@ -2950,7 +3156,7 @@ function renderElectricityAdmin() {
     );
   }
   const rooms = normalizeElectricityRooms(state.electricityRooms)
-    .sort((a, b) => electricityPositionScore(a) - electricityPositionScore(b));
+    .sort(compareElectricityRooms);
   const pageSize = 5;
   const totalPages = Math.max(1, Math.ceil(rooms.length / pageSize));
   const currentPage = Math.min(Math.max(Number(state.electricityAdminPage || 1), 1), totalPages);
@@ -3031,18 +3237,19 @@ function updateRoomTable() {
           <td>${startIdx + idx + 1}</td>
           <td class="room-name-cell"><strong>${room.room_name}</strong></td>
           <td><code>${room.room_short || "-"}</code></td>
+          <td>${renderUnitTypeBadge(room)}</td>
           <td><code>${room.meter_id || "-"}</code></td>
           <td><code class="aes-display">${room.aes_key || "-"}</code></td>
           <td class="action-cell">
             <button class="icon-btn small" type="button" data-action="copy-aes" data-aes="${room.aes_key || ""}" title="Copy AES">${icon("content_copy")}</button>
             <button class="icon-btn small" type="button" data-action="regenerate-aes" data-room-name="${room.room_name}" title="Regen AES">${icon("refresh")}</button>
-            ${admin ? `<button class="icon-btn small" type="button" data-action="edit-room" data-room-name="${room.room_name}" data-room-short="${room.room_short || ""}" data-meter-id="${room.meter_id || ""}" data-aes-key="${room.aes_key || ""}" title="Edit">${icon("edit")}</button>` : ""}
+            ${admin ? `<button class="icon-btn small" type="button" data-action="edit-room" data-room-name="${room.room_name}" data-room-short="${room.room_short || ""}" data-meter-id="${room.meter_id || ""}" data-unit-type="${room.unit_type || ""}" data-aes-key="${room.aes_key || ""}" title="Edit">${icon("edit")}</button>` : ""}
             ${admin ? `<button class="icon-btn small danger" type="button" data-action="delete-room" data-room-name="${room.room_name}" title="Hapus">${icon("delete")}</button>` : ""}
           </td>
         </tr>
       `).join("");
     } else {
-      tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">Tidak ada room.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">Tidak ada room.</td></tr>`;
     }
   }
 
@@ -3061,6 +3268,16 @@ function updateRoomTable() {
       pagination.innerHTML = "";
     }
   }
+}
+
+// Badge metadata katalog yang memang tersimpan pada record room.
+function renderUnitTypeBadge(room = {}) {
+  const unitType = String(room.unit_type || "").toUpperCase().replace(/\s+/g, "");
+  const lampCount = Number(room.lamp_count ?? 0);
+  const groupCount = Number(room.group_count ?? 0);
+  const tone = unitType === "1BR" ? "chip-ok" : unitType === "PENTHOUSE" ? "chip-warn" : "chip-neutral";
+  const label = unitType || "Tipe belum diatur";
+  return `<span class="chip ${tone}" title="${lampCount} lampu / ${groupCount} grup">${escapeHtml(label)}</span>`;
 }
 
 function renderRoomDatabase() {
@@ -3117,6 +3334,7 @@ function renderRoomDatabase() {
                 <th>No</th>
                 <th>Room</th>
                 <th>Room Short</th>
+                <th>Tipe Unit</th>
                 <th>Meter ID</th>
                 <th>AES Key</th>
                 <th>Aksi</th>
@@ -3130,17 +3348,18 @@ function renderRoomDatabase() {
                       <td>${startIdx + idx + 1}</td>
                       <td class="room-name-cell"><strong>${room.room_name}</strong></td>
                       <td><code>${room.room_short || "-"}</code></td>
+                      <td>${renderUnitTypeBadge(room)}</td>
                       <td><code>${room.meter_id || "-"}</code></td>
                       <td><code class="aes-display">${room.aes_key || "-"}</code></td>
                       <td class="action-cell">
                         <button class="icon-btn small" type="button" data-action="copy-aes" data-aes="${room.aes_key || ""}" title="Copy AES">${icon("content_copy")}</button>
                         <button class="icon-btn small" type="button" data-action="regenerate-aes" data-room-name="${room.room_name}" title="Regen AES">${icon("refresh")}</button>
-                        ${admin ? `<button class="icon-btn small" type="button" data-action="edit-room" data-room-name="${room.room_name}" data-room-short="${room.room_short || ""}" data-meter-id="${room.meter_id || ""}" data-aes-key="${room.aes_key || ""}" title="Edit">${icon("edit")}</button>` : ""}
+                        ${admin ? `<button class="icon-btn small" type="button" data-action="edit-room" data-room-name="${room.room_name}" data-room-short="${room.room_short || ""}" data-meter-id="${room.meter_id || ""}" data-unit-type="${room.unit_type || ""}" data-aes-key="${room.aes_key || ""}" title="Edit">${icon("edit")}</button>` : ""}
                         ${admin ? `<button class="icon-btn small danger" type="button" data-action="delete-room" data-room-name="${room.room_name}" title="Hapus">${icon("delete")}</button>` : ""}
                       </td>
                     </tr>
                   `).join("")
-                  : `<tr><td colspan="6" class="empty-cell">Tidak ada room.</td></tr>`
+                  : `<tr><td colspan="7" class="empty-cell">Tidak ada room.</td></tr>`
               }
             </tbody>
           </table>
@@ -3175,6 +3394,12 @@ function renderRoomDatabase() {
             </label>
             <label class="field-label">Meter ID
               <input class="input" type="text" id="room-meter-id" placeholder="Contoh: 86271241761">
+            </label>
+            <label class="field-label">Tipe Unit
+              <select class="input" id="room-unit-type">
+                <option value="">Pilih tipe unit</option>
+                ${["1BR", "2BR", "PENTHOUSE"].map((unitType) => `<option value="${unitType}">${unitType}</option>`).join("")}
+              </select>
             </label>
             <p class="helper-text">AES Key akan di-generate otomatis (32 karakter hex)</p>
             <div class="modal-actions">
@@ -4289,6 +4514,7 @@ function renderShell(content, title, subtitle) {
     ["electricity-admin", "bolt", "Electricity DB"],
     ...(isAdmin() ? [["tus-admin", "edit_note", "Edit Database TUS"]] : []),
     ["ota", "system_update_alt", "OTA Update"],
+    ["bot", "smart_toy", "Bot Engineering"],
     ...(isAdmin() ? [["accounts", "manage_accounts", "Accounts"], ["landing-content", "web_asset", "Landing Content"]] : []),
     ["logs", "receipt_long", "Logs"],
   ];
@@ -4661,7 +4887,7 @@ function renderDashboard() {
                   <span class="lamp-dot"></span>
                   <div>
                     <h3>${lamp.name}</h3>
-                    <p>${groups[lamp.group] ?? "No Group"}</p>
+                    <p>${groupLabel(lamp.group)}</p>
                   </div>
                   ${chip(lamp.value > 0 ? "ON" : "OFF", lamp.value > 0 ? "ok" : "neutral")}
                 </article>`,
@@ -4676,7 +4902,7 @@ function renderDashboard() {
           <div class="panel">
             <div class="panel-head"><div><p class="label">Group Zones</p><h2>Room Zones</h2></div></div>
             <div class="space-y-2 text-sm">
-              ${groups
+              ${activeGroups()
                 .map(
                   (group, id) => `
                   <div class="group-row">
@@ -4708,7 +4934,7 @@ function renderDashboard() {
               ${numberStepper("Channel Node", "pin", mapping.pin ?? 0, 0, 64)}
               <label class="field-label">Group Lampu
                 <select class="input" name="group">
-                  ${groups.map((group, id) => `<option value="${id}" ${Number(mapping.group ?? 0) === id ? "selected" : ""}>${group}</option>`).join("")}
+                  ${activeGroups().map((group, id) => `<option value="${id}" ${Number(mapping.group ?? 0) === id ? "selected" : ""}>${group}</option>`).join("")}
                 </select>
               </label>
               <div class="form-actions">
@@ -4785,12 +5011,22 @@ function renderSettings() {
         <section class="panel xl:col-span-4">
           <div class="panel-head"><div><p class="label">Room</p><h2>Identity</h2></div></div>
           <div class="space-y-4">
-            <label class="field-label">Site ID<input class="input" name="site_id" value="${room.site_id || "site-a"}" placeholder="hotel-a"></label>
-            <label class="field-label">Floor ID<input class="input" name="floor_id" value="${room.floor_id || "floor-01"}" placeholder="floor-03"></label>
-            <label class="field-label">Room ID<input class="input" name="room_id" value="${room.room_id || room.room_slug}" placeholder="room-301"></label>
+            <label class="field-label">Site ID<input class="input" name="site_id" value="${room.site_id || ""}" placeholder="hotel-a"></label>
+            <label class="field-label">Floor ID<input class="input" name="floor_id" value="${room.floor_id || ""}" placeholder="floor-03"></label>
+            <label class="field-label">Room ID<input class="input" name="room_id" value="${room.room_id || ""}" placeholder="room-301"></label>
             <label class="field-label">Room Name<input class="input" name="room_name" value="${room.room_name}"></label>
-            <label class="field-label">Lamp Count<input class="input" name="lamp_count" type="number" min="1" max="64" value="${room.lamp_count}"></label>
-            <label class="field-label">Group Count<input class="input" name="group_count" type="number" min="1" max="16" value="${room.group_count}"></label>
+            <label class="field-label">Unit Type
+              <select class="input" name="unit_type" data-unit-type-select>
+                <option value="" ${room.unit_type ? "" : "selected"}>Pilih tipe unit</option>
+                ${["1BR", "2BR", "PENTHOUSE"].map((option) => {
+                  const current = String(room.unit_type || "").toUpperCase().replace(/\s+/g, "");
+                  return `<option value="${option}" ${current === option ? "selected" : ""}>${option}</option>`;
+                }).join("")}
+              </select>
+            </label>
+            <label class="field-label">Lamp Count<input class="input" name="lamp_count" type="number" min="0" max="64" value="${room.lamp_count}"></label>
+            <label class="field-label">Group Count<input class="input" name="group_count" type="number" min="0" max="16" value="${room.group_count}"></label>
+            <p class="helper-text">Katalog lampu dan grup diambil dari data gateway yang tersimpan di PocketBase.</p>
           </div>
         </section>
         <section class="panel xl:col-span-4">
@@ -4832,7 +5068,7 @@ function renderLandingContentAdmin() {
       "Kelola tampilan publik engineeringTus.",
     );
   }
-  const landing = normalizeLandingContent(state.landingContent);
+  const landing = landingEditorContent(state.landingContent);
   return renderShell(
     `
       <form class="landing-admin-form" data-landing-content-form>
@@ -4888,7 +5124,7 @@ function renderLandingContentAdmin() {
             <div class="control-form">
               <input type="hidden" name="team_image" value="${escapeHtml(landing.teamImage)}">
               <label class="field-label">Backup Gambar Section<input class="input" type="file" name="team_image_file" accept="image/*"></label>
-              <p class="helper-text">Gambar ini disimpan sebagai fallback, sedangkan tampilan utama memakai gambar masing-masing line.</p>
+              <p class="helper-text">Gambar untuk section ini; kartu memakai gambar line masing-masing bila tersedia.</p>
             </div>
           </div>
           <div class="landing-admin-grid">
@@ -4937,7 +5173,7 @@ function lampStepper(scope, selectedKey) {
       <button class="icon-btn" type="button" data-lamp-step-minus="${scope}">${icon("remove")}</button>
       <div class="lamp-stepper-display">
         <strong>${selectedLamp?.name ?? "No Lamp"}</strong>
-        <span>${groups[selectedLamp?.group] ?? "No Group"}</span>
+        <span>${groupLabel(selectedLamp?.group)}</span>
       </div>
       <button class="icon-btn primary" type="button" data-lamp-step-plus="${scope}">${icon("add")}</button>
       <input type="hidden" name="lamp" value="${selectedLamp?.alias || selectedLamp?.name || ""}">
@@ -5115,8 +5351,10 @@ function render() {
   else if (state.view === "landing") app.innerHTML = renderLanding();
   else if (state.view === "electricity") app.innerHTML = renderElectricity();
   else if (state.view === "tus-database") app.innerHTML = renderTusDatabase();
+  else if (state.view === "bot-inbox") app.innerHTML = renderBotInboxPage({ state, ui: { brandLogo, escapeHtml, icon, chip } });
   else if (!state.loggedIn) app.innerHTML = renderLogin();
   else if (state.view === "tus-admin") app.innerHTML = renderTusAdmin();
+  else if (state.view === "bot") app.innerHTML = renderBotAdmin();
   else if (state.view === "room-database") {
     app.innerHTML = renderRoomDatabase();
   }
@@ -5163,7 +5401,7 @@ function bindEvents() {
   document.querySelectorAll("[data-view]").forEach((button) => {
     button.addEventListener("click", () => {
       const nextView = button.dataset.view;
-      const publicViews = ["landing", "electricity", "tus-database"];
+      const publicViews = ["landing", "electricity", "tus-database", "bot-inbox"];
       const mustLoginFromLanding = state.view === "landing" && nextView !== "landing";
       if (!publicViews.includes(nextView) && (!authToken || mustLoginFromLanding)) {
         if (mustLoginFromLanding) {
@@ -5312,6 +5550,84 @@ function bindEvents() {
     });
   });
   document.querySelector("[data-load-electricity]")?.addEventListener("click", loadElectricityRooms);
+
+  // ===== Bot Engineering =====
+  document.querySelectorAll("[data-bot-tab]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.bot.tab = button.dataset.botTab || "dashboard";
+      saveState();
+      render();
+    });
+  });
+  document.querySelectorAll("[data-bot-action]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const action = button.dataset.botAction || "";
+      if (!action) return;
+      if (action === "reload") {
+        loadBotData();
+        return;
+      }
+      runBotSessionAction(action);
+    });
+  });
+  document.querySelectorAll("[data-bot-status-filter]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.bot.statusFilter = button.dataset.botStatusFilter || "";
+      saveState();
+      render();
+    });
+  });
+  document.querySelectorAll("[data-bot-type-filter]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.bot.typeFilter = button.dataset.botTypeFilter || "";
+      saveState();
+      render();
+    });
+  });
+  document.querySelector("[data-bot-search-form]")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(event.currentTarget));
+    state.bot.query = String(data.query || "").trim();
+    saveState();
+    render();
+  });
+  document.querySelectorAll("[data-bot-ticket-save]").forEach((button) => {
+    button.addEventListener("click", () => {
+      saveBotTicket(button.dataset.botTicketSave || "");
+    });
+  });
+  document.querySelector("[data-bot-settings-form]")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveBotSettingsFromForm(event.currentTarget);
+  });
+  document.querySelector("[data-bot-send-form]")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    sendBotMessageFromForm(event.currentTarget);
+  });
+
+  // ===== Bot Inbox (halaman publik Data Masuk) =====
+  document.querySelectorAll("[data-bot-inbox-type]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.botInbox.type = button.dataset.botInboxType || "";
+      saveState();
+      loadBotInbox();
+    });
+  });
+  document.querySelectorAll("[data-bot-inbox-status]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.botInbox.status = button.dataset.botInboxStatus || "";
+      saveState();
+      loadBotInbox();
+    });
+  });
+  document.querySelector("[data-bot-inbox-refresh]")?.addEventListener("click", () => loadBotInbox());
+  document.querySelector("[data-bot-inbox-search-form]")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(event.currentTarget));
+    state.botInbox.query = String(data.query || "").trim();
+    saveState();
+    render();
+  });
   document.querySelector("[data-tus-search]")?.addEventListener("submit", (event) => {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.currentTarget));
@@ -5527,6 +5843,7 @@ function bindEvents() {
         room_name: button.dataset.roomName,
         room_short: button.dataset.roomShort,
         meter_id: button.dataset.meterId,
+        unit_type: button.dataset.unitType,
         aes_key: button.dataset.aesKey,
       });
     });
@@ -5564,7 +5881,8 @@ function bindEvents() {
         state.dbRooms = dbRoomOriginal.filter(r =>
           (r.room_name || "").toLowerCase().includes(query) ||
           (r.room_short || "").toLowerCase().includes(query) ||
-          (r.meter_id || "").toLowerCase().includes(query)
+          (r.meter_id || "").toLowerCase().includes(query) ||
+          (r.unit_type || "").toLowerCase().includes(query)
         );
       } else {
         state.dbRooms = dbRoomOriginal;
@@ -6164,6 +6482,13 @@ function navigateTo(view, replace = false) {
     window.history.pushState({ view }, "", window.location.href);
   }
   render();
+  if (view === "bot") {
+    loadBotData();
+    startBotPolling();
+  } else {
+    stopBotPolling();
+  }
+  if (view === "bot-inbox") loadBotInbox();
 }
 
 if (authToken) {
@@ -6175,3 +6500,5 @@ if (authToken) {
 } else {
   checkAuthStatus();
 }
+
+if (state.view === "bot-inbox") loadBotInbox();

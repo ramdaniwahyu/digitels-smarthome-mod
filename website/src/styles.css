@@ -4437,3 +4437,198 @@ button:disabled {
     width: calc(100% - 32px);
   }
 }
+
+/* ==========================================================================
+   Bot Engineering - dashboard admin + halaman publik "Data Masuk"
+   ========================================================================== */
+
+.bot-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.bot-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid #d0c5af;
+  border-radius: 999px;
+  background: #ffffff;
+  padding: 7px 14px;
+  color: #4d4635;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.bot-tabs button:hover {
+  border-color: #735c00;
+  color: #191c1e;
+}
+
+.bot-tabs button.active {
+  border-color: #735c00;
+  background: #fff8df;
+  color: #191c1e;
+}
+
+.bot-tabs button .material-symbols-rounded {
+  color: #735c00;
+  font-size: 18px;
+}
+
+.bot-meta {
+  display: grid;
+  grid-template-columns: minmax(120px, 190px) minmax(0, 1fr);
+  gap: 6px 16px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.bot-meta dt {
+  color: #4d4635;
+  font-weight: 700;
+}
+
+.bot-meta dd {
+  margin: 0;
+  color: #191c1e;
+  overflow-wrap: anywhere;
+}
+
+.bot-qr-image {
+  display: block;
+  width: min(320px, 100%);
+  height: auto;
+  margin: 0 auto;
+  border: 1px solid #d0c5af;
+  border-radius: 10px;
+  background: #ffffff;
+  padding: 8px;
+}
+
+.bot-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bot-filter-btn {
+  border: 1px solid #d0c5af;
+  border-radius: 999px;
+  background: #ffffff;
+  padding: 6px 12px;
+  color: #4d4635;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.bot-filter-btn:hover {
+  border-color: #735c00;
+  color: #191c1e;
+}
+
+.bot-filter-btn.active {
+  border-color: #735c00;
+  background: #fff8df;
+  color: #191c1e;
+}
+
+.bot-page-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+  width: min(1120px, calc(100% - 48px));
+  margin: 0 auto;
+  padding: 96px 0 28px;
+}
+
+.bot-page-hero h1 {
+  margin: 6px 0 10px;
+  color: #191c1e;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: clamp(28px, 4vw, 40px);
+  font-weight: 700;
+}
+
+.bot-page-hero p {
+  max-width: 60ch;
+  margin: 0;
+  color: #4d4635;
+}
+
+.bot-page-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 10px;
+  width: min(100%, 560px);
+}
+
+.bot-page-summary > div {
+  display: grid;
+  gap: 2px;
+  border: 1px solid #d0c5af;
+  border-radius: 10px;
+  background: #ffffff;
+  padding: 12px 14px;
+}
+
+.bot-page-summary strong {
+  color: #191c1e;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 24px;
+  line-height: 1;
+}
+
+.bot-page-summary span {
+  color: #4d4635;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.bot-page-workspace {
+  display: grid;
+  gap: 12px;
+  width: min(1120px, calc(100% - 48px));
+  margin: 0 auto;
+  padding: 0 0 80px;
+}
+
+.bot-filters {
+  position: sticky;
+  top: 76px;
+  z-index: 20;
+}
+
+.bot-search-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: end;
+  gap: 10px;
+}
+
+@media (max-width: 640px) {
+  .bot-meta {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  .bot-meta dd {
+    margin-bottom: 8px;
+  }
+
+  .bot-search-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .bot-filters {
+    position: static;
+  }
+}

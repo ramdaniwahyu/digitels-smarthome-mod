@@ -30,6 +30,7 @@ export function renderElectricityPage({ state, ui, plannerHtml = "" }) {
           <button class="btn-primary" type="submit">${icon("search")}Cari</button>
         </form>
       </section>
+      ${state.electricityLoadError ? `<div class="empty-state">${icon("error")}Gagal memuat data PocketBase: ${escapeHtml(state.electricityLoadError)}</div>` : ""}
       <section class="electricity-workspace">
         <div class="electricity-results" id="electricity-results">
           ${query ? `
@@ -41,7 +42,7 @@ export function renderElectricityPage({ state, ui, plannerHtml = "" }) {
               <button class="btn-secondary" type="button" data-electricity-clear>${icon("close")}Reset</button>
             </div>
           ` : ""}
-          ${!query ? `<div class="empty-state">${icon("search")}Masukkan nama room, kode denah, atau nomor meter untuk melihat data electricity.</div>` : results.length ? results.map((item) => `
+          ${!state.electricityLoadError && !state.electricityRooms.length ? `<div class="empty-state">${icon("search_off")}Belum ada data electricity di PocketBase.</div>` : !query ? `<div class="empty-state">${icon("search")}Masukkan nama room, kode denah, atau nomor meter untuk melihat data electricity.</div>` : results.length ? results.map((item) => `
             <article class="electricity-card">
               <div class="electricity-card-head">
                 <div>

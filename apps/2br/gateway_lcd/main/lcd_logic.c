@@ -54,6 +54,7 @@
 #define HMI_CMD_ROOM_BED_TRACK 321
 #define HMI_CMD_ROOM_BED_WALL 322
 #define HMI_CMD_ROOM_BED_HEAD 323
+#define HMI_CMD_ROOM_BED_SYMPHONY 324
 #define HMI_CMD_SYNC 900
 #define HMI_CMD_CLEAR_ALL_MAPS 901
 #define HMI_CMD_RESET_PAIRED_NODES 902
@@ -250,7 +251,9 @@ static bool is_room_bath_ceil_alias(const char *value) {
 }
 
 static bool is_room_bath_wall_alias(const char *value) {
-    return str_eq_any3(value, "RoomBathWall", "BathWall", "btRoomBathWall");
+    // "btRoombathWall" adalah typo yang dipakai di desain Nextion
+    return str_eq_any3(value, "RoomBathWall", "BathWall", "btRoomBathWall") ||
+           (value && strcmp(value, "btRoombathWall") == 0);
 }
 
 static bool is_room_bath_blur_alias(const char *value) {
@@ -271,6 +274,79 @@ static bool is_room_bed_wall_alias(const char *value) {
 
 static bool is_room_bed_head_alias(const char *value) {
     return str_eq_any3(value, "RoomBedHead", "BedHead", "btRoomBedHead");
+}
+
+static bool is_room_bed_symphony_alias(const char *value) {
+    return str_eq_any3(value, "RoomSymphony", "Symphony", "btRoomSymphony");
+}
+
+// Lampu halaman kamar 2BR.
+//
+// id diambil dari katalog (components/common_protocol/lamp_catalog.c) - bukan
+// angka hardcode - supaya mapping HMI otomatis ikut saat katalog berubah.
+//   Master Bath (group 3): MBathCeil/MBathWall/MBathBlur
+//   Master Bed  (group 4): MBedCeil/MBedTrack/MBedWall/MBedHead/SymphonyMasterBedroom
+//   Guest  Bath (group 5): GBathCeil/GBathWall/GBathBlur
+//   Guest  Bed  (group 6): GBedCeil/GBedTrack/GBedWall/GBedHead/SymphonyGuestBedroom
+typedef struct {
+    int bath_ceil;
+    int bath_wall;
+    int bath_blur;
+    int bed_ceil;
+    int bed_track;
+    int bed_wall;
+    int bed_head;
+    int bed_symphony;
+} room_lamp_ids_t;
+
+// Default -1 supaya tidak salah match kalau init_room_lamp_ids() belum jalan.
+static room_lamp_ids_t s_master_room_lamps = {
+    -1, -1, -1, -1, -1, -1, -1, -1
+};
+static room_lamp_ids_t s_guest_room_lamps = {
+    -1, -1, -1, -1, -1, -1, -1, -1
+};
+
+static room_lamp_ids_t room_lamp_ids_from_catalog(const char *bath_ceil,
+                                                   const char *bath_wall,
+                                                   const char *bath_blur,
+                                                   const char *bed_ceil,
+                                                   const char *bed_track,
+                                                   const char *bed_wall,
+                                                   const char *bed_head,
+                                                   const char *bed_symphony) {
+    room_lamp_ids_t ids;
+    ids.bath_ceil = lamp_catalog_find_id(bath_ceil);
+    ids.bath_wall = lamp_catalog_find_id(bath_wall);
+    ids.bath_blur = lamp_catalog_find_id(bath_blur);
+    ids.bed_ceil = lamp_catalog_find_id(bed_ceil);
+    ids.bed_track = lamp_catalog_find_id(bed_track);
+    ids.bed_wall = lamp_catalog_find_id(bed_wall);
+    ids.bed_head = lamp_catalog_find_id(bed_head);
+    ids.bed_symphony = lamp_catalog_find_id(bed_symphony);
+    return ids;
+}
+
+static void init_room_lamp_ids(void) {
+    s_master_room_lamps = room_lamp_ids_from_catalog(
+        "MBathCeil", "MBathWall", "MBathBlur",
+        "MBedCeil", "MBedTrack", "MBedWall", "MBedHead", "SymphonyMasterBedroom");
+    s_guest_room_lamps = room_lamp_ids_from_catalog(
+        "GBathCeil", "GBathWall", "GBathBlur",
+        "GBedCeil", "GBedTrack", "GBedWall", "GBedHead", "SymphonyGuestBedroom");
+}
+
+static const room_lamp_ids_t *room_lamp_ids_for_zone(bool guest_zone) {
+    return guest_zone ? &s_guest_room_lamps : &s_master_room_lamps;
+}
+
+// Lampu yang tampil di halaman kamar (bukan tombol utama).
+static bool is_room_lamp_id(int lamp_id, const room_lamp_ids_t *ids) {
+    if (!ids) return false;
+    return lamp_id == ids->bath_ceil || lamp_id == ids->bath_wall ||
+           lamp_id == ids->bath_blur || lamp_id == ids->bed_ceil ||
+           lamp_id == ids->bed_track || lamp_id == ids->bed_wall ||
+           lamp_id == ids->bed_head || lamp_id == ids->bed_symphony;
 }
 
 static const button_alias_t *find_alias_entry(const button_alias_t *aliases, int count, int id) {
@@ -305,13 +381,16 @@ static int parse_group_id(const char *value) {
 }
 
 static int parse_lamp_id(const char *value) {
-    if (is_room_bath_ceil_alias(value)) return s_room_context_master ? 9 : 16;
-    if (is_room_bath_wall_alias(value)) return s_room_context_master ? 10 : 17;
-    if (is_room_bath_blur_alias(value)) return s_room_context_master ? 11 : 18;
-    if (is_room_bed_ceil_alias(value)) return s_room_context_master ? 12 : 19;
-    if (is_room_bed_track_alias(value)) return s_room_context_master ? 13 : 20;
-    if (is_room_bed_wall_alias(value)) return s_room_context_master ? 14 : 21;
-    if (is_room_bed_head_alias(value)) return s_room_context_master ? 15 : 22;
+    // Lampu halaman kamar mengikuti konteks room yang sedang tampil.
+    const room_lamp_ids_t *ids = room_lamp_ids_for_zone(!s_room_context_master);
+    if (is_room_bath_ceil_alias(value)) return ids->bath_ceil;
+    if (is_room_bath_wall_alias(value)) return ids->bath_wall;
+    if (is_room_bath_blur_alias(value)) return ids->bath_blur;
+    if (is_room_bed_ceil_alias(value)) return ids->bed_ceil;
+    if (is_room_bed_track_alias(value)) return ids->bed_track;
+    if (is_room_bed_wall_alias(value)) return ids->bed_wall;
+    if (is_room_bed_head_alias(value)) return ids->bed_head;
+    if (is_room_bed_symphony_alias(value)) return ids->bed_symphony;
 
     int lamp_id = parse_alias_id(s_lamp_aliases, sizeof(s_lamp_aliases) / sizeof(s_lamp_aliases[0]), value);
     if (lamp_id >= 0) return lamp_id;
@@ -325,13 +404,16 @@ static int room_group_id_from_hmi(int id) {
 }
 
 static int room_lamp_id_from_hmi(int id) {
-    if (id == HMI_CMD_ROOM_BATH_CEIL) return s_room_context_master ? 9 : 16;
-    if (id == HMI_CMD_ROOM_BATH_WALL) return s_room_context_master ? 10 : 17;
-    if (id == HMI_CMD_ROOM_BATH_BLUR) return s_room_context_master ? 11 : 18;
-    if (id == HMI_CMD_ROOM_BED_CEIL) return s_room_context_master ? 12 : 19;
-    if (id == HMI_CMD_ROOM_BED_TRACK) return s_room_context_master ? 13 : 20;
-    if (id == HMI_CMD_ROOM_BED_WALL) return s_room_context_master ? 14 : 21;
-    if (id == HMI_CMD_ROOM_BED_HEAD) return s_room_context_master ? 15 : 22;
+    // Lampu halaman kamar mengikuti konteks room yang sedang tampil.
+    const room_lamp_ids_t *ids = room_lamp_ids_for_zone(!s_room_context_master);
+    if (id == HMI_CMD_ROOM_BATH_CEIL) return ids->bath_ceil;
+    if (id == HMI_CMD_ROOM_BATH_WALL) return ids->bath_wall;
+    if (id == HMI_CMD_ROOM_BATH_BLUR) return ids->bath_blur;
+    if (id == HMI_CMD_ROOM_BED_CEIL) return ids->bed_ceil;
+    if (id == HMI_CMD_ROOM_BED_TRACK) return ids->bed_track;
+    if (id == HMI_CMD_ROOM_BED_WALL) return ids->bed_wall;
+    if (id == HMI_CMD_ROOM_BED_HEAD) return ids->bed_head;
+    if (id == HMI_CMD_ROOM_BED_SYMPHONY) return ids->bed_symphony;
     return -1;
 }
 
@@ -1845,10 +1927,12 @@ static void update_lamp_button_display(int lamp_id, int on) {
 
     int val = on ? 1 : 0;
 
-    // Check if this is a room lamp (bath or bed) - use room-specific button only
-    // Room lamps: Master(9-15), Guest(16-22)
-    // These use room buttons like btRoomBathCeil, btRoomBedCeil, etc.
-    bool is_room_lamp = (lamp_id >= 9 && lamp_id <= 22);
+    // Lampu halaman kamar (bath/bed) memakai tombol khusus halaman kamar.
+    // Master: MBath*/MBed*/SymphonyMasterBedroom, Guest: GBath*/GBed*/SymphonyGuestBedroom
+    // id diambil dari katalog, lihat init_room_lamp_ids().
+    bool is_guest_zone = (s_lcd_zone == DIGITELS_LCD_ZONE_GUEST);
+    const room_lamp_ids_t *ids = room_lamp_ids_for_zone(is_guest_zone);
+    bool is_room_lamp = is_room_lamp_id(lamp_id, ids);
 
     if (!is_room_lamp) {
         // Non-room lamps: use alias or fallback btLamp{N}
@@ -1867,32 +1951,15 @@ static void update_lamp_button_display(int lamp_id, int on) {
         }
     }
 
-    // Lamp_id mapping based on s_lcd_zone (konfigurasi TETAP LCD):
-    // LCD Master (zone!=GUEST): bath(9,10,11), bed(12,13,14,15)
-    // LCD Guest (zone=GUEST):   bath(16,17,18), bed(19,20,21,22)
-    bool is_guest_zone = (s_lcd_zone == DIGITELS_LCD_ZONE_GUEST);
-
-    if (is_guest_zone) {
-        // LCD Guest - Bath
-        if (lamp_id == 16) send_hmi_button_value("btRoomBathCeil", val);
-        if (lamp_id == 17) send_hmi_button_value("btRoombathWall", val);
-        if (lamp_id == 18) send_hmi_button_value("btRoomBathBlur", val);
-        // LCD Guest - Bed
-        if (lamp_id == 19) send_hmi_button_value("btRoomBedCeil", val);
-        if (lamp_id == 20) send_hmi_button_value("btRoomBedTrack", val);
-        if (lamp_id == 21) send_hmi_button_value("btRoomBedWall", val);
-        if (lamp_id == 22) send_hmi_button_value("btRoomBedHead", val);
-    } else {
-        // LCD Master - Bath
-        if (lamp_id == 9) send_hmi_button_value("btRoomBathCeil", val);
-        if (lamp_id == 10) send_hmi_button_value("btRoombathWall", val);
-        if (lamp_id == 11) send_hmi_button_value("btRoomBathBlur", val);
-        // LCD Master - Bed
-        if (lamp_id == 12) send_hmi_button_value("btRoomBedCeil", val);
-        if (lamp_id == 13) send_hmi_button_value("btRoomBedTrack", val);
-        if (lamp_id == 14) send_hmi_button_value("btRoomBedWall", val);
-        if (lamp_id == 15) send_hmi_button_value("btRoomBedHead", val);
-    }
+    // Tombol halaman kamar untuk zone LCD ini
+    if (lamp_id == ids->bath_ceil) send_hmi_button_value("btRoomBathCeil", val);
+    if (lamp_id == ids->bath_wall) send_hmi_button_value("btRoomBathWall", val);
+    if (lamp_id == ids->bath_blur) send_hmi_button_value("btRoomBathBlur", val);
+    if (lamp_id == ids->bed_ceil) send_hmi_button_value("btRoomBedCeil", val);
+    if (lamp_id == ids->bed_track) send_hmi_button_value("btRoomBedTrack", val);
+    if (lamp_id == ids->bed_wall) send_hmi_button_value("btRoomBedWall", val);
+    if (lamp_id == ids->bed_head) send_hmi_button_value("btRoomBedHead", val);
+    if (lamp_id == ids->bed_symphony) send_hmi_button_value("btRoomSymphony", val);
 
     s_lamp_display_state[lamp_id] = on;
 }
@@ -3249,6 +3316,9 @@ void lcd_logic_init(bool integrated_gateway) {
     s_integrated_gateway = integrated_gateway;
     const digitels_runtime_config_t *cfg = digitels_config_current();
     s_lcd_zone = cfg->lcd_zone;
+
+    // Resolve id lampu halaman kamar dari katalog (1x saat boot)
+    init_room_lamp_ids();
 
     lcd_store_init();
     memset(s_lamp_display_state, -1, sizeof(s_lamp_display_state));

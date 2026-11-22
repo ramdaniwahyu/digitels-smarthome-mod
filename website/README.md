@@ -26,6 +26,34 @@ Frontend Vite dan backend Node untuk portal engineeringTus berbasis template Sti
 - Provisioning berisi mapping awal lamp ke role/node/pin/group dan pairing saklar kinetik
 - OTA Update mengirim manifest firmware ke `cmd/ota/start` pada room target
 - Load/save konfigurasi room ke backend
+- **Bot Engineering** — dashboard admin (kontrol sesi WhatsApp, kelola ticket, pengaturan, log) memakai `whatsapp-web.js`
+- **Data Masuk** — halaman publik di landing page yang menampilkan ticket masuk dari WhatsApp
+
+## Bot Engineering (whatsapp-web.js)
+
+Service bot terpisah ada di `website/bot/` dan menggantikan WAHA + Google Apps Script.
+
+```bash
+npm run dev            # backend + bot + frontend
+npm run dev:bot        # hanya service bot (port 3002)
+cd bot && npm test     # 21 assertion logika perintah
+```
+
+Ringkasan:
+
+- Ticket, log, dan pengaturan disimpan di PocketBase (`bot_tickets`, `bot_logs`, `bot_settings`).
+- Dashboard admin: menu **Bot Engineering** → tab Dashboard / Tickets / Pengaturan / Log.
+- Halaman publik: landing page → **Data Masuk** (tanpa login).
+- Backend meneruskan perintah kontrol sesi (`start` / `stop` / `restart` / `logout`) ke service bot lewat `BOT_SERVICE_URL`.
+
+Environment tambahan:
+
+```bash
+set BOT_SERVICE_URL=http://127.0.0.1:3002
+set BOT_SERVICE_TOKEN=token-acak-panjang
+```
+
+Detail lengkap: [`website/bot/README.md`](bot/README.md).
 
 ## Development
 
@@ -53,9 +81,11 @@ set POCKETBASE_PASSWORD=password-admin
 npm run dev:backend
 ```
 
-Default collection yang dipakai adalah `rooms` dan `gateways`. Bisa dioverride dengan `POCKETBASE_ROOMS_COLLECTION` dan `POCKETBASE_GATEWAYS_COLLECTION`.
+PocketBase adalah sumber data aplikasi; website tidak memakai JSON lokal atau data bisnis `localStorage` sebagai fallback dan tidak mengimpor data lama secara otomatis. `localStorage` hanya menyimpan preferensi tampilan. Jika collection belum berisi record, halaman menampilkan kondisi kosong. Koneksi MQTT tetap menjadi sumber status perangkat yang sedang berjalan.
 
-Backend akan otomatis membuat collection `rooms` dan `gateways` saat startup jika collection belum ada. Pastikan `POCKETBASE_EMAIL` dan `POCKETBASE_PASSWORD` memakai akun superuser/admin PocketBase agar backend punya izin membuat collection.
+Collection utama yang digunakan meliputi `rooms`, `gateways`, `app_settings`, `landing_content`, `landing_assets`, `electricity_rooms`, `lamp_mappings`, `room_lamp_catalogs`, `tus_database`, dan `kwh_reports`; data bot dan akun menggunakan collection terkait masing-masing. Nama collection rooms dan gateways dapat dioverride dengan `POCKETBASE_ROOMS_COLLECTION` dan `POCKETBASE_GATEWAYS_COLLECTION`.
+
+Backend akan membuat collection yang belum ada saat startup. Pastikan `POCKETBASE_EMAIL` dan `POCKETBASE_PASSWORD` memakai akun superuser/admin PocketBase agar backend punya izin membuat collection. Katalog lampu hanya muncul setelah tersedia dari gateway dan tersimpan di PocketBase.
 
 Untuk production Docker, `POCKETBASE_URL` boleh memakai hostname internal seperti `http://engineeringtus-pocketbase:8090`. Jika gambar atau firmware perlu dibuka dari browser, set `POCKETBASE_PUBLIC_URL` ke domain publik PocketBase, misalnya `http://pocketbase.wrart.my.id`. Jika URL diisi tanpa `http://` atau `https://`, backend akan menambahkan protokol yang sesuai.
 

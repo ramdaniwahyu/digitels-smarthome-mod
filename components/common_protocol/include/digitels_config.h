@@ -44,7 +44,7 @@ typedef enum {
 #endif
 
 // Backend server URL for HTTP OTA status
-#define DIGITELS_OTA_BACKEND_URL   "http://172.16.0.75:3001"
+#define DIGITELS_OTA_BACKEND_URL   "http://172.16.0.8:3001"
 
 typedef struct {
     uint8_t aes_key[16];

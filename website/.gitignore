@@ -4,3 +4,5 @@ dist/
 .DS_Store
 backend/data/
 backend/*.log
+bot/data/
+bot/node_modules/

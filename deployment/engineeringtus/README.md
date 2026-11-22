@@ -1,189 +1,207 @@
-# engineeringtus production deployment
+# engineeringTus — Deployment Server
 
-## Website (frontend + backend) dengan layanan yang sudah ada
+Satu file `docker-compose.yml` di root repository menjalankan **seluruh** website:
+frontend (Nginx), backend API, bot WhatsApp, PocketBase, dan Mosquitto.
 
-Gunakan langkah ini bila Nginx, Mosquitto, dan PocketBase sudah berjalan. Installer membangun dua image aplikasi secara otomatis: frontend Vite dilayani Nginx internal container, sedangkan backend Node menangani API. Container layanan lama tidak dihentikan, dihapus, atau dibangun ulang.
+---
 
-1. Clone/copy repository ke Ubuntu Server agar folder `website/` dan `deployment/engineeringtus/` tersedia.
-2. Masuk ke folder repository dan jalankan:
+## 1. Install (one-shot)
 
-   ```bash
-   sudo bash deployment/engineeringtus/setup-backend.sh
-   ```
-
-3. Pilih Docker network yang dipakai bersama oleh Nginx, PocketBase, dan Mosquitto, lalu pilih container PocketBase dan Mosquitto. Masukkan URL PocketBase yang dapat diakses browser dan kredensial superuser PocketBase saat diminta. Installer membuat `JWT_SECRET` acak; secret disimpan lokal dengan permission terbatas dan diabaikan Git.
-4. Setelah image frontend dan backend selesai dibangun, ganti blok `location /` lama pada `server` block domain website dengan konfigurasi yang dicetak installer. Pastikan container Nginx bergabung ke Docker network yang dipilih, lalu jalankan `nginx -t` dan reload Nginx. Konfigurasi ini mengharuskan Nginx berjalan sebagai container di network tersebut.
-5. Buka `https://DOMAIN_WEBSITE` dan tes `https://DOMAIN_WEBSITE/api/health`. Respons API yang diharapkan berisi `{"ok":true,"service":"engineeringTus-backend"}`.
-
-Installer menaruh file deployment di `/opt/engineeringtus`:
-
-```text
-/opt/engineeringtus/
-├─ docker-compose.yml
-├─ .env
-├─ backend.env
-├─ backend-data/
-└─ nginx-website-location.conf
-```
-
-Source repository tetap berada di lokasi clone/copy saat ini. Installer menaruh path tersebut pada konfigurasi Compose agar backend bisa dibangun dari source. Installer berhenti bila file deployment atau data backend sudah ada, supaya tidak menimpa secret/data sebelumnya.
-
-Jika versi backend-only dari installer sebelumnya sudah terpasang, jangan jalankan installer lagi dan jangan hapus folder deployment. Dari source repository, perbarui hanya file Compose lalu rebuild aplikasi:
+Di server Ubuntu dengan Docker + Compose sudah terpasang:
 
 ```bash
-sudo cp deployment/engineeringtus/docker-compose.backend.yml /opt/engineeringtus/docker-compose.yml
-sudo docker compose --project-directory /opt/engineeringtus \
-  --env-file /opt/engineeringtus/.env \
-  -f /opt/engineeringtus/docker-compose.yml up -d --build
-```
-
-Perintah ini mempertahankan `.env`, `backend.env`, dan `backend-data/`; setelahnya tetap ubah routing Nginx dari API backend langsung ke frontend `engineeringtus-web`.
-
-Untuk memperbarui frontend dan backend setelah mengubah kode, masuk ke source repository lalu tarik perubahan terbaru; setelah itu bangun ulang kedua image aplikasi:
-
-```bash
-cd /lokasi/repository
-git pull
+git clone <repository> /opt/engineeringtus
 cd /opt/engineeringtus
-sudo docker compose --env-file .env up -d --build
+sudo bash deployment/engineeringtus/install.sh
 ```
 
-Compose hanya menjalankan/memperbarui container `engineeringtus-web` dan `engineeringtus-backend`; Nginx/Mosquitto/PocketBase yang sudah ada tetap berjalan. Jangan gunakan `docker compose down` untuk update. Jangan membuka port MQTT ke Internet hanya untuk menghubungkan backend: backend terhubung melalui Docker network. Gateway ESP32 tetap memakai alamat broker yang bisa dicapai dari LAN, bukan hostname internal Docker.
+Installer akan:
 
-## Alternative: deploy on a server without existing services
+1. membuat folder data persisten,
+2. membuat `.env` di root repo (JWT_SECRET & BOT_SERVICE_TOKEN dibuat acak),
+3. meminta email/password superuser PocketBase,
+4. `docker compose up -d --build` — build image dan jalankan semua service.
 
-Bagian berikut adalah konfigurasi terpisah untuk server baru yang belum memiliki Nginx, Mosquitto, atau PocketBase. Jangan gunakan konfigurasi ini untuk memperbarui deployment di atas karena ia mengelola stack dan volume layanan tersebut sendiri.
+Selesai. Tidak ada lagi build frontend manual (`npm run build`) karena image
+`website/Dockerfile` sudah multi-stage: Vite build → Nginx.
 
-Production layout on the server:
-
-```text
-/opt/engineeringtus
-├─ docker-compose.yml
-├─ nginx/
-├─ mosquitto/
-├─ pocketbase/
-└─ website/
-```
-
-Build frontend before starting containers:
+### Manual (tanpa installer)
 
 ```bash
-cd /opt/engineeringtus/website
-npm install
-npm run build
-```
-
-Start services:
-
-```bash
-cd /opt/engineeringtus
+cp .env.example .env
+# isi POCKETBASE_EMAIL, POCKETBASE_PASSWORD, JWT_SECRET, BOT_SERVICE_TOKEN
 docker compose up -d --build
+docker compose ps
 ```
 
-Backend environment should be stored in:
+---
+
+## 2. Service & port
+
+| Service | Container | Port host | Keterangan |
+|---|---|---|---|
+| Frontend | `engineeringtus-web` | `80` | Nginx, static Vite + proxy `/api` & `/pb` |
+| Backend API | `engineeringtus-backend` | internal `3001` | Node.js + MQTT + PocketBase |
+| Bot WhatsApp | `engineeringtus-bot` | internal `3002` | whatsapp-web.js (butuh Chromium) |
+| PocketBase | `engineeringtus-pocketbase` | `127.0.0.1:8090` | database + file storage |
+| Mosquitto | `engineeringtus-mosquitto` | `1883` | MQTT broker untuk gateway ESP32 |
+
+Hanya port `80` dan `1883` yang terbuka ke jaringan. Backend, bot, dan
+PocketBase hanya terjangkau lewat Docker network `engineeringtus-net`.
+
+---
+
+## 3. Data persisten
+
+Semua data runtime ada di `deployment/engineeringtus/data/`:
 
 ```text
-/opt/engineeringtus/website/.env
+deployment/engineeringtus/data/
+├─ pocketbase/{pb_data,pb_migrations,pb_hooks}   # database & file
+├─ mosquitto/{data,log}                          # antrean & log MQTT
+├─ bot/                                          # sesi WhatsApp (LocalAuth)
+└─ n8n/{data,postgres}                           # data n8n (opsional)
 ```
 
-Recommended production values when PocketBase is exposed through Cloudflare Tunnel:
+**Jangan** memakai `docker compose down -v` — volume akan terhapus.
+Untuk update: `git pull && docker compose up -d --build`.
+
+---
+
+## 4. URL & domain
+
+Container `web` sudah mem-proxy:
+
+- `/api/…` → backend (port 3001)
+- `/pb/…` → PocketBase (port 8090)
+
+### Skenario A — Nginx sudah ada di server (paling umum)
+
+Server sudah punya Nginx + Cloudflare Tunnel. Arahkan root domain ke container web:
+
+```nginx
+location / {
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    set $website_upstream engineeringtus-web:80;
+    proxy_pass http://$website_upstream;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    client_max_body_size 200m;
+}
+```
+
+Nginx host harus bergabung ke network Docker yang sama:
+
+```bash
+docker network connect engineeringtus-net <container-nginx>
+```
+
+Lalu set `.env`:
 
 ```env
-POCKETBASE_URL=http://pocketbase.wrart.my.id
-POCKETBASE_PUBLIC_URL=http://pocketbase.wrart.my.id
-POCKETBASE_EMAIL=your-pocketbase-superuser-email
-POCKETBASE_PASSWORD=your-pocketbase-superuser-password
-JWT_SECRET=replace-with-long-random-secret
-MQTT_BROKER_URL=mqtt://3.238.99.3:1883
+POCKETBASE_PUBLIC_URL=https://domain-anda.com/pb
 ```
 
-Dengan konfigurasi ini, backend dan browser sama-sama memakai domain publik PocketBase sehingga tidak ada beda URL internal dan URL publik. PocketBase tetap dipublish ke host sebagai `127.0.0.1:8090:8090`, jadi Cloudflare Tunnel di server bisa meneruskan `pocketbase.wrart.my.id` ke `http://127.0.0.1:8090`, tetapi port `8090` tidak terbuka langsung dari internet.
+### Skenario B — tanpa Nginx di server
 
-PocketBase settings:
+Container `web` sudah listen di port `80` server. Arahkan domain langsung ke
+IP server, atau pakai Cloudflare Tunnel:
 
-```text
-Settings > Application > Application URL = http://pocketbase.wrart.my.id
+```bash
+docker run -d --name cloudflared --restart unless-stopped \
+  --network engineeringtus-net \
+  cloudflare/cloudflared:latest tunnel --no-autoupdate run --token <TOKEN>
 ```
 
-Cloudflare Tunnel route:
+### Cloudflare Tunnel untuk PocketBase
+
+PocketBase publish di `127.0.0.1:8090`, jadi tunnel diarahkan ke:
 
 ```text
-Hostname: pocketbase.wrart.my.id
+Hostname: pocketbase.domain-anda.com
 Service:  http://127.0.0.1:8090
 ```
 
-ESP32 gateway should use the LAN IP of the server, not the Docker service name:
+Sett PocketBase (`Settings > Application > Application URL`) sesuai URL publiknya.
+
+---
+
+## 5. Gateway ESP32
+
+Gateway memakai **IP LAN server**, bukan hostname Docker:
 
 ```text
-mqtt://SERVER_LAN_IP:1883
+mqtt://IP-SERVER:1883
 ```
 
-## n8n automation server
+Mosquitto mengizinkan akses anonim pada port `1883`.
 
-This project can run n8n beside the website stack using:
+---
 
-```text
-docker-compose.n8n.yml
-n8n.env
-```
+## 6. Pairing bot WhatsApp
 
-Create the environment file:
+1. Buka `http://IP-SERVER/` → login admin.
+2. Menu **Bot Engineering** → tab **Dashboard** → klik **Start**.
+3. Pindai QR yang tampil: WhatsApp di HP → **Perangkat Tertaut** →
+   **Tautkan Perangkat** → pindai QR.
+4. Status menjadi **READY** setelah terhubung.
+
+Sesi tersimpan di `deployment/engineeringtus/data/bot/session`, jadi pairing
+hanya perlu sekali. Tombol **Logout** menghapus sesi sehingga pairing
+berikutnya benar-benar baru.
+
+---
+
+## 7. n8n (opsional)
 
 ```bash
-cp n8n.env.example n8n.env
+cp deployment/engineeringtus/n8n.env.example deployment/engineeringtus/n8n.env
+# isi N8N_ENCRYPTION_KEY, N8N_POSTGRES_PASSWORD, dll
+
+# tanpa Cloudflare Tunnel
+docker compose --env-file deployment/engineeringtus/n8n.env \
+  -f docker-compose.yml -f docker-compose.n8n.yml up -d \
+  engineeringtus-n8n-postgres engineeringtus-n8n
+
+# dengan Cloudflare Tunnel
+docker compose --env-file deployment/engineeringtus/n8n.env \
+  -f docker-compose.yml -f docker-compose.n8n.yml --profile tunnel up -d \
+  engineeringtus-n8n-postgres engineeringtus-n8n engineeringtus-cloudflared-n8n
 ```
 
-Recommended values:
+Editor: `http://127.0.0.1:5678` (di server) atau via tunnel.
 
-```env
-N8N_PUBLIC_HOSTNAME=n8n.your-domain.com
-N8N_PROTOCOL=https
-N8N_SECURE_COOKIE=true
-N8N_TIMEZONE=Asia/Makassar
-N8N_ENCRYPTION_KEY=replace-with-48-plus-random-characters
-N8N_POSTGRES_DB=n8n
-N8N_POSTGRES_USER=n8n
-N8N_POSTGRES_PASSWORD=replace-with-strong-random-password
-CLOUDFLARE_TUNNEL_TOKEN=replace-with-cloudflare-tunnel-token
-```
-
-For local-only testing without Cloudflare, temporarily use:
-
-```env
-N8N_PUBLIC_HOSTNAME=localhost
-N8N_PROTOCOL=http
-N8N_SECURE_COOKIE=false
-```
-
-Start n8n without the bundled Cloudflare Tunnel:
-
-```bash
-docker compose --env-file n8n.env -f docker-compose.yml -f docker-compose.n8n.yml up -d engineeringtus-n8n-postgres engineeringtus-n8n
-```
-
-Open local editor:
-
-```text
-http://127.0.0.1:5678
-```
-
-Start n8n with the bundled Cloudflare Tunnel container:
-
-```bash
-docker compose --env-file n8n.env -f docker-compose.yml -f docker-compose.n8n.yml --profile tunnel up -d engineeringtus-n8n-postgres engineeringtus-n8n engineeringtus-cloudflared-n8n
-```
-
-Cloudflare Tunnel public hostname:
-
-```text
-Hostname: n8n.your-domain.com
-Service:  http://engineeringtus-n8n:5678
-```
-
-Inside n8n workflows, the website backend is reachable on the Docker network:
+Backend website di dalam workflow n8n:
 
 ```text
 http://engineeringtus-backend:3001
 ```
 
-Use that internal URL for workflows that push `/overhandle` messages into the website API.
+---
+
+## 8. Perintah harian
+
+```bash
+docker compose ps                 # status
+docker compose logs -f            # log semua service
+docker compose logs -f backend    # log backend saja
+docker compose restart backend    # restart satu service
+docker compose stop               # stop semua (volume aman)
+docker compose up -d --build      # update setelah git pull
+```
+
+---
+
+## 9. Troubleshooting
+
+| Gejala | Penyebab & solusi |
+|---|---|
+| `web` restart berulang / 502 ke `/api` | Backend belum sehat. Cek `docker compose logs backend`. |
+| Halaman login gagal | `POCKETBASE_EMAIL/PASSWORD` salah, atau PocketBase belum siap. |
+| Bot `UNAVAILABLE` | Chromium gagal jalan. Cek `docker compose logs bot`. |
+| QR tidak muncul | Klik **Start** di dashboard, tunggu status `AUTH_REQUIRED`. |
+| File firmware tidak bisa diunduh | `POCKETBASE_PUBLIC_URL` tidak sesuai domain yang dipakai browser. |
+| Gateway ESP32 tidak konek | Pakai IP LAN server, bukan hostname container. |
+| Port 80 bentrok | Ada service lain (mis. Nginx host) memakai port 80 — hentikan salah satu. |

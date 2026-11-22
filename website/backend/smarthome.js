@@ -1,26 +1,36 @@
 import "./env.js";
-import fs from "node:fs/promises";
 import path from "node:path";
 import mqtt from "mqtt";
 import PocketBase from "pocketbase";
 import {
-  defaultElectricityRooms,
   electricityRoomToRecord,
   normalizeElectricityRoom,
   recordToElectricityRoom,
 } from "./features/electricity.js";
+import {
+  normalizeProfileId,
+  profileForUnitType,
+  profileGroups,
+  profileLampCount,
+  profileLamps,
+} from "./shared/lamp-catalog.js";
 
-const HAS_ENV_BROKER_URL = Boolean(process.env.MQTT_BROKER_URL);
-const DEFAULT_BROKER_URL = process.env.MQTT_BROKER_URL || "mqtt://engineering:engineering2026@172.16.0.75:1883";
+const DEFAULT_BROKER_URL = process.env.MQTT_BROKER_URL || "";
 const DEFAULT_TOPIC_ROOT = "wrart";
 const GATEWAY_ONLINE_TTL_MS = 30000;
 const COMMAND_ACK_TTL_MS = 30000; // Clean up old ACKs after 30 seconds
-const DATA_DIR = new URL("./data/", import.meta.url);
-const CONFIG_FILE = new URL("./data/settings.json", import.meta.url);
-const LANDING_FILE = new URL("./data/landing.json", import.meta.url);
-const ELECTRICITY_FILE = new URL("./data/electricity.json", import.meta.url);
-const ROOMS_FILE = new URL("./data/rooms.json", import.meta.url);
 const MAX_LANDING_IMAGE_CHARS = 1_500_000;
+
+function unitTypeForRoom(room = {}) {
+  return String(room.unit_type || "").trim();
+}
+
+// Profil katalog lampu (1BR / 2BR) untuk sebuah room.
+function lampProfileForRoom(room = {}) {
+  const unitType = unitTypeForRoom(room);
+  return unitType ? profileForUnitType(unitType) : "";
+}
+
 function normalizePocketBaseUrl(value = "") {
   const trimmed = String(value || "").trim().replace(/\/+$/, "");
   if (!trimmed) return "";
@@ -47,18 +57,25 @@ const POCKETBASE_LANDING_COLLECTION = process.env.POCKETBASE_LANDING_COLLECTION 
 const POCKETBASE_LANDING_ASSETS_COLLECTION = process.env.POCKETBASE_LANDING_ASSETS_COLLECTION || "landing_assets";
 const POCKETBASE_ELECTRICITY_COLLECTION = process.env.POCKETBASE_ELECTRICITY_COLLECTION || "electricity_rooms";
 const POCKETBASE_LAMP_MAPPINGS_COLLECTION = process.env.POCKETBASE_LAMP_MAPPINGS_COLLECTION || "lamp_mappings";
+const POCKETBASE_SETTINGS_COLLECTION = process.env.POCKETBASE_SETTINGS_COLLECTION || "app_settings";
+const POCKETBASE_TUS_COLLECTION = process.env.POCKETBASE_TUS_COLLECTION || "tus_database";
+const POCKETBASE_KWH_REPORTS_COLLECTION = process.env.POCKETBASE_KWH_REPORTS_COLLECTION || "kwh_reports";
+const POCKETBASE_LAMP_CATALOG_COLLECTION = process.env.POCKETBASE_LAMP_CATALOG_COLLECTION || "room_lamp_catalogs";
 
 const ROOM_COLLECTION_FIELDS = [
   ["local_id", "text"],
   ["site_id", "text"],
   ["floor_id", "text"],
   ["room_id", "text"],
+  ["room_short", "text"],
   ["room_name", "text"],
+  ["meter_id", "text"],
   ["room_slug", "text"],
   ["base_topic", "text"],
   ["gateway_topic", "text"],
   ["aes_key", "text"],
   ["broker_url", "text"],
+  ["unit_type", "text"],
   ["lamp_count", "number"],
   ["group_count", "number"],
 ];
@@ -122,7 +139,7 @@ const ELECTRICITY_COLLECTION_FIELDS = [
 
 const LAMP_MAPPINGS_COLLECTION_FIELDS = [
   ["local_id", "text"],
-  ["room_id", "text"],  // Room identifier (room_id from rooms.json, e.g., "1205", "3308")
+  ["room_id", "text"],
   ["room_name", "text"], // Display name (e.g., "B105", "C308")
   ["lamp_id", "number"],
   ["lamp_name", "text"],
@@ -134,102 +151,41 @@ const LAMP_MAPPINGS_COLLECTION_FIELDS = [
   ["assigned", "bool"],
 ];
 
+const LAMP_CATALOG_COLLECTION_FIELDS = [
+  ["local_id", "text"],
+  ["room_id", "text"],
+  ["profile", "text"],
+  ["groups", "json"],
+  ["lamps", "json"],
+  ["updated_at", "text"],
+];
+
+const SETTINGS_COLLECTION_FIELDS = [
+  ["local_id", "text"],
+  ["value", "json"],
+];
+
+const TUS_COLLECTION_FIELDS = [
+  ["local_id", "text"],
+  ["workbooks", "json"],
+  ["updated_at", "text"],
+];
+
+const KWH_REPORT_COLLECTION_FIELDS = [
+  ["local_id", "text"],
+  ["date", "text"],
+  ["file", "file"],
+];
+
 export const groups = ["Living", "Kitchen", "Balkon", "M.Bath", "M.Bed", "G.Bath", "G.Bed"];
 
 const DEFAULT_LANDING_CONTENT = {
-  slides: [
-    {
-      image: "https://images.unsplash.com/photo-1486406146926-c627a92ad1ab?auto=format&fit=crop&w=1800&q=82",
-      title: "Building Operation Center",
-      text: "Monitoring ruang, perangkat, dan kesiapan operasional dalam satu portal engineering.",
-    },
-    {
-      image: "https://images.unsplash.com/photo-1497366754035-f200968a6e72?auto=format&fit=crop&w=1800&q=82",
-      title: "Coordinated Field Work",
-      text: "Jadwal, overhandle, dan eskalasi kerja dibuat mudah dibaca oleh tim lapangan.",
-    },
-    {
-      image: "https://images.unsplash.com/photo-1581092160562-40aa08e78837?auto=format&fit=crop&w=1800&q=82",
-      title: "Engineering Reliability",
-      text: "Smart room, MQTT, OTA, dan database room tetap berada di area aman setelah login.",
-    },
-  ],
-  schedule: {
-    title: "Informasi jadwal operasional hari ini",
-    text: "Area ini disiapkan untuk poster jadwal, pengumuman kerja, atau informasi visual dari tim engineering.",
-    image: "https://images.unsplash.com/photo-1517048676732-d65bc937f952?auto=format&fit=crop&w=2200&q=82",
-  },
-  handovers: [
-    { time: "08:00", title: "Panel D Tower", text: "Cek status breaker, suhu panel, dan catat temuan abnormal." },
-    { time: "10:30", title: "Smart Room D107", text: "Verifikasi gateway online, lamp mapping, dan respon channel fisik." },
-    { time: "14:00", title: "Public Area", text: "Follow up laporan lampu, sensor, dan koordinasi material pengganti." },
-    { time: "17:00", title: "Shift Closing", text: "Serahkan catatan pending, prioritas besok, dan kondisi kritikal." },
-  ],
-  teamImage: "https://images.unsplash.com/photo-1556761175-b413da4baf72?auto=format&fit=crop&w=1400&q=82",
-  team: [
-    { role: "Building Management", name: "Building Management", text: "Koordinasi tenant, akses area, approval pekerjaan, dan laporan prioritas.", image: "", icon: "domain" },
-    { role: "Supervisor Engineering", name: "Supervisor Engineering", text: "Validasi teknis, pembagian manpower, eskalasi gangguan, dan inspeksi hasil.", image: "", icon: "engineering" },
-    { role: "Staff Engineering", name: "Staff Engineering", text: "Eksekusi lapangan, monitoring perangkat, dokumentasi temuan, dan closing tiket.", image: "", icon: "badge" },
-  ],
+  slides: Array.from({ length: 3 }, () => ({ image: "", title: "", text: "" })),
+  schedule: { title: "", text: "", image: "" },
+  handovers: [],
+  teamImage: "",
+  team: Array.from({ length: 3 }, () => ({ role: "", name: "", text: "", image: "", icon: "" })),
 };
-
-export const LAMP_DEFINITIONS = [
-  // === LIVING (Group 0) ===
-  { id: 0, name: "Entrance",               group: 0, alias: "Entrance" },
-  { id: 1, name: "Living Track",           group: 0, alias: "LivTrack" },
-  { id: 2, name: "Living Ceiling",         group: 0, alias: "LivCeil" },
-  { id: 3, name: "Living Wall",            group: 0, alias: "LivWall" },
-  { id: 4, name: "Symphony Living",       group: 0, alias: "SymphonyLiving" },
-
-  // === KITCHEN / DINING (Group 1) ===
-  { id: 5, name: "Living Dining",          group: 1, alias: "LivDine" },
-  { id: 6, name: "Kitchen Track Dining",  group: 1, alias: "KitTrackDining" },
-  { id: 7, name: "Kitchen Pendant",        group: 1, alias: "KitPend" },
-  { id: 8, name: "Kitchen Ceiling",        group: 1, alias: "KitCeil" },
-  { id: 9, name: "Kitchen Wall",           group: 1, alias: "KitWall" },
-
-  // === BALKON (Group 2) ===
-  { id: 10, name: "Balkon Ceiling",       group: 2, alias: "BalCeil" },
-  { id: 11, name: "Balkon Storage",        group: 2, alias: "BalStor" },
-
-  // === MASTER BATH (Group 3) ===
-  { id: 12, name: "Master Bath Ceiling",   group: 3, alias: "MBathCeil" },
-  { id: 13, name: "Master Bath Wall",      group: 3, alias: "MBathWall" },
-  { id: 14, name: "Master Bath Blur",      group: 3, alias: "MBathBlur" },
-
-  // === MASTER BEDROOM (Group 4) ===
-  { id: 15, name: "Master Bedroom Ceiling", group: 4, alias: "MBedCeil" },
-  { id: 16, name: "Master Bedroom Track",   group: 4, alias: "MBedTrack" },
-  { id: 17, name: "Master Bedroom Wall",    group: 4, alias: "MBedWall" },
-  { id: 18, name: "Master Bedroom Head",    group: 4, alias: "MBedHead" },
-  { id: 19, name: "Symphony Master Bedroom", group: 4, alias: "SymphonyMasterBedroom" },
-
-  // === GUEST BATH (Group 5) ===
-  { id: 20, name: "Guest Bath Ceiling",    group: 5, alias: "GBathCeil" },
-  { id: 21, name: "Guest Bath Wall",       group: 5, alias: "GBathWall" },
-  { id: 22, name: "Guest Bath Blur",       group: 5, alias: "GBathBlur" },
-
-  // === GUEST BEDROOM (Group 6) ===
-  { id: 23, name: "Guest Bedroom Ceiling",  group: 6, alias: "GBedCeil" },
-  { id: 24, name: "Guest Bedroom Track",    group: 6, alias: "GBedTrack" },
-  { id: 25, name: "Guest Bedroom Wall",     group: 6, alias: "GBedWall" },
-  { id: 26, name: "Guest Bedroom Head",     group: 6, alias: "GBedHead" },
-  { id: 27, name: "Symphony Guest Bedroom", group: 6, alias: "SymphonyGuestBedroom" },
-];
-
-function createDefaultLamps() {
-  return LAMP_DEFINITIONS.map((definition) => ({
-    id: definition.id,
-    name: definition.name,
-    alias: definition.alias,
-    value: 0,
-    group: definition.group,
-    assigned: false,
-    role: definition.id % 2 === 0 ? "dimmer" : "relay",
-    node: Math.floor(definition.id / 4) + 1,
-    pin: definition.id % 4,
-  }));
-}
 
 function roomSlug(name) {
   const cleaned = String(name || "room")
@@ -252,13 +208,11 @@ function roomBaseTopic(room) {
 }
 
 function normalizeBrokerUrl(url) {
-  if (!url) return DEFAULT_BROKER_URL;
-  const value = String(url);
-  return value.includes("broker.hivemq.com") ? DEFAULT_BROKER_URL : value;
+  return String(url || "").trim();
 }
 
 function runtimeBrokerUrl(url) {
-  return HAS_ENV_BROKER_URL ? DEFAULT_BROKER_URL : normalizeBrokerUrl(url);
+  return DEFAULT_BROKER_URL || normalizeBrokerUrl(url);
 }
 
 function makeDefaultConfig() {
@@ -411,56 +365,111 @@ function roomToRecord(room) {
     site_id: room.site_id || "",
     floor_id: room.floor_id || "",
     room_id: room.room_id || "",
+    room_short: room.room_short || room.room_id || "",
     room_name: room.room_name || "",
+    meter_id: room.meter_id || "",
     room_slug: room.room_slug || "",
     base_topic: room.base_topic || "",
     gateway_topic: room.gateway_topic || "",
     aes_key: room.aes_key || "",
     broker_url: normalizeBrokerUrl(room.broker_url || ""),
-    lamp_count: Number(room.lamp_count ?? LAMP_DEFINITIONS.length),
-    group_count: Number(room.group_count ?? groups.length),
+    unit_type: room.unit_type || "",
+    lamp_count: Number(room.lamp_count ?? 0),
+    group_count: Number(room.group_count ?? 0),
   };
 }
 
 function recordToRoom(record) {
-  // New simplified format from rooms.json
+  // PocketBase room records may use either the simplified or runtime shape.
   if (record.room_name && record.meter_id !== undefined) {
-    // Use room_short as room_id (the topic identifier like "1205", "3308")
     const roomId = record.room_short ? record.room_short.toLowerCase() : roomSlug(record.room_name);
     const slug = roomSlug(record.room_name);
+    const unitType = unitTypeForRoom(record);
     return {
-      id: slug,  // Keep id as slug for internal reference
-      room_name: record.room_name,  // Display name (e.g., "B105", "C308")
-      room_id: roomId,  // Topic identifier (e.g., "1205", "3308")
+      id: migratedRoomLocalId(record) || slug,
+      room_name: record.room_name,
+      room_id: roomId,
+      room_short: record.room_short || roomId,
       room_slug: slug,
       meter_id: record.meter_id || "",
       aes_key: record.aes_key || "",
-      base_topic: `${DEFAULT_TOPIC_ROOT}/${roomId}`,  // wrart/1205, wrart/3308
-      gateway_topic: `${DEFAULT_TOPIC_ROOT}/${roomId}/cmd/gateway`,
-      broker_url: DEFAULT_BROKER_URL,
-      lamp_count: LAMP_DEFINITIONS.length,
-      group_count: groups.length,
-      site_id: "site-a",
-      floor_id: "floor-01",
+      base_topic: record.base_topic || `${DEFAULT_TOPIC_ROOT}/${roomId}`,
+      gateway_topic: record.gateway_topic || `${DEFAULT_TOPIC_ROOT}/${roomId}/cmd/gateway`,
+      broker_url: normalizeBrokerUrl(record.broker_url || DEFAULT_BROKER_URL),
+      unit_type: unitType,
+      lamp_count: Number(record.lamp_count ?? 0),
+      group_count: Number(record.group_count ?? 0),
+      site_id: record.site_id || "",
+      floor_id: record.floor_id || "",
     };
   }
 
   // Legacy format (from PocketBase or settings)
   const localId = migratedRoomLocalId(record);
+  const unitType = record.unit_type || unitTypeForRoom(record);
   return {
     id: localId || record.app_id || record.room_id || record.id,
     site_id: record.site_id,
     floor_id: record.floor_id,
     room_id: record.room_id,
+    room_short: record.room_short || record.room_id || "",
     room_name: record.room_name,
     room_slug: record.room_slug,
+    meter_id: record.meter_id || "",
     base_topic: record.base_topic,
     gateway_topic: record.gateway_topic,
     aes_key: record.aes_key || "",
     broker_url: normalizeBrokerUrl(record.broker_url),
-    lamp_count: record.lamp_count,
-    group_count: record.group_count,
+    unit_type: unitType,
+    lamp_count: Number(record.lamp_count ?? 0),
+    group_count: Number(record.group_count ?? 0),
   };
+}
+
+function recordToDatabaseRoom(record) {
+  const roomShort = record.room_short || record.room_id || "";
+  const unitType = record.unit_type || unitTypeForRoom({ ...record, room_short: roomShort });
+  return {
+    id: record.local_id || record.id,
+    room_name: record.room_name || "",
+    room_short: roomShort,
+    meter_id: record.meter_id || "",
+    aes_key: record.aes_key || "",
+    unit_type: unitType,
+    lamp_profile: unitType ? profileForUnitType(unitType) : "",
+    lamp_count: Number(record.lamp_count ?? 0),
+    group_count: Number(record.group_count ?? 0),
+  };
+}
+
+function databaseRoomToPocketBaseRecord(room, existing = {}) {
+  const roomName = String(room.room_name || "").trim();
+  const roomShort = String(room.room_short || "").trim();
+  const roomSlugValue = roomSlug(roomName);
+  const roomId = roomShort.toLowerCase() || roomSlugValue;
+  const previousTopic = String(existing.base_topic || "");
+  const topicRoot = previousTopic.includes("/")
+    ? previousTopic.split("/").slice(0, -1).join("/")
+    : DEFAULT_TOPIC_ROOT;
+  const unitType = room.unit_type !== undefined ? room.unit_type : existing.unit_type || "";
+  const runtimeRoom = {
+    id: existing.local_id || roomSlugValue,
+    site_id: existing.site_id || "",
+    floor_id: existing.floor_id || "",
+    room_id: roomId,
+    room_short: roomShort,
+    room_name: roomName,
+    meter_id: room.meter_id || "",
+    room_slug: roomSlugValue,
+    base_topic: `${topicRoot || DEFAULT_TOPIC_ROOT}/${roomId}`,
+    gateway_topic: `${topicRoot || DEFAULT_TOPIC_ROOT}/${roomId}/cmd/gateway`,
+    aes_key: room.aes_key || "",
+    broker_url: existing.broker_url || DEFAULT_BROKER_URL,
+    unit_type: unitType,
+    lamp_count: Number(existing.lamp_count ?? room.lamp_count ?? 0),
+    group_count: Number(existing.group_count ?? room.group_count ?? 0),
+  };
+  return roomToRecord(runtimeRoom);
 }
 
 function migratedRoomLocalId(record = {}) {
@@ -551,7 +560,9 @@ function recordToGateway(record) {
 export class SmartHomeBackend {
   constructor() {
     this.config = makeDefaultConfig();
-    this.lamps = createDefaultLamps();
+    this.lamps = [];
+    this.lampGroups = [];
+    this.lampProfile = "";
     this.rf = Array.from({ length: 8 }, (_, slot) => ({ slot, code: "", targetType: 1, targetId: slot, value: 254, mode: 1 }));
     this.logs = [];
     this.commandAcks = {};
@@ -561,8 +572,9 @@ export class SmartHomeBackend {
     this.lastMappingResponse = null;
     this.roomPresence = {};
     this.roomLampStates = {}; // Store lamp states per room: { roomId: { lampId: { value, name, alias } } }
-    this.landing = normalizeLandingContent();
-    this.electricityRooms = defaultElectricityRooms();
+    this.roomLampCatalog = {}; // Katalog lampu per room dari gateway: { roomId: { profile, groups, lamps } }
+    this.landing = null;
+    this.electricityRooms = [];
     this.lampMappings = []; // Store lamp mappings for all rooms
     this.connection = "offline";
     this.client = null;
@@ -577,9 +589,9 @@ export class SmartHomeBackend {
       lastError: null,
     };
     this.database = {
-      mode: this.pb ? "pocketbase" : "local",
-      status: this.pb ? "connecting" : "local",
-      message: this.pb ? POCKETBASE_URL : "JSON lokal",
+      mode: this.pb ? "pocketbase" : "unavailable",
+      status: this.pb ? "connecting" : "error",
+      message: this.pb ? POCKETBASE_URL : "PocketBase belum dikonfigurasi",
     };
   }
 
@@ -589,86 +601,23 @@ export class SmartHomeBackend {
   }
 
   async init() {
-    await fs.mkdir(DATA_DIR, { recursive: true });
-
-    // Load rooms from rooms.json (single source of truth)
-    try {
-      const roomsData = JSON.parse(await fs.readFile(ROOMS_FILE, "utf8"));
-      if (Array.isArray(roomsData) && roomsData.length > 0) {
-        this.config.rooms = roomsData.map((room) => recordToRoom(room));
-        this.invalidateTopicRoomMap(); // Rebuild map on init
-        this.addLog("config", "Rooms loaded from database", `${this.config.rooms.length} rooms`);
-      }
-    } catch {
-      // Fallback to config file if rooms.json doesn't exist
-    }
-
-    // Also check config file for additional settings (not rooms anymore)
-    try {
-      const stored = JSON.parse(await fs.readFile(CONFIG_FILE, "utf8"));
-      // Keep broker settings from config
-      this.config.brokerUrl = stored.brokerUrl || DEFAULT_BROKER_URL;
-      this.config.topicRoot = stored.topicRoot || DEFAULT_TOPIC_ROOT;
-      // Keep selectedRoomId if it exists
-      if (stored.selectedRoomId) {
-        this.config.selectedRoomId = stored.selectedRoomId;
-      }
-      // Normalize topicRoot to WRART format
-      const oldRoots = ["digitels", "engineeringtus", "TUS", "home"];
-      if (oldRoots.includes(this.config.topicRoot)) {
-        this.config.topicRoot = DEFAULT_TOPIC_ROOT;
-        this.addLog("config", "topicRoot updated", this.config.topicRoot);
-      }
-    } catch {
-      // Config file doesn't exist, that's fine
-    }
+    if (!this.pb) throw new Error("PocketBase wajib dikonfigurasi; backend tidak memakai data lokal.");
 
     await this.loadPocketBaseState();
     await this.loadLandingContent();
     await this.loadElectricityRooms();
     await this.loadLampMappings();
     this.applyRuntimeBroker();
-    this.connectMqtt();
+    if (this.config.brokerUrl) this.connectMqtt();
+    else this.addLog("config", "MQTT belum dikonfigurasi", "Tambahkan broker_url ke pengaturan PocketBase atau MQTT_BROKER_URL.");
   }
 
   async loadLandingContent() {
-    await fs.mkdir(DATA_DIR, { recursive: true });
-    if (this.pb) {
-      try {
-        await this.ensurePocketBaseAuth();
-        await this.ensurePocketBaseCollections();
-        const record = await this.findPocketBaseRecord(POCKETBASE_LANDING_COLLECTION, "default");
-        if (record?.content) {
-          this.landing = normalizeLandingContent(record.content);
-          await this.persistLandingContent();
-          return;
-        }
-      } catch (error) {
-        this.database.status = "error";
-        this.database.message = error.message;
-        this.addLog("database-error", "PocketBase landing gagal, memakai cache lokal", error.message);
-      }
-    }
-    try {
-      const stored = JSON.parse(await fs.readFile(LANDING_FILE, "utf8"));
-      this.landing = normalizeLandingContent(stored);
-      if (landingWasTrimmed(stored, this.landing)) {
-        await this.persistLandingContent();
-        this.addLog("landing", "Konten landing dibersihkan", "Gambar data URL terlalu besar diganti fallback");
-      }
-      if (this.pb) {
-        this.landing = await this.storeLandingInPocketBase(this.landing);
-        await this.persistLandingContent();
-      }
-    } catch {
-      this.landing = normalizeLandingContent();
-      await this.persistLandingContent();
-    }
-  }
-
-  async persistLandingContent() {
-    await fs.mkdir(DATA_DIR, { recursive: true });
-    await fs.writeFile(LANDING_FILE, JSON.stringify(this.landing, null, 2));
+    await this.ensurePocketBaseAuth();
+    await this.ensurePocketBaseCollections();
+    const record = await this.findPocketBaseRecord(POCKETBASE_LANDING_COLLECTION, "default");
+    this.landing = record?.content ? normalizeLandingContent(record.content) : null;
+    return this.landing;
   }
 
   async updateLandingContent(input) {
@@ -677,30 +626,22 @@ export class SmartHomeBackend {
       updated_at: new Date().toISOString(),
     });
 
-    this.landing = this.pb ? await this.storeLandingInPocketBase(content) : content;
-    await this.persistLandingContent();
+    this.landing = await this.storeLandingInPocketBase(content);
     this.addLog("landing", "Konten landing diperbarui", this.landing.updated_at);
     return { landing: this.landing };
   }
 
   async storeLandingInPocketBase(content) {
-    try {
-      await this.ensurePocketBaseAuth();
-      await this.ensurePocketBaseCollections();
-      const landing = await this.uploadLandingImages(content);
-      await this.upsertPocketBaseRecord(POCKETBASE_LANDING_COLLECTION, "default", {
-        local_id: "default",
-        content: landing,
-      });
-      this.database.status = "synced";
-      this.database.message = `PocketBase ${POCKETBASE_URL}`;
-      return landing;
-    } catch (error) {
-      this.database.status = "error";
-      this.database.message = error.message;
-      this.addLog("database-error", "PocketBase landing sync gagal, memakai cache lokal", error.message);
-      return content;
-    }
+    await this.ensurePocketBaseAuth();
+    await this.ensurePocketBaseCollections();
+    const landing = await this.uploadLandingImages(content);
+    await this.upsertPocketBaseRecord(POCKETBASE_LANDING_COLLECTION, "default", {
+      local_id: "default",
+      content: landing,
+    });
+    this.database.status = "synced";
+    this.database.message = `PocketBase ${POCKETBASE_URL}`;
+    return landing;
   }
 
   async uploadLandingAsset(assetKey, value) {
@@ -740,57 +681,12 @@ export class SmartHomeBackend {
   }
 
   async loadElectricityRooms() {
-    await fs.mkdir(DATA_DIR, { recursive: true });
-    if (this.pb) {
-      try {
-        await this.ensurePocketBaseAuth();
-        await this.ensurePocketBaseCollections();
-        const records = await this.pb.collection(POCKETBASE_ELECTRICITY_COLLECTION).getFullList({ sort: "room_name,denah_room_name" });
-        const pocketBaseRooms = records.map(recordToElectricityRoom);
-        const pocketBaseIds = new Set(pocketBaseRooms.map((room) => room.id));
-        const localRooms = await this.readElectricityFile();
-        const localOnlyRooms = localRooms
-          .filter((room) => room.id && !pocketBaseIds.has(room.id));
-        this.electricityRooms = [...pocketBaseRooms, ...localOnlyRooms]
-          .sort((a, b) => `${a.room_name} ${a.denah_room_name}`.localeCompare(`${b.room_name} ${b.denah_room_name}`));
-        if (localOnlyRooms.length) {
-          await Promise.all(localOnlyRooms.map((room) =>
-            this.upsertPocketBaseRecord(POCKETBASE_ELECTRICITY_COLLECTION, room.id, electricityRoomToRecord(room))
-          ));
-          this.addLog("database", "PocketBase electricity diseed dari cache lokal", `${localOnlyRooms.length} room`);
-        } else {
-          this.addLog("database", "PocketBase electricity dimuat", `pocketbase=${pocketBaseRooms.length}, lokal=${localRooms.length}`);
-        }
-        await this.persistElectricityRooms();
-        return;
-      } catch (error) {
-        this.database.status = "error";
-        this.database.message = error.message;
-        this.addLog("database-error", "PocketBase electricity gagal, memakai cache lokal", error.message);
-      }
-    }
-
-    try {
-      const stored = await this.readElectricityFile();
-      this.electricityRooms = stored.length ? stored : defaultElectricityRooms();
-    } catch {
-      this.electricityRooms = defaultElectricityRooms();
-      await this.persistElectricityRooms();
-    }
-  }
-
-  async readElectricityFile() {
-    try {
-      const stored = JSON.parse(await fs.readFile(ELECTRICITY_FILE, "utf8"));
-      return Array.isArray(stored) ? stored.map(normalizeElectricityRoom) : [];
-    } catch {
-      return [];
-    }
-  }
-
-  async persistElectricityRooms() {
-    await fs.mkdir(DATA_DIR, { recursive: true });
-    await fs.writeFile(ELECTRICITY_FILE, JSON.stringify(this.electricityRooms, null, 2));
+    await this.ensurePocketBaseAuth();
+    await this.ensurePocketBaseCollections();
+    const records = await this.pb.collection(POCKETBASE_ELECTRICITY_COLLECTION).getFullList({ sort: "room_name,denah_room_name" });
+    this.electricityRooms = records.map(recordToElectricityRoom);
+    this.addLog("database", "PocketBase electricity dimuat", `${records.length} records`);
+    return this.electricityRooms;
   }
 
   async saveElectricityRoom(input) {
@@ -798,17 +694,10 @@ export class SmartHomeBackend {
     if (!room.room_name && !room.denah_room_name) throw new Error("nama room wajib diisi");
     if (!room.meter_number) throw new Error("nomor meter wajib diisi");
 
-    this.electricityRooms = [
-      ...this.electricityRooms.filter((item) => item.id !== room.id),
-      room,
-    ].sort((a, b) => String(a.room_name).localeCompare(String(b.room_name)));
-
-    await this.persistElectricityRooms();
-    if (this.pb) {
-      await this.upsertPocketBaseRecord(POCKETBASE_ELECTRICITY_COLLECTION, room.id, electricityRoomToRecord(room));
-      this.database.status = "synced";
-      this.database.message = `PocketBase ${POCKETBASE_URL}`;
-    }
+    await this.ensurePocketBaseAuth();
+    await this.ensurePocketBaseCollections();
+    await this.upsertPocketBaseRecord(POCKETBASE_ELECTRICITY_COLLECTION, room.id, electricityRoomToRecord(room));
+    await this.loadElectricityRooms();
     this.addLog("electricity", "Database electricity disimpan", `${room.room_name} / ${room.denah_room_name}`);
     return this.snapshot();
   }
@@ -816,9 +705,8 @@ export class SmartHomeBackend {
   async deleteElectricityRoom(id) {
     const room = this.electricityRooms.find((item) => item.id === id);
     if (!room) throw new Error("data electricity tidak ditemukan");
-    this.electricityRooms = this.electricityRooms.filter((item) => item.id !== id);
-    await this.persistElectricityRooms();
-    if (this.pb) await this.deletePocketBaseRecord(POCKETBASE_ELECTRICITY_COLLECTION, id);
+    await this.deletePocketBaseRecord(POCKETBASE_ELECTRICITY_COLLECTION, id);
+    await this.loadElectricityRooms();
     this.addLog("electricity", "Database electricity dihapus", `${room.room_name} / ${room.denah_room_name}`);
     return this.snapshot();
   }
@@ -826,31 +714,13 @@ export class SmartHomeBackend {
   // ========== Lamp Mappings CRUD ==========
 
   async loadLampMappings() {
-    if (!this.pb) {
-      this.lampMappings = [];
-      this.addLog("database", "Lamp mappings cleared", "No PocketBase - using empty");
-      return;
-    }
-
-    try {
-      await this.ensurePocketBaseAuth();
-      await this.ensurePocketBaseCollections();
-      const records = await this.pb.collection(POCKETBASE_LAMP_MAPPINGS_COLLECTION).getFullList({ sort: "room_name,lamp_id" });
-      let mappings = records.map(this.recordToLampMapping);
-
-      this.addLog("database", "Lamp mappings loaded from PocketBase", `${records.length} raw records`);
-
-      // Cleanup duplicates - keep only one mapping per lamp per room
-      mappings = this.cleanupDuplicateMappings(mappings);
-
-      this.lampMappings = mappings;
-      this.addLog("database", "Lamp mappings in memory", `${this.lampMappings.length} after cleanup`);
-    } catch (error) {
-      this.database.status = "error";
-      this.database.message = error.message;
-      this.lampMappings = [];
-      this.addLog("database-error", "PocketBase lamp mappings gagal", error.message);
-    }
+    await this.ensurePocketBaseAuth();
+    await this.ensurePocketBaseCollections();
+    const records = await this.pb.collection(POCKETBASE_LAMP_MAPPINGS_COLLECTION).getFullList({ sort: "room_name,lamp_id" });
+    const mappings = this.cleanupDuplicateMappings(records.map(this.recordToLampMapping));
+    this.lampMappings = mappings;
+    this.addLog("database", "PocketBase lamp mappings dimuat", `${mappings.length} records`);
+    return this.lampMappings;
   }
 
   // Remove duplicate mappings - keep only ONE entry per lamp_id per room
@@ -909,63 +779,41 @@ export class SmartHomeBackend {
   }
 
   async persistLampMappings() {
-    if (!this.pb) return;
+    await this.ensurePocketBaseAuth();
+    await this.ensurePocketBaseCollections();
 
-    try {
-      await this.ensurePocketBaseAuth();
-      await this.ensurePocketBaseCollections();
+    const existingRecords = await this.pb.collection(POCKETBASE_LAMP_MAPPINGS_COLLECTION).getFullList();
 
-      // Get all existing records from PocketBase
-      const existingRecords = await this.pb.collection(POCKETBASE_LAMP_MAPPINGS_COLLECTION).getFullList();
+    const existingByKey = new Map();
+    for (const record of existingRecords) {
+      const key = `${String(record.room_id || "").toLowerCase()}_${record.lamp_id ?? 0}`;
+      if (!existingByKey.has(key)) existingByKey.set(key, []);
+      existingByKey.get(key).push(record);
+    }
 
-      // Group existing records by room_id + lamp_id for efficient deletion
-      const existingByKey = new Map();
-      for (const r of existingRecords) {
-        const roomId = (r.room_id || "").toLowerCase();
-        const lampId = r.lamp_id?.toString() || "0";
-        const key = `${roomId}_${lampId}`;
-        if (!existingByKey.has(key)) {
-          existingByKey.set(key, []);
-        }
-        existingByKey.get(key).push(r);
+    const currentByKey = new Map(this.lampMappings.map((mapping) => [
+      `${String(mapping.room_id || "").toLowerCase()}_${mapping.lamp_id ?? 0}`,
+      mapping,
+    ]));
+
+    for (const [key, records] of existingByKey) {
+      const current = currentByKey.get(key);
+      if (current) {
+        await this.pb.collection(POCKETBASE_LAMP_MAPPINGS_COLLECTION).update(
+          records[0].id,
+          this.lampMappingToRecord(current)
+        );
       }
-
-      // Get current mappings grouped by room_id + lamp_id
-      const currentByKey = new Map();
-      for (const m of this.lampMappings) {
-        const roomId = (m.room_id || "").toLowerCase();
-        const lampId = m.lamp_id?.toString() || "0";
-        const key = `${roomId}_${lampId}`;
-        currentByKey.set(key, m);
+      for (const record of current ? records.slice(1) : records) {
+        await this.pb.collection(POCKETBASE_LAMP_MAPPINGS_COLLECTION).delete(record.id);
       }
+    }
 
-      // Delete ALL existing records for each room+lamp combination first
-      let deletedCount = 0;
-      for (const [key, records] of existingByKey) {
-        for (const r of records) {
-          try {
-            await this.pb.collection(POCKETBASE_LAMP_MAPPINGS_COLLECTION).delete(r.id);
-            deletedCount++;
-          } catch (e) {
-            // Ignore delete errors
-          }
-        }
+    for (const mapping of this.lampMappings) {
+      const key = `${String(mapping.room_id || "").toLowerCase()}_${mapping.lamp_id ?? 0}`;
+      if (!existingByKey.has(key)) {
+        await this.pb.collection(POCKETBASE_LAMP_MAPPINGS_COLLECTION).create(this.lampMappingToRecord(mapping));
       }
-
-      // Now INSERT all current mappings (no duplicates possible since we deleted all first)
-      for (const mapping of this.lampMappings) {
-        try {
-          await this.pb.collection(POCKETBASE_LAMP_MAPPINGS_COLLECTION).create(this.lampMappingToRecord(mapping));
-        } catch (e) {
-          this.addLog("database-error", "Failed to insert mapping", `${mapping.room_id}/${mapping.lamp_id}`);
-        }
-      }
-
-      if (deletedCount > 0) {
-        this.addLog("database", "PocketBase cleaned", `Deleted ${deletedCount} duplicates, inserted ${this.lampMappings.length} unique`);
-      }
-    } catch (error) {
-      this.addLog("database-error", "PocketBase persist lamp mappings gagal", error.message);
     }
   }
 
@@ -1126,7 +974,7 @@ export class SmartHomeBackend {
   }
 
   async ensurePocketBaseCollections() {
-    if (!this.pb) return;
+    if (!this.pb) throw new Error("PocketBase belum dikonfigurasi");
     await Promise.all([
       this.ensurePocketBaseCollection(POCKETBASE_ROOMS_COLLECTION, ROOM_COLLECTION_FIELDS),
       this.ensurePocketBaseCollection(POCKETBASE_GATEWAYS_COLLECTION, GATEWAY_COLLECTION_FIELDS),
@@ -1135,19 +983,24 @@ export class SmartHomeBackend {
       this.ensurePocketBaseCollection(POCKETBASE_LANDING_ASSETS_COLLECTION, LANDING_ASSET_COLLECTION_FIELDS, { listRule: "", viewRule: "" }),
       this.ensurePocketBaseCollection(POCKETBASE_ELECTRICITY_COLLECTION, ELECTRICITY_COLLECTION_FIELDS, { listRule: "", viewRule: "" }),
       this.ensurePocketBaseCollection(POCKETBASE_LAMP_MAPPINGS_COLLECTION, LAMP_MAPPINGS_COLLECTION_FIELDS, { listRule: "", viewRule: "" }),
+      this.ensurePocketBaseCollection(POCKETBASE_LAMP_CATALOG_COLLECTION, LAMP_CATALOG_COLLECTION_FIELDS, { listRule: "", viewRule: "" }),
+      this.ensurePocketBaseCollection(POCKETBASE_SETTINGS_COLLECTION, SETTINGS_COLLECTION_FIELDS),
+      this.ensurePocketBaseCollection(POCKETBASE_TUS_COLLECTION, TUS_COLLECTION_FIELDS, { listRule: "", viewRule: "" }),
+      this.ensurePocketBaseCollection(POCKETBASE_KWH_REPORTS_COLLECTION, KWH_REPORT_COLLECTION_FIELDS, { listRule: "", viewRule: "" }),
     ]);
   }
 
-  pocketBaseFileUrl(collectionName, record, fileName) {
-    // For firmware downloads, use HTTP for ESP32 compatibility
-    // PocketBase typically runs on same network, HTTPS not needed
+  pocketBaseFileUrl(collectionName, record, fileName, options = {}) {
+    // Firmware ESP32 butuh HTTP biasa (ESP32 tidak selalu mendukung TLS),
+    // sedangkan aset landing page dimuat browser sehingga harus ikut skema
+    // website (https) agar tidak kena mixed content.
     const pbUrl = POCKETBASE_PUBLIC_URL || POCKETBASE_URL || "";
-    const httpUrl = pbUrl.replace(/^https:/, "http:");
-    return `${httpUrl}/api/files/${collectionName}/${record.id}/${encodeURIComponent(fileName)}`;
+    const baseUrl = options.forceHttp ? pbUrl.replace(/^https:/, "http:") : pbUrl;
+    return `${baseUrl}/api/files/${collectionName}/${record.id}/${encodeURIComponent(fileName)}`;
   }
 
   firmwareFileUrl(record, fileName) {
-    return this.pocketBaseFileUrl(POCKETBASE_FIRMWARES_COLLECTION, record, fileName);
+    return this.pocketBaseFileUrl(POCKETBASE_FIRMWARES_COLLECTION, record, fileName, { forceHttp: true });
   }
 
   async uploadFirmware(input = {}) {
@@ -1195,35 +1048,101 @@ export class SmartHomeBackend {
     }));
   }
 
+  async loadTusDatabase() {
+    await this.ensurePocketBaseAuth();
+    await this.ensurePocketBaseCollections();
+    const record = await this.findPocketBaseRecord(POCKETBASE_TUS_COLLECTION, "workbooks");
+    return {
+      workbooks: Array.isArray(record?.workbooks) ? record.workbooks : [],
+      updated_at: record?.updated_at || "",
+    };
+  }
+
+  async saveTusDatabase(input = {}) {
+    if (!Array.isArray(input.workbooks)) throw new Error("format database TUS tidak valid");
+    await this.ensurePocketBaseAuth();
+    await this.ensurePocketBaseCollections();
+    const payload = {
+      local_id: "workbooks",
+      workbooks: input.workbooks,
+      updated_at: new Date().toISOString(),
+    };
+    await this.upsertPocketBaseRecord(POCKETBASE_TUS_COLLECTION, "workbooks", payload);
+    return { workbooks: payload.workbooks, updated_at: payload.updated_at };
+  }
+
+  async saveKwhReport(input = {}) {
+    const date = String(input.date || "").trim();
+    const rawBase64 = String(input.file_base64 || "").replace(/^data:.*?;base64,/, "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("tanggal report KWH tidak valid");
+    if (!rawBase64) throw new Error("file report KWH kosong");
+
+    await this.ensurePocketBaseAuth();
+    await this.ensurePocketBaseCollections();
+    const fileName = `pendataan-kwh-${date}.xlsx`;
+    const form = new FormData();
+    form.append("local_id", date);
+    form.append("date", date);
+    form.append("file", new Blob([Buffer.from(rawBase64, "base64")], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    }), fileName);
+    const existing = await this.findPocketBaseRecord(POCKETBASE_KWH_REPORTS_COLLECTION, date);
+    const record = existing
+      ? await this.pb.collection(POCKETBASE_KWH_REPORTS_COLLECTION).update(existing.id, form)
+      : await this.pb.collection(POCKETBASE_KWH_REPORTS_COLLECTION).create(form);
+    const storedFile = Array.isArray(record.file) ? record.file[0] : record.file;
+    return { ok: true, file: storedFile || fileName, saved_at: record.updated || record.created || new Date().toISOString() };
+  }
+
   async loadPocketBaseState() {
-    if (!this.pb) return;
-    try {
-      await this.ensurePocketBaseAuth();
-      await this.ensurePocketBaseCollections();
-      const [roomRecords, gatewayRecords] = await Promise.all([
-        this.pb.collection(POCKETBASE_ROOMS_COLLECTION).getFullList({ sort: "site_id,floor_id,room_id" }),
-        this.pb.collection(POCKETBASE_GATEWAYS_COLLECTION).getFullList({ sort: "-last_seen_at" }),
-      ]);
-      // Note: Rooms are now managed via rooms.json only, not merged from PocketBase
-      // This ensures only the 207 rooms from rooms.json are used
-      this.config.gateways = mergeGatewayList(gatewayRecords.map(recordToGateway)).map((gateway) => this.normalizeGateway(gateway));
-      this.config.brokerUrl = normalizeBrokerUrl(this.activeRoom()?.broker_url || this.config.brokerUrl);
-      this.database.status = "synced";
-      this.database.message = `PocketBase ${POCKETBASE_URL}`;
-      await fs.writeFile(CONFIG_FILE, JSON.stringify(this.config, null, 2));
-      await this.syncPocketBaseState();
-    } catch (error) {
-      this.database.status = "error";
-      this.database.message = error.message;
-      this.addLog("database-error", "PocketBase load gagal, memakai cache lokal", error.message);
+    await this.ensurePocketBaseAuth();
+    await this.ensurePocketBaseCollections();
+    const [roomRecords, gatewayRecords, settingsRecord, catalogRecords] = await Promise.all([
+      this.pb.collection(POCKETBASE_ROOMS_COLLECTION).getFullList({ sort: "site_id,floor_id,room_id" }),
+      this.pb.collection(POCKETBASE_GATEWAYS_COLLECTION).getFullList({ sort: "-last_seen_at" }),
+      this.findPocketBaseRecord(POCKETBASE_SETTINGS_COLLECTION, "runtime"),
+      this.pb.collection(POCKETBASE_LAMP_CATALOG_COLLECTION).getFullList(),
+    ]);
+    this.roomLampCatalog = Object.fromEntries(catalogRecords.map((record) => [
+      record.local_id,
+      {
+        profile: record.profile || "",
+        groups: Array.isArray(record.groups) ? record.groups : [],
+        lamps: Array.isArray(record.lamps) ? record.lamps : [],
+        received_at: record.updated_at ? new Date(record.updated_at).getTime() : 0,
+      },
+    ]));
+    this.config.rooms = roomRecords.map(recordToRoom);
+    this.config.gateways = mergeGatewayList(gatewayRecords.map(recordToGateway))
+      .map((gateway) => this.normalizeGateway(gateway));
+    const settings = settingsRecord?.value || {};
+    this.config.topicRoot = settings.topicRoot || DEFAULT_TOPIC_ROOT;
+    const requestedRoomId = settings.selectedRoomId || "";
+    this.config.selectedRoomId = this.config.rooms.some((room) => room.id === requestedRoomId)
+      ? requestedRoomId
+      : (this.config.rooms[0]?.id || "");
+    this.config.brokerUrl = runtimeBrokerUrl(this.activeRoom()?.broker_url || "");
+    this.invalidateTopicRoomMap();
+
+    const activeRoom = this.activeRoom();
+    if (activeRoom) this.applyRoomLampProfile(activeRoom);
+    else {
+      this.lamps = [];
+      this.lampGroups = [];
+      this.lampProfile = "";
     }
+
+    this.database.status = "synced";
+    this.database.message = `PocketBase ${POCKETBASE_URL}`;
+    this.addLog("database", "PocketBase state dimuat", `rooms=${roomRecords.length}, gateways=${gatewayRecords.length}`);
   }
 
   async findPocketBaseRecord(collectionName, localId) {
     try {
       return await this.pb.collection(collectionName).getFirstListItem(`local_id="${pbString(localId)}"`, { requestKey: null });
-    } catch {
-      return null;
+    } catch (error) {
+      if (error?.status === 404 || error?.response?.code === 404) return null;
+      throw error;
     }
   }
 
@@ -1234,50 +1153,62 @@ export class SmartHomeBackend {
   }
 
   async deletePocketBaseRecord(collectionName, localId) {
-    try {
-      const existing = await this.findPocketBaseRecord(collectionName, localId);
-      if (existing) await this.pb.collection(collectionName).delete(existing.id);
-    } catch (error) {
-      this.database.status = "error";
-      this.database.message = error.message;
-      this.addLog("database-error", "PocketBase delete gagal", error.message);
-    }
+    const existing = await this.findPocketBaseRecord(collectionName, localId);
+    if (existing) await this.pb.collection(collectionName).delete(existing.id);
+  }
+
+  async persistRoomLampCatalog(room, catalog) {
+    await this.ensurePocketBaseAuth();
+    await this.ensurePocketBaseCollections();
+    const updatedAt = new Date().toISOString();
+    await this.upsertPocketBaseRecord(POCKETBASE_LAMP_CATALOG_COLLECTION, room.id, {
+      local_id: room.id,
+      room_id: room.room_id || "",
+      profile: catalog.profile || "",
+      groups: catalog.groups || [],
+      lamps: catalog.lamps || [],
+      updated_at: updatedAt,
+    });
   }
 
   async syncPocketBaseState() {
-    if (!this.pb) return;
-    try {
-      await this.ensurePocketBaseAuth();
-      await this.ensurePocketBaseCollections();
-      await Promise.all([
-        ...this.config.rooms.map((room) => this.upsertPocketBaseRecord(POCKETBASE_ROOMS_COLLECTION, room.id, roomToRecord(room))),
-        ...mergeGatewayList(this.config.gateways || []).map((gateway) => this.upsertPocketBaseRecord(POCKETBASE_GATEWAYS_COLLECTION, gateway.id || gateway.mac, gatewayToRecord(this.normalizeGateway(gateway)))),
-      ]);
-      this.database.status = "synced";
-      this.database.message = `PocketBase ${POCKETBASE_URL}`;
-    } catch (error) {
-      this.database.status = "error";
-      this.database.message = error.message;
-      this.addLog("database-error", "PocketBase sync gagal", error.message);
-    }
+    await this.ensurePocketBaseAuth();
+    await this.ensurePocketBaseCollections();
+    await Promise.all([
+      ...this.config.rooms.map((room) => this.upsertPocketBaseRecord(POCKETBASE_ROOMS_COLLECTION, room.id, roomToRecord(room))),
+      ...mergeGatewayList(this.config.gateways || []).map((gateway) =>
+        this.upsertPocketBaseRecord(POCKETBASE_GATEWAYS_COLLECTION, gateway.id || gateway.mac, gatewayToRecord(this.normalizeGateway(gateway)))
+      ),
+      this.upsertPocketBaseRecord(POCKETBASE_SETTINGS_COLLECTION, "runtime", {
+        local_id: "runtime",
+        value: {
+          topicRoot: this.config.topicRoot,
+          selectedRoomId: this.config.selectedRoomId,
+        },
+      }),
+    ]);
+    this.database.status = "synced";
+    this.database.message = `PocketBase ${POCKETBASE_URL}`;
   }
 
   normalizeRoom(room) {
-    const roomName = room.room_name || room.name || "Room";
+    const roomName = room.room_name || room.name || "";
     const rawRoomId = room.room_id || "";
     const cleanedRoomId = rawRoomId ? roomSlug(rawRoomId) : "";
     const slug = cleanedRoomId || roomSlug(roomName);
+    const unitType = room.unit_type || unitTypeForRoom(room);
     const next = {
       ...room,
       id: room.id || slug,
       room_id: cleanedRoomId || slug,  // Clean room_id (strip "room-" prefix)
       room_slug: slug,
-      site_id: room.site_id || "site-a",
-      floor_id: room.floor_id || "floor-01",
+      site_id: room.site_id || "",
+      floor_id: room.floor_id || "",
       room_name: roomName,
-      broker_url: normalizeBrokerUrl(room.broker_url || this.config?.brokerUrl || DEFAULT_BROKER_URL),
-      lamp_count: Number(room.lamp_count ?? LAMP_DEFINITIONS.length),
-      group_count: Number(room.group_count ?? groups.length),
+      broker_url: normalizeBrokerUrl(room.broker_url || this.config?.brokerUrl || ""),
+      unit_type: unitType,
+      lamp_count: Number(room.lamp_count ?? 0),
+      group_count: Number(room.group_count ?? 0),
     };
     // Recalculate base_topic if it has old format (digitels, engineeringtus, TUS, home, etc.)
     const oldPrefixes = ["digitels/", "engineeringtus/", "TUS/", "home/"];
@@ -1479,8 +1410,6 @@ export class SmartHomeBackend {
   }
 
   async persistConfig() {
-    await fs.mkdir(DATA_DIR, { recursive: true });
-    await fs.writeFile(CONFIG_FILE, JSON.stringify(this.config, null, 2));
     await this.syncPocketBaseState();
   }
 
@@ -1495,6 +1424,8 @@ export class SmartHomeBackend {
       selectedRoomId: this.config.selectedRoomId,
       brokerUrl: this.config.brokerUrl,
       lamps: this.lamps,
+      lampGroups: this.lampGroups,
+      lampProfile: this.lampProfile,
       rf: this.rf,
       logs: this.logs.slice(0, 80),
       commandAcks: this.commandAcks,
@@ -1570,28 +1501,35 @@ export class SmartHomeBackend {
     if (!current) throw new Error("belum ada room di database");
     const roomName = input.room_name || current.room_name;
     const slug = roomSlug(roomName);
+    // Tipe unit bisa diubah manual dari UI; fallback ke data inventaris.
+    const unitType = String(input.unit_type ?? current.unit_type ?? unitTypeForRoom(current) ?? "").trim();
     const nextRoom = this.normalizeRoom({
       ...current,
-      site_id: input.site_id || current.site_id,
-      floor_id: input.floor_id || current.floor_id,
+      site_id: input.site_id ?? current.site_id,
+      floor_id: input.floor_id ?? current.floor_id,
       room_id: input.room_id || current.room_id || slug,
       room_name: roomName,
       room_slug: slug,
       aes_key: input.aes_key ?? current.aes_key,
       broker_url: normalizeBrokerUrl(input.broker_url || current.broker_url || DEFAULT_BROKER_URL),
-      lamp_count: Number(input.lamp_count ?? current.lamp_count ?? LAMP_DEFINITIONS.length),
-      group_count: Number(input.group_count ?? current.group_count ?? groups.length),
+      unit_type: unitType,
+      lamp_count: Number(input.lamp_count ?? current.lamp_count ?? 0),
+      group_count: Number(input.group_count ?? current.group_count ?? 0),
     });
     this.config.brokerUrl = normalizeBrokerUrl(nextRoom.broker_url);
     this.config.rooms = this.config.rooms.map((room) => (room.id === nextRoom.id ? nextRoom : room));
+    const activeProfileChanged =
+      nextRoom.id === this.config.selectedRoomId &&
+      lampProfileForRoom(current) !== lampProfileForRoom(nextRoom);
+    // Katalog aktif ikut berubah bila tipe unit room diubah
+    if (nextRoom.id === this.config.selectedRoomId) this.applyRoomLampProfile(nextRoom);
     await this.persistConfig();
+    if (activeProfileChanged) this.requestActiveRoomLampCatalog(nextRoom);
     this.addLog("room", "Room settings updated", nextRoom.base_topic);
     return this.snapshot();
   }
 
   async createRoom(input) {
-    // With the new rooms.json format, rooms are managed from the database file
-    // This function is kept for backward compatibility but redirects to regenerate AES
     const roomName = input.room_name || input.room_id;
     if (!roomName) {
       throw new Error("nama room wajib diisi");
@@ -1604,30 +1542,13 @@ export class SmartHomeBackend {
       throw new Error("room tidak ditemukan di database. Room dikelola dari database file.");
     }
 
-    // Regenerate AES key
-    const crypto = await import('crypto');
-    const newAesKey = crypto.randomBytes(8).toString('hex').toUpperCase();
-
-    // Update rooms.json file directly
-    try {
-      const roomsData = JSON.parse(await fs.readFile(ROOMS_FILE, 'utf8'));
-      const roomIndex = roomsData.findIndex(r => r.room_name === room.room_name);
-      if (roomIndex !== -1) {
-        roomsData[roomIndex].aes_key = newAesKey;
-        await fs.writeFile(ROOMS_FILE, JSON.stringify(roomsData, null, 2));
-      }
-
-      // Update in-memory config
-      this.config.rooms = this.config.rooms.map(r =>
-        r.room_name === room.room_name ? { ...r, aes_key: newAesKey } : r
-      );
-
-      await this.persistConfig();
-      this.addLog("room", "AES key regenerated", `${room.room_name}: ${newAesKey}`);
-      return this.snapshot();
-    } catch (error) {
-      throw new Error("Gagal update AES key: " + error.message);
-    }
+    const { randomBytes } = await import("node:crypto");
+    const newAesKey = randomBytes(8).toString("hex").toUpperCase();
+    const updatedRoom = { ...room, aes_key: newAesKey };
+    this.config.rooms = this.config.rooms.map((item) => item.id === room.id ? updatedRoom : item);
+    await this.persistConfig();
+    this.addLog("room", "AES key regenerated", `${room.room_name}: ${newAesKey}`);
+    return this.snapshot();
   }
 
   async selectRoom(roomId) {
@@ -1637,6 +1558,9 @@ export class SmartHomeBackend {
 
     // Reload lamp mappings from PocketBase to ensure fresh data for this room
     await this.loadLampMappings();
+
+    // Katalog lampu mengikuti tipe unit room (katalog gateway > default 1BR/2BR)
+    this.applyRoomLampProfile(room);
 
     // Load stored lamp states for this room if available
     const storedLampStates = this.roomLampStates[room.id];
@@ -1662,6 +1586,7 @@ export class SmartHomeBackend {
 
     await this.persistConfig();
     this.addLog("room", "Room target mapping/publish diganti", room.base_topic);
+    this.requestActiveRoomLampCatalog(room);
     return this.snapshot();
   }
 
@@ -1671,6 +1596,8 @@ export class SmartHomeBackend {
     if (this.config.rooms.length <= 1) throw new Error("minimal harus ada satu room");
 
     this.config.rooms = this.config.rooms.filter((item) => item.id !== room.id);
+    delete this.roomLampCatalog[room.id];
+    delete this.roomLampStates[room.id];
     if (this.config.selectedRoomId === room.id) {
       this.config.selectedRoomId = this.config.rooms[0]?.id || "";
     }
@@ -1680,30 +1607,59 @@ export class SmartHomeBackend {
         : gateway,
     );
     await this.persistConfig();
-    if (this.pb) await this.deletePocketBaseRecord(POCKETBASE_ROOMS_COLLECTION, room.id);
+    await this.deletePocketBaseRecord(POCKETBASE_ROOMS_COLLECTION, room.id);
+    await this.deletePocketBaseRecord(POCKETBASE_LAMP_CATALOG_COLLECTION, room.id);
     this.addLog("room", "Room dihapus", room.base_topic);
     return this.snapshot();
   }
 
-  // ========== CRUD Methods for rooms.json ==========
+  // ========== Room database CRUD ==========
 
   async dbReadRooms() {
-    // Read all rooms from rooms.json
-    try {
-      const data = JSON.parse(await fs.readFile(ROOMS_FILE, "utf8"));
-      return Array.isArray(data) ? data : [];
-    } catch {
-      return [];
+    const records = await this.readPocketBaseRoomRecords();
+    return records.map(recordToDatabaseRoom);
+  }
+
+  async readPocketBaseRoomRecords() {
+    await this.ensurePocketBaseAuth();
+    await this.ensurePocketBaseCollections();
+    return this.pb.collection(POCKETBASE_ROOMS_COLLECTION).getFullList({ sort: "room_name" });
+  }
+
+  async applyPocketBaseRoomsToRuntime(records) {
+    const previousProfile = lampProfileForRoom(this.activeRoom() || {});
+    this.config.rooms = records.map(recordToRoom);
+    this.invalidateTopicRoomMap();
+
+    const selectedRoom = this.config.rooms.find((room) => room.id === this.config.selectedRoomId);
+    if (!selectedRoom && this.config.rooms.length > 0) {
+      this.config.selectedRoomId = this.config.rooms[0].id;
+    }
+    const activeRoom = this.activeRoom();
+    if (activeRoom) {
+      this.applyRoomLampProfile(activeRoom);
+      if (
+        activeRoom.id === this.config.selectedRoomId &&
+        previousProfile !== lampProfileForRoom(activeRoom)
+      ) {
+        this.requestActiveRoomLampCatalog(activeRoom);
+      }
+    }
+    else {
+      this.lamps = [];
+      this.lampGroups = [];
+      this.lampProfile = "";
     }
   }
 
   async dbCreateRoom(input) {
-    const { room_name, room_short, meter_id } = input;
+    const { room_name, room_short, meter_id, unit_type } = input;
 
     if (!room_name) throw new Error("room_name wajib diisi");
 
     // Check for duplicate room_name
-    const rooms = await this.dbReadRooms();
+    const records = this.pb ? await this.readPocketBaseRoomRecords() : null;
+    const rooms = records ? records.map(recordToDatabaseRoom) : await this.dbReadRooms();
     if (rooms.some(r => r.room_name.toLowerCase() === room_name.toLowerCase())) {
       throw new Error(`Room "${room_name}" sudah ada di database`);
     }
@@ -1716,26 +1672,26 @@ export class SmartHomeBackend {
       room_name: room_name.trim(),
       room_short: room_short?.trim() || "",
       meter_id: meter_id?.trim() || "",
+      unit_type: String(unit_type || "").trim().toUpperCase(),
       aes_key: aes_key,
     };
 
-    rooms.push(newRoom);
-    await fs.writeFile(ROOMS_FILE, JSON.stringify(rooms, null, 2));
-
-    // Reload rooms in memory
-    this.config.rooms = rooms.map((room) => recordToRoom(room));
-    this.invalidateTopicRoomMap(); // Rebuild map
+    if (this.pb) {
+      await this.pb.collection(POCKETBASE_ROOMS_COLLECTION).create(databaseRoomToPocketBaseRecord(newRoom));
+      await this.applyPocketBaseRoomsToRuntime(await this.readPocketBaseRoomRecords());
+    }
 
     this.addLog("db-room", "Room dibuat", `${newRoom.room_name}`);
     return this.snapshot();
   }
 
   async dbUpdateRoom(roomName, input) {
-    const { room_name, room_short, meter_id, aes_key } = input;
+    const { room_name, room_short, meter_id, aes_key, unit_type } = input;
 
     if (!roomName) throw new Error("room_name wajib diisi");
 
-    const rooms = await this.dbReadRooms();
+    const records = this.pb ? await this.readPocketBaseRoomRecords() : null;
+    const rooms = records ? records.map(recordToDatabaseRoom) : await this.dbReadRooms();
     const index = rooms.findIndex(r => r.room_name.toLowerCase() === roomName.toLowerCase());
 
     if (index === -1) throw new Error(`Room "${roomName}" tidak ditemukan`);
@@ -1752,14 +1708,19 @@ export class SmartHomeBackend {
       room_short: room_short !== undefined ? room_short?.trim() || "" : rooms[index].room_short,
       meter_id: meter_id !== undefined ? meter_id?.trim() || "" : rooms[index].meter_id,
       aes_key: aes_key !== undefined ? aes_key?.trim() || "" : rooms[index].aes_key,
+      unit_type: unit_type !== undefined ? String(unit_type || "").trim().toUpperCase() : rooms[index].unit_type,
     };
 
-    rooms[index] = updatedRoom;
-    await fs.writeFile(ROOMS_FILE, JSON.stringify(rooms, null, 2));
-
-    // Reload rooms in memory
-    this.config.rooms = rooms.map((room) => recordToRoom(room));
-    this.invalidateTopicRoomMap(); // Rebuild map
+    if (this.pb) {
+      const existing = records.find((record) =>
+        String(record.room_name || "").toLowerCase() === rooms[index].room_name.toLowerCase()
+      );
+      await this.pb.collection(POCKETBASE_ROOMS_COLLECTION).update(
+        existing.id,
+        databaseRoomToPocketBaseRecord(updatedRoom, existing)
+      );
+      await this.applyPocketBaseRoomsToRuntime(await this.readPocketBaseRoomRecords());
+    }
 
     this.addLog("db-room", "Room diupdate", `${updatedRoom.room_name}`);
     return this.snapshot();
@@ -1768,7 +1729,8 @@ export class SmartHomeBackend {
   async dbDeleteRoom(roomName) {
     if (!roomName) throw new Error("room_name wajib diisi");
 
-    const rooms = await this.dbReadRooms();
+    const records = this.pb ? await this.readPocketBaseRoomRecords() : null;
+    const rooms = records ? records.map(recordToDatabaseRoom) : await this.dbReadRooms();
     const index = rooms.findIndex(r => r.room_name.toLowerCase() === roomName.toLowerCase());
 
     if (index === -1) throw new Error(`Room "${roomName}" tidak ditemukan`);
@@ -1776,17 +1738,13 @@ export class SmartHomeBackend {
     if (rooms.length <= 1) throw new Error("minimal harus ada satu room di database");
 
     const deletedRoom = rooms[index];
-    rooms.splice(index, 1);
-    await fs.writeFile(ROOMS_FILE, JSON.stringify(rooms, null, 2));
-
-    // Reload rooms in memory
-    this.config.rooms = rooms.map((room) => recordToRoom(room));
-    this.invalidateTopicRoomMap(); // Rebuild map
-
-    // Update selected room if needed
-    const currentSelected = this.config.rooms.find(r => r.id === this.config.selectedRoomId);
-    if (!currentSelected && this.config.rooms.length > 0) {
-      this.config.selectedRoomId = this.config.rooms[0].id;
+    if (this.pb) {
+      const record = records.find((item) =>
+        String(item.room_name || "").toLowerCase() === rooms[index].room_name.toLowerCase()
+      );
+      await this.pb.collection(POCKETBASE_ROOMS_COLLECTION).delete(record.id);
+      await this.deletePocketBaseRecord(POCKETBASE_LAMP_CATALOG_COLLECTION, record.local_id || record.id);
+      await this.applyPocketBaseRoomsToRuntime(await this.readPocketBaseRoomRecords());
     }
 
     this.addLog("db-room", "Room dihapus dari database", `${deletedRoom.room_name}`);
@@ -1796,7 +1754,8 @@ export class SmartHomeBackend {
   async dbRegenerateAesKey(roomName) {
     if (!roomName) throw new Error("room_name wajib diisi");
 
-    const rooms = await this.dbReadRooms();
+    const records = this.pb ? await this.readPocketBaseRoomRecords() : null;
+    const rooms = records ? records.map(recordToDatabaseRoom) : await this.dbReadRooms();
     const index = rooms.findIndex(r => r.room_name.toLowerCase() === roomName.toLowerCase());
 
     if (index === -1) throw new Error(`Room "${roomName}" tidak ditemukan`);
@@ -1805,11 +1764,16 @@ export class SmartHomeBackend {
     const aes_key = randomBytes(16).toString('hex').toUpperCase();
 
     rooms[index].aes_key = aes_key;
-    await fs.writeFile(ROOMS_FILE, JSON.stringify(rooms, null, 2));
-
-    // Reload rooms in memory
-    this.config.rooms = rooms.map((room) => recordToRoom(room));
-    this.invalidateTopicRoomMap(); // Rebuild map
+    if (this.pb) {
+      const existing = records.find((record) =>
+        String(record.room_name || "").toLowerCase() === rooms[index].room_name.toLowerCase()
+      );
+      await this.pb.collection(POCKETBASE_ROOMS_COLLECTION).update(
+        existing.id,
+        databaseRoomToPocketBaseRecord(rooms[index], existing)
+      );
+      await this.applyPocketBaseRoomsToRuntime(await this.readPocketBaseRoomRecords());
+    }
 
     this.addLog("db-room", "AES key di-generate ulang", `${rooms[index].room_name}: ${aes_key}`);
     return { aes_key, ...this.snapshot() };
@@ -1818,6 +1782,14 @@ export class SmartHomeBackend {
   // ========== End CRUD Methods ==========
 
   connectMqtt() {
+    const brokerUrl = this.config.brokerUrl || this.activeRoom()?.broker_url || "";
+    if (!brokerUrl) {
+      this.connection = "error";
+      this.mqttStats.lastError = "MQTT broker belum dikonfigurasi di PocketBase atau environment.";
+      this.addLog("mqtt-error", "MQTT tidak dikonfigurasi", this.mqttStats.lastError);
+      return this.snapshot();
+    }
+
     // Reconnect if client doesn't exist or is disconnected
     const needsConnection = !this.client || !this.client.connected;
     if (!needsConnection) {
@@ -1835,7 +1807,7 @@ export class SmartHomeBackend {
       this.client = null;
     }
 
-    this.client = mqtt.connect(this.config.brokerUrl || this.activeRoom()?.broker_url || DEFAULT_BROKER_URL, {
+    this.client = mqtt.connect(brokerUrl, {
       clientId: `engineeringTus-backend-${Math.random().toString(16).slice(2)}`,
       reconnectPeriod: 2000,
       connectTimeout: 10000,
@@ -1851,6 +1823,7 @@ export class SmartHomeBackend {
           this.addLog("mqtt", "Subscribe error", err.message);
         } else {
           this.addLog("mqtt", "Connected and subscribed", `${DEFAULT_TOPIC_ROOT}/#`);
+          this.requestActiveRoomLampCatalog();
         }
       });
     });
@@ -2058,7 +2031,47 @@ export class SmartHomeBackend {
         return;
       }
       if (topicName.endsWith("/state/lamp/catalog") && Array.isArray(data.lamps)) {
-        this.applyGatewayLampCatalog(data.lamps);
+        const gatewayProfile = typeof data.profile === "string" && data.profile ? normalizeProfileId(data.profile) : "";
+        const gatewayGroups = Array.isArray(data.groups)
+          ? data.groups.map((group) => (typeof group === "string" ? group : group?.name)).filter((name) => typeof name === "string" && name.length > 0)
+          : [];
+        const catalog = this.buildLampCatalogFromGateway(data.lamps);
+        const roomProfile = topicRoom ? lampProfileForRoom(topicRoom) : "";
+
+        if (roomProfile && (
+          (gatewayProfile && gatewayProfile !== roomProfile) ||
+          catalog.length !== profileLampCount(roomProfile)
+        )) {
+          this.addLog(
+            "catalog-error",
+            "Katalog lampu gateway tidak cocok dengan tipe unit",
+            `${topicRoom.room_name}: room ${roomProfile}, gateway ${gatewayProfile || "tanpa profil"} (${catalog.length} lampu)`,
+          );
+          return;
+        }
+        const catalogProfile = gatewayProfile || roomProfile;
+
+        // Simpan katalog per room supaya tiap unit bisa punya katalog sendiri (1BR vs 2BR).
+        if (topicRoom) {
+          this.roomLampCatalog[topicRoom.id] = {
+            profile: catalogProfile,
+            groups: gatewayGroups,
+            lamps: catalog,
+            received_at: Date.now(),
+          };
+          this.persistRoomLampCatalog(topicRoom, this.roomLampCatalog[topicRoom]).catch((error) => {
+            this.addLog("database-error", "Gagal menyimpan katalog lampu ke PocketBase", error.message);
+          });
+        }
+
+        // Terapkan ke state aktif hanya untuk room yang sedang dipilih.
+        if (!topicRoom || topicRoom.id === this.config.selectedRoomId) {
+          this.lamps = catalog;
+          this.lampGroups = gatewayGroups;
+          if (catalogProfile) this.lampProfile = catalogProfile;
+          if (catalog.length) this.addLog("catalog", "Lamp catalog loaded from gateway", `${catalog.length} lamps (${catalogProfile || this.lampProfile})`);
+        }
+
         // Also store catalog per room for future use
         if (topicRoom) {
           this.roomLampStates[topicRoom.id] = this.roomLampStates[topicRoom.id] || {};
@@ -2160,7 +2173,9 @@ export class SmartHomeBackend {
           }
           // Cleanup duplicates and sort
           this.lampMappings = this.cleanupDuplicateMappings(this.lampMappings);
-          this.persistLampMappings();
+          this.persistLampMappings().catch((error) => {
+            this.addLog("database-error", "Gagal menyimpan mapping lampu ke PocketBase", error.message);
+          });
           this.addLog("lamp-mapping", "Auto-sync mapping dari gateway", `${topicRoom.room_name}[${roomIdentifier}]/${lamp_alias || lamp_name} -> ${role}:${node_id}:${pin}`);
         }
 
@@ -2238,41 +2253,76 @@ export class SmartHomeBackend {
         newMappings = this.cleanupDuplicateMappings(newMappings);
 
         this.lampMappings = newMappings;
-        this.persistLampMappings();
+        this.persistLampMappings().catch((error) => {
+          this.addLog("database-error", "Gagal menyimpan mapping lampu ke PocketBase", error.message);
+        });
         this.addLog("lamp-mapping", "Full mapping catalog sync", `${updated} mappings updated dari ${data.mappings.length} lampu untuk room ${roomDisplayName}[${roomIdentifier}] (total: ${this.lampMappings.length})`);
       }
-    } catch {
-      // Plain MQTT diagnostics are kept in logs only.
+    } catch (error) {
+      this.addLog("mqtt-error", "Gagal memproses pesan MQTT", error.message);
     }
   }
 
-  applyGatewayLampCatalog(items = []) {
-    const currentById = new Map(this.lamps.map((lamp) => [Number(lamp.id), lamp]));
+  // Katalog lampu & grup harus berasal dari record gateway yang tersimpan di PocketBase.
+  applyRoomLampProfile(room) {
+    if (!room) return;
+
+    const profileId = lampProfileForRoom(room);
+    const cached = this.roomLampCatalog[room.id];
+    const cachedLamps = Array.isArray(cached?.lamps) ? cached.lamps : [];
+    const cachedProfile = cached?.profile ? normalizeProfileId(cached.profile) : "";
+    const cachedMatchesRoom = cached && (
+      !profileId ||
+      ((!cachedProfile || cachedProfile === profileId) && cachedLamps.length === profileLampCount(profileId))
+    );
+
+    if (cachedMatchesRoom) {
+      this.lampProfile = profileId || cachedProfile;
+      this.lampGroups = cached.groups?.length
+        ? [...cached.groups]
+        : profileId
+          ? profileGroups(profileId)
+          : [];
+      this.lamps = cachedLamps.map((lamp) => ({ ...lamp }));
+      return;
+    }
+
+    this.lampProfile = profileId;
+    this.lampGroups = profileId ? profileGroups(profileId) : [];
+    this.lamps = profileId
+      ? profileLamps(profileId).map((lamp) => ({
+          ...lamp,
+          assigned: false,
+          value: 0,
+          role: "",
+          node: 0,
+          pin: 0,
+        }))
+      : [];
+  }
+
+  // Susun daftar lampu dari katalog gateway (shape sama dengan state.lamps).
+  buildLampCatalogFromGateway(items = []) {
     const next = items
       .map((item) => {
         const id = Number(item.id ?? item.lamp);
         if (!Number.isInteger(id) || id < 0) return null;
-        const current = currentById.get(id) || {};
         return {
-          ...current,
           id,
-          name: item.name || current.name || `Lamp ${id}`,
-          alias: item.alias || current.alias || `Lamp${id}`,
-          group: Number(item.group ?? current.group ?? 0),
-          order: Number(item.order ?? current.order ?? id),
-          assigned: Boolean(item.assigned ?? current.assigned ?? false),
-          value: Number(item.state ?? item.value ?? current.value ?? 0),
-          role: item.role ?? current.role ?? "dimmer",
-          node: Number(item.node ?? current.node ?? Math.floor(id / 4) + 1),
-          pin: Number(item.pin ?? item.channel ?? current.pin ?? id % 4),
+          name: item.name || "",
+          alias: item.alias || "",
+          group: Number(item.group ?? 0),
+          order: Number(item.order ?? id),
+          assigned: Boolean(item.assigned ?? false),
+          value: Number(item.state ?? item.value ?? 0),
+          role: item.role || "",
+          node: Number(item.node ?? 0),
+          pin: Number(item.pin ?? item.channel ?? 0),
         };
       })
       .filter(Boolean)
       .sort((a, b) => (a.group - b.group) || (Number(a.order ?? a.id) - Number(b.order ?? b.id)) || (a.id - b.id));
-    if (next.length) {
-      this.lamps = next;
-      this.addLog("catalog", "Lamp catalog loaded from gateway", `${next.length} lamps`);
-    }
+    return next;
   }
 
   async requestAllMappingsFromGateway() {
@@ -2288,6 +2338,13 @@ export class SmartHomeBackend {
     await this.publish("cmd/map/lamp/all/get", {}, { ack: false });
 
     this.addLog("lamp-mapping", "Request mapping dikirim", "Menunggu response dari gateway...");
+  }
+
+  requestActiveRoomLampCatalog(room = this.activeRoom()) {
+    if (!room || !this.client?.connected) return;
+    this.publish("cmd/gateway/lamp_catalog/get", {}, { ack: false }).catch((error) => {
+      this.addLog("catalog-error", "Gagal meminta katalog lampu dari gateway", error.message);
+    });
   }
 
   async publish(pathValue, payload = "", options = {}) {

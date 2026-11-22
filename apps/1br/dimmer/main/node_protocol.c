@@ -25,9 +25,12 @@ static uint8_t s_gw_mac[6] = {0};
 static bool s_gw_paired = false;
 static uint8_t s_current_channel = 1;
 
+#if DIGITELS_HAS_STANDALONE_LCD
 // Track known LCD controllers for status broadcast
+// 1BR: tidak ada LCD terpisah, gateway_lcd yang menerima status langsung.
 static uint8_t s_known_lcd_macs[DIGITELS_MAX_LCD_CONTROLLERS][6];
 static int s_known_lcd_count = 0;
+#endif
 
 static dimmer_rf_route_t s_rf_routes[MAX_LOCAL_RF_ROUTES];
 static bool s_rf_pairing_mode = false;
@@ -139,11 +142,13 @@ static void node_protocol_send_status_priority(bool urgent) {
                 s_waiting_heartbeat_ack = true;
             }
         }
+#if DIGITELS_HAS_STANDALONE_LCD
         // Broadcast ke semua LCD yang dikenal
         for (int i = 0; i < s_known_lcd_count; i++) {
             radio_link_add_peer(s_known_lcd_macs[i]);
             radio_link_send_queued(s_known_lcd_macs[i], msg, urgent);
         }
+#endif
         cJSON_free(msg);
     }
 }
@@ -153,6 +158,11 @@ void node_protocol_send_status(void) {
 }
 
 static void add_known_lcd(const uint8_t *mac) {
+#if !DIGITELS_HAS_STANDALONE_LCD
+    // 1BR: hanya ada satu LCD (gateway_lcd), tidak ada LCD yang perlu dilacak.
+    (void)mac;
+    return;
+#else
     if (!mac) return;
     // Cek apakah sudah ada
     for (int i = 0; i < s_known_lcd_count; i++) {
@@ -165,6 +175,7 @@ static void add_known_lcd(const uint8_t *mac) {
         radio_link_add_peer(mac);
         ESP_LOGI(TAG, "LCD ditambahkan ke known list: total=%d", s_known_lcd_count);
     }
+#endif
 }
 
 static void send_hello_packet(void) {

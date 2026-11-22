@@ -1,15 +1,13 @@
-import { denahOrderIndex } from "../electricityData.js";
-
 export function normalizeElectricityRoom(item = {}) {
   return {
     id: item.id || `${item.room_name || item.room || "room"}-${item.denah_room_name || item.sourceRoom || ""}-${item.meter_number || item.meter || ""}`,
     room_name: String(item.room_name ?? item.room ?? "").trim().toUpperCase(),
     denah_room_name: String(item.denah_room_name ?? item.sourceRoom ?? "").trim().toUpperCase(),
     meter_number: String(item.meter_number ?? item.meter ?? "").trim(),
-    kwh_location: item.kwh_location ?? item.kwhLocation ?? "-",
-    ats_location: item.ats_location ?? item.atsLocation ?? "-",
-    remaining_kwh: item.remaining_kwh ?? item.remainingKwh ?? "-",
-    condition: item.condition ?? "Rincian kondisi room akan dilengkapi pada tahap berikutnya.",
+    kwh_location: item.kwh_location ?? item.kwhLocation ?? "",
+    ats_location: item.ats_location ?? item.atsLocation ?? "",
+    remaining_kwh: item.remaining_kwh ?? item.remainingKwh ?? "",
+    condition: item.condition ?? "",
   };
 }
 
@@ -47,15 +45,10 @@ export function uniqueElectricityRoomsByRoomNumber(items = []) {
   });
 }
 
-export function electricityPositionScore(room = {}, fallbackIndex = 0) {
-  const candidates = [
-    room.denah_room_name,
-    room.room_name,
-    room.meter_number,
-    room.id,
-  ];
-  const denahIndex = candidates.reduce((best, value) => Math.min(best, denahOrderIndex(value)), Number.POSITIVE_INFINITY);
-  return Number.isFinite(denahIndex) ? denahIndex + fallbackIndex / 1000 : 1_000_000 + fallbackIndex;
+export function compareElectricityRooms(a = {}, b = {}) {
+  const aName = a.room_name || a.denah_room_name || a.meter_number || a.id || "";
+  const bName = b.room_name || b.denah_room_name || b.meter_number || b.id || "";
+  return String(aName).localeCompare(String(bName), undefined, { numeric: true, sensitivity: "base" });
 }
 
 function electricitySearchToken(value = "") {
@@ -128,7 +121,7 @@ function electricitySearchRank(room = {}, query = "", fallbackIndex = 0) {
 export function filterElectricityRooms(rooms = [], query = "") {
   const needle = String(query || "").trim().toLowerCase();
   const source = uniqueElectricityRoomsByRoomNumber(rooms);
-  if (!needle) return [...source].sort((a, b) => electricityPositionScore(a) - electricityPositionScore(b));
+  if (!needle) return [...source].sort(compareElectricityRooms);
 
   return source
     .map((item, index) => ({ item, index }))
@@ -163,7 +156,7 @@ export function resolveElectricityKwhDraftItems({ rooms = [], input = "", sorted
     });
   return sorted
     ? [...items].sort((a, b) => {
-        if (a.room && b.room) return electricityPositionScore(a.room, a.index) - electricityPositionScore(b.room, b.index);
+        if (a.room && b.room) return compareElectricityRooms(a.room, b.room) || a.index - b.index;
         if (a.room) return -1;
         if (b.room) return 1;
         return a.index - b.index;

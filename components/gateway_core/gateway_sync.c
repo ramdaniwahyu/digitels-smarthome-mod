@@ -17,7 +17,9 @@
 static int s_cached_lamp[MAX_LAMPS];
 static int s_cached_group[MAX_GROUPS];
 static int s_cached_slider_master = -1;
+#if DIGITELS_HAS_STANDALONE_LCD
 static int s_cached_slider_guest = -1;
+#endif
 static bool s_wifi_connected = false;
 
 typedef struct {
@@ -26,6 +28,13 @@ typedef struct {
 } sync_value_t;
 
 static void send_to_all_lcd(const char *msg, bool high_priority) {
+#if !DIGITELS_HAS_STANDALONE_LCD
+    // 1BR: tidak ada LCD terpisah (master/guest). LCD.update dilakukan
+    // langsung oleh gateway_lcd melalui callback lcd_logic_on_gateway_lamp_state.
+    (void)msg;
+    (void)high_priority;
+    return;
+#else
     uint8_t lcd_macs[DIGITELS_MAX_LCD_CONTROLLERS][6];
     int lcd_count = 0;
 
@@ -43,6 +52,7 @@ static void send_to_all_lcd(const char *msg, bool high_priority) {
     for (int i = 0; i < lcd_count; i++) {
         radio_link_send_queued(lcd_macs[i], msg, high_priority);
     }
+#endif
 }
 
 void gw_sync_set_wifi_connected(bool connected) {
@@ -92,7 +102,9 @@ static void sync_task(void *arg) {
         int lamp_update_count = 0;
         int group_update_count = 0;
         int slider_master_update = -1;
+#if DIGITELS_HAS_STANDALONE_LCD
         int slider_guest_update = -1;
+#endif
 
         gw_routes_lock();
         for (int order = 0; order < lamp_catalog_count(); order++) {
@@ -130,6 +142,9 @@ static void sync_task(void *arg) {
             }
         }
 
+        // 1BR: hanya ada satu zona slider (tidak ada master/guest).
+        // 2BR: zona 1 = master (grup M.Bath/M.Bed), zona 2 = guest (grup G.Bath/G.Bed).
+#if DIGITELS_HAS_STANDALONE_LCD
         int master_slider = 0;
         bool has_master = false;
         for (int order = 0; order < lamp_catalog_count(); order++) {
@@ -161,6 +176,20 @@ static void sync_task(void *arg) {
             s_cached_slider_guest = guest_slider;
             slider_guest_update = guest_slider;
         }
+#else
+        int single_slider = 0;
+        for (int order = 0; order < lamp_catalog_count(); order++) {
+            int i = lamp_catalog_ordered_id(order);
+            if (i < 0) continue;
+            if (routes[i].assigned && routes[i].last_state > single_slider) {
+                single_slider = routes[i].last_state;
+            }
+        }
+        if (s_cached_slider_master != single_slider) {
+            s_cached_slider_master = single_slider;
+            slider_master_update = single_slider;
+        }
+#endif
         gw_routes_unlock();
 
         for (int i = 0; i < lamp_update_count; i++) {
@@ -208,6 +237,7 @@ static void sync_task(void *arg) {
             }
         }
 
+#if DIGITELS_HAS_STANDALONE_LCD
         if (slider_guest_update >= 0) {
             cJSON *root = cJSON_CreateObject();
             cJSON_AddStringToObject(root, "type", "sync_slider");
@@ -222,6 +252,7 @@ static void sync_task(void *arg) {
                 cJSON_free(msg);
             }
         }
+#endif
 
         vTaskDelay(pdMS_TO_TICKS(100));
     }
@@ -262,7 +293,9 @@ void gw_sync_init(void) {
     for (int i = 0; i < MAX_LAMPS; i++) s_cached_lamp[i] = -1;
     for (int i = 0; i < MAX_GROUPS; i++) s_cached_group[i] = -1;
     s_cached_slider_master = -1;
+#if DIGITELS_HAS_STANDALONE_LCD
     s_cached_slider_guest = -1;
+#endif
 }
 
 void gw_sync_start(void) {

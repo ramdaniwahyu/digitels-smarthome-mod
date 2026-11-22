@@ -1,0 +1,168 @@
+# =============================================================================
+# engineeringTus - ONE-SHOT deployment seluruh website
+# =============================================================================
+# Semua service (frontend, backend API, bot WhatsApp, PocketBase, Mosquitto)
+# di-build dan dijalankan dengan satu perintah:
+#
+#   cp .env.example .env     # lalu isi secret-nya
+#   docker compose up -d --build
+#
+# Struktur server:
+#   /opt/engineeringtus/
+#   ├─ .env                 <- secret (JANGAN di-commit)
+#   ├─ docker-compose.yml   <- file ini
+#   └─ deployment/engineeringtus/data/   <- data persisten (volume)
+#
+# Update kode:
+#   git pull && docker compose up -d --build
+#
+# JANGAN memakai `docker compose down -v` karena itu menghapus volume data.
+# =============================================================================
+
+name: engineeringtus
+
+services:
+  # ===========================================================================
+  # PocketBase - database (koleksi rooms, gateways, bot_tickets, ...)
+  # ===========================================================================
+  pocketbase:
+    image: ghcr.io/muchobien/pocketbase:latest
+    container_name: engineeringtus-pocketbase
+    restart: unless-stopped
+    networks:
+      - engineeringtus-net
+    env_file:
+      - .env
+    environment:
+      # Dipakai image untuk auto-create/upsert superuser saat start.
+      # Sumber tunggal tetap .env (POCKETBASE_EMAIL / POCKETBASE_PASSWORD).
+      - PB_ADMIN_EMAIL=${POCKETBASE_EMAIL}
+      - PB_ADMIN_PASSWORD=${POCKETBASE_PASSWORD}
+    ports:
+      # Hanya localhost: untuk Cloudflare Tunnel & akses lokal server.
+      # Browser cukup memakai proxy /pb/ dari container web.
+      # Ubah ke "8090:8090" bila PocketBase harus bisa diakses langsung dari LAN.
+      - "127.0.0.1:8090:8090"
+    volumes:
+      - ./deployment/engineeringtus/data/pocketbase/pb_data:/pb_data
+      - ./deployment/engineeringtus/data/pocketbase/pb_migrations:/pb_migrations
+      - ./deployment/engineeringtus/data/pocketbase/pb_hooks:/pb_hooks
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:8090/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  # ===========================================================================
+  # Mosquitto - MQTT broker untuk gateway ESP32 / LCD / dimmer / relay
+  # ===========================================================================
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: engineeringtus-mosquitto
+    restart: unless-stopped
+    networks:
+      - engineeringtus-net
+    ports:
+      # Dibuka ke LAN supaya gateway ESP32 bisa terhubung.
+      # Gateway memakai IP LAN server, bukan hostname Docker.
+      - "1883:1883"
+    volumes:
+      - ./website/mosquitto/config:/mosquitto/config:ro
+      - ./deployment/engineeringtus/data/mosquitto/data:/mosquitto/data
+      - ./deployment/engineeringtus/data/mosquitto/log:/mosquitto/log
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_sub -t '$$SYS/#' -C 1 -i healthcheck -W 3"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ===========================================================================
+  # Bot WhatsApp Engineering (whatsapp-web.js)
+  # ===========================================================================
+  bot:
+    build:
+      context: ./website/bot
+      dockerfile: Dockerfile
+    container_name: engineeringtus-bot
+    restart: unless-stopped
+    networks:
+      - engineeringtus-net
+    env_file:
+      - .env
+    environment:
+      - NODE_ENV=production
+      - BOT_PORT=3002
+      - WHATSAPP_SESSION_DIR=/app/data/session
+      - BOT_SERVICE_URL=http://engineeringtus-bot:3002
+    volumes:
+      # Sesi WhatsApp (LocalAuth) - jangan dihapus, kalau tidak harus pairing ulang.
+      - ./deployment/engineeringtus/data/bot:/app/data
+    expose:
+      - "3002"
+    depends_on:
+      pocketbase:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:3002/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  # ===========================================================================
+  # Backend API (Node.js + MQTT + PocketBase)
+  # ===========================================================================
+  backend:
+    build:
+      context: ./website
+      dockerfile: backend/Dockerfile.prod
+    container_name: engineeringtus-backend
+    restart: unless-stopped
+    networks:
+      - engineeringtus-net
+    env_file:
+      - .env
+    environment:
+      - NODE_ENV=production
+      - BACKEND_PORT=3001
+      - BOT_SERVICE_URL=http://engineeringtus-bot:3002
+    volumes:
+      - ./website/backend/data:/app/backend/data
+    expose:
+      - "3001"
+    depends_on:
+      pocketbase:
+        condition: service_healthy
+      mosquitto:
+        condition: service_healthy
+      bot:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:3001/api/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+  # ===========================================================================
+  # Frontend (Vite build -> Nginx) + reverse proxy ke backend
+  # ===========================================================================
+  web:
+    build:
+      context: ./website
+      dockerfile: Dockerfile
+    container_name: engineeringtus-web
+    restart: unless-stopped
+    networks:
+      - engineeringtus-net
+    ports:
+      - "80:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+networks:
+  engineeringtus-net:
+    name: engineeringtus-net
+    driver: bridge

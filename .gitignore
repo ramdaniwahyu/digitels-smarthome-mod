@@ -78,10 +78,11 @@ Desktop.ini
 *.sln.docstates # Visual Studio
 
 # Local deployment secrets and generated service data
+.env
 deployment/engineeringtus/n8n.env
-deployment/engineeringtus/n8n/
-deployment/engineeringtus/n8n-postgres/
 deployment/engineeringtus/.env
 deployment/engineeringtus/backend.env
-deployment/engineeringtus/backend-data/
-deployment/engineeringtus/nginx-website-location.conf
+
+# Runtime data (PocketBase, MQTT, sesi WhatsApp, n8n)
+deployment/engineeringtus/data/**
+!deployment/engineeringtus/data/**/.gitkeep

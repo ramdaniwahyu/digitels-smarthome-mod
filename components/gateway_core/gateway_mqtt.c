@@ -14,6 +14,7 @@
 #include "radio_link.h"
 #include "gateway_store.h"
 #include "digitels_config.h"
+#include "app_config.h"
 #include "digitels_ota.h"
 #include "lamp_catalog.h"
 #include "esp_system.h"
@@ -125,6 +126,7 @@ static void mqtt_topic(char *out, size_t out_sz, const char *suffix) {
     snprintf(out, out_sz, "%s/%s", base, suffix);
 }
 
+#if DIGITELS_HAS_STANDALONE_LCD
 static cJSON *make_room_name_resp(const char *name) {
     cJSON *resp = cJSON_CreateObject();
     cJSON_AddStringToObject(resp, "type", "cfg_resp");
@@ -132,6 +134,7 @@ static cJSON *make_room_name_resp(const char *name) {
     cJSON_AddStringToObject(resp, "name", name ? name : "");
     return resp;
 }
+#endif
 
 static void broadcast_room_name(const char *name) {
     if (!name) return;
@@ -140,8 +143,8 @@ static void broadcast_room_name(const char *name) {
         s_room_update_cb(name);
     }
 
+#if DIGITELS_HAS_STANDALONE_LCD
     cJSON *resp = make_room_name_resp(name);
-
     char *msg = cJSON_PrintUnformatted(resp);
     cJSON_Delete(resp);
 
@@ -160,6 +163,7 @@ static void broadcast_room_name(const char *name) {
         gw_protocol_send_json_with_ack(n->mac, direct);
         cJSON_Delete(direct);
     }
+#endif
 }
 
 static void mqtt_publish_json(const char *topic, cJSON *root) {
@@ -398,6 +402,16 @@ void gw_mqtt_publish_all_lamp_map_state(void) {
 static void gw_mqtt_publish_lamp_catalog(void) {
     cJSON *root = cJSON_CreateObject();
     cJSON_AddNumberToObject(root, "count", lamp_catalog_count());
+    cJSON_AddStringToObject(root, "profile", lamp_catalog_profile_name());
+
+    cJSON *groups = cJSON_AddArrayToObject(root, "groups");
+    for (int g = 0; g < lamp_catalog_group_count(); g++) {
+        cJSON *gitem = cJSON_CreateObject();
+        cJSON_AddNumberToObject(gitem, "id", g);
+        cJSON_AddStringToObject(gitem, "name", lamp_catalog_group_name(g));
+        cJSON_AddItemToArray(groups, gitem);
+    }
+
     cJSON *items = cJSON_AddArrayToObject(root, "lamps");
 
     lamp_route_t *routes = gw_lamp_routes();
@@ -957,7 +971,8 @@ static void handle_mqtt_ota_start(const char *payload) {
 
         // target="gateway" -> integrated gateway LCD (handled internally, not via ESP-NOW)
         // target="lcd" or "all" -> LCD pure devices via ESP-NOW
-        if (target && (strcmp(target, "lcd") == 0 || strcmp(target, "all") == 0)) {
+        if (DIGITELS_HAS_STANDALONE_LCD &&
+            target && (strcmp(target, "lcd") == 0 || strcmp(target, "all") == 0)) {
             // Send to all LCD pure nodes (node_id > 0, role = lcd)
             for (int i = 0; i < gw_node_count(); i++) {
                 node_entry_t *n = gw_node_at(i);
@@ -1003,6 +1018,7 @@ static void handle_mqtt_ota_start(const char *payload) {
     for (int i = 0; i < gw_node_count(); i++) {
         node_entry_t *n = gw_node_at(i);
         if (!n || !n->active) continue;
+        if (!DIGITELS_HAS_STANDALONE_LCD && strcmp(n->role, "lcd") == 0) continue;
 
         if (!ota_target_matches_node(root, n->role, n->node_id)) continue;
         if (strcmp(module, "all") != 0 && strcmp(module, n->role) != 0) continue;

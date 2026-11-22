@@ -1,0 +1,613 @@
+/**
+ * Logika perintah bot Engineering.
+ *
+ * Port dari `eng.js` (Google Apps Script + WAHA) ke Node.js murni,
+ * tanpachemy ketergantungan Apps Script. Semua fungsi di sini bebas
+ * efek samping; interaksi data dilakukan lewat `repo` yang di-inject.
+ */
+
+export const BOT_CONFIG = {
+  TIMEZONE: "Asia/Makassar",
+
+  COMMANDS: {
+    complaint: { alias: ["complaint", "komplain", "keluhan"], type: "COMPLAIN" },
+    maintenance: { alias: ["maintenance", "perbaikan", "servis"], type: "MAINTENANCE" },
+    report: { alias: ["report", "laporan"], type: "REPORT" },
+    status: { alias: ["status"], type: null },
+    pic: { alias: ["pic"], type: null },
+    tutup: { alias: ["tutup", "selesai", "done"], type: null },
+    batal: { alias: ["batal", "cancel"], type: null },
+    list: { alias: ["list", "daftar"], type: null },
+    ringkasan: { alias: ["ringkasan", "summary", "rekap"], type: null },
+    bantuan: { alias: ["bantuan", "help", "menu"], type: null },
+  },
+
+  TICKET_PREFIX: {
+    COMPLAIN: "CMP",
+    MAINTENANCE: "MNT",
+    REPORT: "RPT",
+  },
+
+  STATUSES: ["BARU", "DIBERJAKAN", "MENUNGGU", "SELESAI", "DIBATALKAN"],
+
+  ALLOWED_TRANSITIONS: {
+    BARU: ["DIBERJAKAN", "MENUNGGU", "SELESAI", "DIBATALKAN"],
+    DIBERJAKAN: ["MENUNGGU", "SELESAI", "DIBATALKAN"],
+    MENUNGGU: ["DIBERJAKAN", "SELESAI", "DIBATALKAN"],
+    SELESAI: [],
+    DIBATALKAN: ["BARU"],
+  },
+
+  PRIORITIES: ["RENDAH", "NORMAL", "TINGGI"],
+
+  MAX_CONTENT_LENGTH: 1000,
+
+  // Pengaturan default; bisa dioverride lewat collection bot_settings.
+  DEFAULT_SETTINGS: {
+    enabled: true,
+    groupOnly: true,
+    prefix: "#",
+    mentionSender: true,
+    reportGroupId: "",
+    dailySummaryEnabled: true,
+    dailySummaryHour: 18,
+    dailySummaryMinute: 0,
+    autoReplyEnabled: true,
+    autoReplyText: "",
+    dedupeRetentionDays: 30,
+  },
+};
+
+/* ------------------------------------------------------------------ *
+ * Utilities
+ * ------------------------------------------------------------------ */
+
+/** Format tanggal waktu lokal (timezone config). */
+export function nowLocal(timezone = BOT_CONFIG.TIMEZONE, date = new Date()) {
+  return formatDate(date, timezone, "yyyy-MM-dd HH:mm:ss");
+}
+
+export function formatDate(date, timezone, pattern) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).formatToParts(date);
+
+  const map = {};
+  for (const part of parts) map[part.type] = part.value;
+  // Intl memakai "24" untuk tengah malam pada locale en-CA.
+  if (map.hour === "24") map.hour = "00";
+
+  return pattern
+    .replace("yyyy", map.year)
+    .replace("MM", map.month)
+    .replace("dd", map.day)
+    .replace("HH", map.hour)
+    .replace("mm", map.minute)
+    .replace("ss", map.second);
+}
+
+export function todayKey(timezone = BOT_CONFIG.TIMEZONE, date = new Date()) {
+  return formatDate(date, timezone, "yyyy-MM-dd");
+}
+
+/** Waktu lokal (jam/menit/detik + tanggal) pada timezone tertentu. */
+export function nowInTimezone(date = new Date(), timezone = BOT_CONFIG.TIMEZONE) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).formatToParts(date);
+
+  const map = {};
+  for (const part of parts) map[part.type] = part.value;
+  if (map.hour === "24") map.hour = "00";
+
+  return {
+    year: map.year,
+    month: map.month,
+    day: map.day,
+    hour: Number(map.hour),
+    minute: Number(map.minute),
+    second: Number(map.second),
+  };
+}
+
+export function yearKey(timezone = BOT_CONFIG.TIMEZONE, date = new Date()) {
+  return formatDate(date, timezone, "yyyy");
+}
+
+/** Bersihkan teks: rapikan spasi, potong panjang. */
+export function cleanText(text, maxLength) {
+  let out = String(text == null ? "" : text)
+    .replace(/\r\n/g, "\n")
+    .replace(/[ \t]+/g, " ")
+    .trim();
+
+  const max = maxLength || BOT_CONFIG.MAX_CONTENT_LENGTH;
+
+  if (out.length > max) {
+    out = out.substring(0, max - 3) + "...";
+  }
+
+  return out;
+}
+
+/** Ambil nomor telepon saja (tanpa @c.us / @g.us). */
+export function phoneOf(value) {
+  return String(value || "").replace(/[^0-9]/g, "");
+}
+
+/** Potongan teks untuk tampilan ringkas. */
+export function shortText(text, length) {
+  const clean = cleanText(text, 100000).replace(/\n/g, " ");
+  const max = length || 60;
+  return clean.length > max ? clean.substring(0, max - 3) + "..." : clean;
+}
+
+/** Normalisasi status dari input user. */
+export function normalizeStatus(text) {
+  const raw = String(text || "").trim().toUpperCase().replace(/\s+/g, "_");
+  const alias = {
+    BARU: "BARU",
+    NEW: "BARU",
+    DIBERJAKAN: "DIBERJAKAN",
+    KERJA: "DIBERJAKAN",
+    PROGRESS: "DIBERJAKAN",
+    MENUNGGU: "MENUNGGU",
+    WAITING: "MENUNGGU",
+    SELESAI: "SELESAI",
+    DONE: "SELESAI",
+    CLOSED: "SELESAI",
+    DIBATALKAN: "DIBATALKAN",
+    BATAL: "DIBATALKAN",
+    CANCEL: "DIBATALKAN",
+  };
+  return alias[raw] || "";
+}
+
+/** Parse prefix prioritas "[tinggi]". */
+export function parsePriority(content) {
+  const match = String(content).match(/^\s*\[(tinggi|urgent|tingkat|low|rendah)\]\s*/i);
+
+  if (!match) {
+    return { priority: "NORMAL", content: cleanText(content) };
+  }
+
+  const tag = match[1].toLowerCase();
+  const priority = tag === "tinggi" || tag === "urgent" || tag === "tingkat" ? "TINGGI" : "RENDAH";
+
+  return {
+    priority,
+    content: cleanText(content.replace(match[0], "")),
+  };
+}
+
+/** Cocokkan alias perintah -> { command, def }. */
+export function resolveCommand(rawCommand) {
+  const normalized = String(rawCommand || "").toLowerCase();
+  for (const key of Object.keys(BOT_CONFIG.COMMANDS)) {
+    const def = BOT_CONFIG.COMMANDS[key];
+    if (def.alias.includes(normalized)) return { command: key, def };
+  }
+  return { command: "", def: null };
+}
+
+/** Parse pesan "#perintah isi". */
+export function parseMessage(text, prefix = "#") {
+  const raw = String(text || "").trim();
+  const mark = prefix || "#";
+  if (!raw.toLowerCase().startsWith(mark.toLowerCase())) {
+    return { ok: false, reason: "no_command" };
+  }
+  const body = raw.slice(mark.length).replace(/^\s+/, "");
+  const match = body.match(/^([a-zA-Z0-9_-]+)\s*([\s\S]*)$/);
+  if (!match) return { ok: false, reason: "no_command" };
+  return {
+    ok: true,
+    rawCommand: match[1].toLowerCase(),
+    content: cleanText(match[2] || ""),
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ * Balasan & ringkasan
+ * ------------------------------------------------------------------ */
+
+export function helpText() {
+  return [
+    "*🤖 Bot Engineering - bantuan perintah*",
+    "",
+    "#complaint <isi>      - catat komplain tamu",
+    "#maintenance <isi>    - catat pekerjaan/perbaikan",
+    "#report <isi>         - catat laporan/catatan",
+    "#status <ID> [status] - lihat atau ubah status ticket",
+    "#pic <ID> <nama>      - tentukan PIC",
+    "#tutup <ID> [catatan] - tutup ticket (SELESAI)",
+    "#batal <ID> [alasan]  - batalkan ticket",
+    "#list [status]        - daftar ticket terbaru",
+    "#ringkasan            - rekap pekerjaan",
+    "#bantuan              - tampilkan pesan ini",
+    "",
+    "Status: BARU, DIBERJAKAN, MENUNGGU, SELESAI, DIBATALKAN",
+    "Contoh: #complaint [tinggi] AC kamar 203 tidak dingin",
+  ].join("\n");
+}
+
+/** Hitung statistik ticket. */
+export function computeStats(tickets, timezone = BOT_CONFIG.TIMEZONE) {
+  const stats = {
+    total: tickets.length,
+    byStatus: {},
+    byType: {},
+    byMonth: {},
+    byPic: {},
+    todayCreated: 0,
+    todayClosed: 0,
+    open: 0,
+  };
+
+  BOT_CONFIG.STATUSES.forEach((s) => {
+    stats.byStatus[s] = 0;
+  });
+  stats.byType.COMPLAIN = 0;
+  stats.byType.MAINTENANCE = 0;
+  stats.byType.REPORT = 0;
+
+  const today = todayKey(timezone);
+
+  for (const ticket of tickets) {
+    const status = String(ticket.status || "BARU").toUpperCase();
+    const type = String(ticket.type || "").toUpperCase();
+    const pic = String(ticket.pic || "").trim() || "Unassigned";
+    const created = String(ticket.created_at || "").substring(0, 10);
+    const closed = String(ticket.closed_at || "").substring(0, 10);
+
+    stats.byStatus[status] = (stats.byStatus[status] || 0) + 1;
+    stats.byType[type] = (stats.byType[type] || 0) + 1;
+    stats.byPic[pic] = (stats.byPic[pic] || 0) + 1;
+
+    const month = created.substring(0, 7);
+    if (month) stats.byMonth[month] = (stats.byMonth[month] || 0) + 1;
+
+    if (created === today) stats.todayCreated += 1;
+    if (closed === today) stats.todayClosed += 1;
+
+    if (status !== "SELESAI" && status !== "DIBATALKAN") stats.open += 1;
+  }
+
+  return stats;
+}
+
+/** Teks ringkasan (dipakai juga untuk pesan harian). */
+export function summaryText(tickets, title, timezone = BOT_CONFIG.TIMEZONE) {
+  const stats = computeStats(tickets, timezone);
+  const today = todayKey(timezone);
+
+  const lines = [];
+  lines.push(`*${title || "Ringkasan Engineering"}*`);
+  lines.push(`Tanggal: ${today}`);
+  lines.push("");
+  lines.push(`Total ticket : ${stats.total}`);
+  lines.push(`Baru         : ${stats.byStatus.BARU || 0}`);
+  lines.push(`Dikerjakan   : ${stats.byStatus.DIBERJAKAN || 0}`);
+  lines.push(`Menunggu     : ${stats.byStatus.MENUNGGU || 0}`);
+  lines.push(`Selesai      : ${stats.byStatus.SELESAI || 0}`);
+  lines.push(`Dibatalkan   : ${stats.byStatus.DIBATALKAN || 0}`);
+  lines.push(`Open         : ${stats.open}`);
+  lines.push("");
+  lines.push(`Komplain     : ${stats.byType.COMPLAIN || 0}`);
+  lines.push(`Maintenance  : ${stats.byType.MAINTENANCE || 0}`);
+  lines.push(`Laporan      : ${stats.byType.REPORT || 0}`);
+
+  const todayTickets = tickets.filter((t) => String(t.created_at || "").substring(0, 10) === today);
+
+  if (todayTickets.length) {
+    lines.push("");
+    lines.push(`*Ticket hari ini (${todayTickets.length})*`);
+    for (const ticket of todayTickets.slice(-8)) {
+      lines.push(`-${ticket.ticket_id} [${ticket.status}] ${shortText(ticket.content, 45)}`);
+    }
+  }
+
+  return lines.join("\n");
+}
+
+/* ------------------------------------------------------------------ *
+ * Aksi ticket
+ * ------------------------------------------------------------------ */
+
+async function createTicket(ctx, type, rawContent, repo) {
+  const parsed = parsePriority(rawContent);
+
+  if (!parsed.content) {
+    return {
+      replyText:
+        "Isi ticket tidak boleh kosong.\nContoh: #complaint AC kamar 203 tidak dingin",
+      result: { ok: false },
+    };
+  }
+
+  const ticketId = await repo.nextTicketId(type);
+  const stamp = nowLocal(ctx.timezone);
+
+  const ticket = {
+    ticket_id: ticketId,
+    type,
+    status: "BARU",
+    priority: parsed.priority,
+    content: parsed.content,
+    reporter: ctx.sender,
+    reporter_phone: ctx.phone,
+    group_id: ctx.groupId,
+    pic: "",
+    created_at: stamp,
+    updated_at: stamp,
+    resolution: "",
+    closed_at: "",
+    updated_by: ctx.sender,
+    message_id: ctx.messageId || "",
+  };
+
+  await repo.createTicket(ticket);
+
+  const lines = [];
+  lines.push(`✅ *Ticket ${type} tercatat*`);
+  lines.push(`ID       : ${ticketId}`);
+  lines.push(`Isi      : ${parsed.content}`);
+  lines.push("Status   : BARU");
+  lines.push(`Prioritas: ${parsed.priority}`);
+  lines.push(`Pelapor  : ${ctx.sender}`);
+  lines.push(`Waktu    : ${stamp}`);
+  lines.push("");
+  lines.push(`Lacak dengan: #status ${ticketId}`);
+
+  return { replyText: lines.join("\n"), result: { ok: true, ticketId, status: "BARU", pic: "" } };
+}
+
+async function showTicket(ctx, ticketId, repo) {
+  const ticket = await repo.findTicket(ticketId);
+
+  if (!ticket) {
+    return {
+      replyText: `❌ Ticket ${ticketId} tidak ditemukan.\nGunakan #list untuk melihat daftar ticket.`,
+      result: { ok: false },
+    };
+  }
+
+  const lines = [];
+  lines.push(`*🎫 ${ticket.ticket_id}*`);
+  lines.push(`Tipe      : ${ticket.type}`);
+  lines.push(`Status    : ${ticket.status}`);
+  lines.push(`Prioritas : ${ticket.priority}`);
+  lines.push(`Isi       : ${ticket.content}`);
+  lines.push(`Pelapor   : ${ticket.reporter}`);
+  lines.push(`PIC       : ${ticket.pic || "-"}`);
+  lines.push(`Dibuat    : ${ticket.created_at}`);
+  lines.push(`Diupdate  : ${ticket.updated_at}`);
+  if (ticket.resolution) lines.push(`Resolusi  : ${ticket.resolution}`);
+
+  return {
+    replyText: lines.join("\n"),
+    result: { ok: true, ticketId: ticket.ticket_id, status: ticket.status, pic: ticket.pic || "" },
+  };
+}
+
+async function changeStatus(ctx, ticketId, newStatus, note, repo) {
+  const ticket = await repo.findTicket(ticketId);
+
+  if (!ticket) {
+    return { replyText: `❌ Ticket ${ticketId} tidak ditemukan.`, result: { ok: false } };
+  }
+
+  const current = String(ticket.status || "BARU").toUpperCase();
+
+  if (current === newStatus) {
+    return {
+      replyText: `ℹ️ Ticket ${ticket.ticket_id} sudah berstatus ${current}.`,
+      result: { ok: true, ticketId: ticket.ticket_id, status: current, pic: ticket.pic || "" },
+    };
+  }
+
+  const allowed = BOT_CONFIG.ALLOWED_TRANSITIONS[current] || [];
+
+  if (!allowed.includes(newStatus)) {
+    return {
+      replyText:
+        `❌ Status ${current} tidak bisa diubah ke ${newStatus}.\n` +
+        `Pilihan: ${allowed.length ? allowed.join(", ") : "(tidak ada)"}`,
+      result: { ok: false },
+    };
+  }
+
+  const patch = {
+    status: newStatus,
+    updated_at: nowLocal(ctx.timezone),
+    updated_by: ctx.sender,
+  };
+
+  if (newStatus === "SELESAI" || newStatus === "DIBATALKAN") {
+    patch.closed_at = patch.updated_at;
+  }
+  if (note) patch.resolution = cleanText(note, 500);
+
+  await repo.updateTicket(ticket.ticket_id, patch);
+
+  const lines = [];
+  lines.push(`🔄 *${ticket.ticket_id}* → ${newStatus}`);
+  if (note) lines.push(`Catatan: ${cleanText(note, 200)}`);
+  lines.push(`Diperbarui oleh: ${ctx.sender}`);
+
+  return {
+    replyText: lines.join("\n"),
+    result: { ok: true, ticketId: ticket.ticket_id, status: newStatus, pic: ticket.pic || "" },
+  };
+}
+
+async function assignPic(ctx, ticketId, picName, repo) {
+  const ticket = await repo.findTicket(ticketId);
+
+  if (!ticket) {
+    return { replyText: `❌ Ticket ${ticketId} tidak ditemukan.`, result: { ok: false } };
+  }
+
+  const clean = cleanText(picName, 80);
+
+  if (!clean) {
+    return { replyText: "Format: #pic <ID> <nama PIC>", result: { ok: false } };
+  }
+
+  await repo.updateTicket(ticket.ticket_id, {
+    pic: clean,
+    updated_at: nowLocal(ctx.timezone),
+    updated_by: ctx.sender,
+  });
+
+  return {
+    replyText: `👤 PIC ${ticket.ticket_id} → ${clean}`,
+    result: { ok: true, ticketId: ticket.ticket_id, pic: clean },
+  };
+}
+
+async function listTickets(ctx, statusFilter, repo) {
+  const all = await repo.listTickets();
+  const filtered = statusFilter
+    ? all.filter((t) => String(t.status || "").toUpperCase() === statusFilter)
+    : all;
+
+  if (!filtered.length) {
+    return {
+      replyText: `Tidak ada ticket${statusFilter ? ` berstatus ${statusFilter}` : ""}.`,
+      result: { ok: true },
+    };
+  }
+
+  const recent = filtered.slice(-10).reverse();
+  const lines = [];
+  lines.push(`*📋 Ticket terbaru (${recent.length}/${filtered.length})*`);
+  for (const ticket of recent) {
+    lines.push(
+      `${ticket.ticket_id} [${ticket.status}] ${shortText(ticket.content, 45)}${
+        ticket.pic ? ` @ ${ticket.pic}` : ""
+      }`,
+    );
+  }
+
+  return { replyText: lines.join("\n"), result: { ok: true } };
+}
+
+/**
+ * Terjemahkan perintah menjadi aksi.
+ *
+ * @param {object} ctx  konteks pesan (sender, phone, groupId, messageId)
+ * @param {string} command kunci perintah canonical
+ * @param {object} def definisi perintah
+ * @param {string} content isi setelah perintah
+ * @param {object} repo repository ticket
+ */
+export async function dispatchCommand(ctx, command, def, content, repo) {
+  switch (command) {
+    case "complaint":
+    case "maintenance":
+    case "report":
+      return createTicket(ctx, def.type, content, repo);
+
+    case "status": {
+      const parts = content.split(/\s+/).filter(Boolean);
+      const ticketId = parts.shift() || "";
+      const statusArg = normalizeStatus(parts.join(" "));
+
+      if (!ticketId) {
+        return {
+          replyText:
+            "Format: #status <ID> [status baru]\nContoh: #status CMP-2026-0001 DIBERJAKAN",
+          result: { ok: false },
+        };
+      }
+
+      if (statusArg) {
+        const res = await changeStatus(ctx, ticketId, statusArg, "", repo);
+        return { ...res, result: { ...res.result, status: res.result?.status || statusArg } };
+      }
+
+      return showTicket(ctx, ticketId, repo);
+    }
+
+    case "pic": {
+      const parts = content.split(/\s+/).filter(Boolean);
+      const ticketId = parts.shift() || "";
+      const picName = parts.join(" ");
+
+      if (!ticketId || !picName) {
+        return {
+          replyText: "Format: #pic <ID> <nama PIC>\nContoh: #pic CMP-2026-0001 Budi Santoso",
+          result: { ok: false },
+        };
+      }
+
+      return assignPic(ctx, ticketId, picName, repo);
+    }
+
+    case "tutup": {
+      const parts = content.split(/\s+/).filter(Boolean);
+      const ticketId = parts.shift() || "";
+      const note = parts.join(" ");
+
+      if (!ticketId) {
+        return {
+          replyText:
+            "Format: #tutup <ID> [catatan]\nContoh: #tutup CMP-2026-0001 AC sudah diganti",
+          result: { ok: false },
+        };
+      }
+
+      return changeStatus(ctx, ticketId, "SELESAI", note, repo);
+    }
+
+    case "batal": {
+      const parts = content.split(/\s+/).filter(Boolean);
+      const ticketId = parts.shift() || "";
+      const note = parts.join(" ");
+
+      if (!ticketId) {
+        return {
+          replyText:
+            "Format: #batal <ID> [alasan]\nContoh: #batal CMP-2026-0001 tamu pindah kamar",
+          result: { ok: false },
+        };
+      }
+
+      return changeStatus(ctx, ticketId, "DIBATALKAN", note, repo);
+    }
+
+    case "list": {
+      const statusArg = normalizeStatus(content);
+      return listTickets(ctx, statusArg, repo);
+    }
+
+    case "ringkasan": {
+      const tickets = await repo.listTickets();
+      return {
+        replyText: summaryText(tickets, "Ringkasan Engineering", ctx.timezone),
+        result: { ok: true },
+      };
+    }
+
+    case "bantuan":
+      return { replyText: helpText(), result: { ok: true } };
+
+    default:
+      return { replyText: helpText(), result: { ok: false } };
+  }
+}

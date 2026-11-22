@@ -28,7 +28,7 @@ export function renderTusDatabasePage({ tusWorkbooks, workbook, renderWorkspace,
           <div><strong>${totalRows}</strong><span>Total data</span></div>
           ${tusWorkbooks.map((item) => {
             const count = item.sheets.reduce((sum, sourceSheet) => sum + sourceSheet.rows.length, 0);
-            return `<button class="${workbook.id === item.id ? "active" : ""}" type="button" data-tus-tab="${item.id}">${icon(item.icon)}<span>${count}</span>${escapeHtml(item.title)}</button>`;
+            return `<button class="${workbook?.id === item.id ? "active" : ""}" type="button" data-tus-tab="${item.id}">${icon(item.icon)}<span>${count}</span>${escapeHtml(item.title)}</button>`;
           }).join("")}
         </div>
       </section>

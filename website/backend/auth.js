@@ -1,11 +1,8 @@
 import "./env.js";
 import crypto from "node:crypto";
-import fs from "node:fs/promises";
 import PocketBase from "pocketbase";
 
 const DEFAULT_SECRET = "engineeringTus-dev-secret-change-me";
-const DATA_DIR = new URL("./data/", import.meta.url);
-const USERS_FILE = new URL("./data/users.json", import.meta.url);
 function normalizePocketBaseUrl(value = "") {
   const trimmed = String(value || "").trim().replace(/\/+$/, "");
   if (!trimmed) return "";
@@ -92,7 +89,7 @@ function pocketBaseField(name, type) {
 }
 
 async function ensurePocketBaseAuth() {
-  if (!pb) return false;
+  if (!pb) throw new Error("PocketBase wajib dikonfigurasi untuk autentikasi.");
   pb.autoCancellation(false);
   if (pb.authStore.isValid || !POCKETBASE_EMAIL || !POCKETBASE_PASSWORD) return true;
   const authCollections = [POCKETBASE_AUTH_COLLECTION, "_superusers"].filter((value, index, items) => value && items.indexOf(value) === index);
@@ -157,17 +154,18 @@ function pbString(value = "") {
 }
 
 async function findPocketBaseAuthUser(email) {
-  if (!pb) return null;
+  if (!pb) throw new Error("PocketBase belum dikonfigurasi.");
   await ensurePocketBaseAuth();
   try {
     return await pb.collection(POCKETBASE_AUTH_COLLECTION).getFirstListItem(`email="${pbString(email)}"`);
-  } catch {
-    return null;
+  } catch (error) {
+    if (error?.status === 404 || error?.response?.code === 404) return null;
+    throw error;
   }
 }
 
 async function ensurePocketBaseAuthUser(user, password) {
-  if (!pb) return null;
+  if (!pb) throw new Error("PocketBase belum dikonfigurasi.");
   await ensurePocketBaseAuth();
   const existing = await findPocketBaseAuthUser(user.email);
   if (existing) return existing;
@@ -181,7 +179,7 @@ async function ensurePocketBaseAuthUser(user, password) {
 }
 
 async function requestPocketBaseEmailVerification(email) {
-  if (!pb) return false;
+  if (!pb) throw new Error("PocketBase belum dikonfigurasi.");
   await ensurePocketBaseAuth();
   await pb.collection(POCKETBASE_AUTH_COLLECTION).requestVerification(email);
   return true;
@@ -209,14 +207,14 @@ function recordToUser(record) {
 }
 
 async function readUsersFromPocketBase() {
-  if (!pb) return null;
+  if (!pb) throw new Error("PocketBase belum dikonfigurasi.");
   await ensureAppUsersCollection();
   const records = await pb.collection(POCKETBASE_APP_USERS_COLLECTION).getFullList({ sort: "email" });
   return records.map(recordToUser);
 }
 
 async function syncUsersToPocketBase(users) {
-  if (!pb) return;
+  if (!pb) throw new Error("PocketBase belum dikonfigurasi.");
   await ensureAppUsersCollection();
   const records = await pb.collection(POCKETBASE_APP_USERS_COLLECTION).getFullList();
   const existingByLocalId = new Map(records.map((record) => [record.local_id || record.id, record]));
@@ -261,49 +259,11 @@ function verifyPassword(password, stored) {
 }
 
 async function readUsers() {
-  await fs.mkdir(DATA_DIR, { recursive: true });
-  try {
-    const users = await readUsersFromPocketBase();
-    if (users?.length) {
-      await fs.writeFile(USERS_FILE, JSON.stringify(users, null, 2));
-      return users;
-    }
-  } catch (error) {
-    console.warn(`[auth] PocketBase users unavailable, using local cache: ${error.message}`);
-  }
-  try {
-    const users = JSON.parse(await fs.readFile(USERS_FILE, "utf8"));
-    if (Array.isArray(users)) {
-      const legacyDefault =
-        users.length === 1 &&
-        users[0]?.email === "admin@engineeringtus.local" &&
-        users[0]?.role === "admin" &&
-        verifyPassword("admin", users[0]?.password_hash);
-      if (legacyDefault) {
-        await writeUsers([]);
-        return [];
-      }
-      if (pb && users.length) {
-        await syncUsersToPocketBase(users).catch((error) => {
-          console.warn(`[auth] PocketBase users migration failed: ${error.message}`);
-        });
-      }
-      return users;
-    }
-  } catch {
-    return [];
-  }
-  return [];
+  return readUsersFromPocketBase();
 }
 
 async function writeUsers(users) {
-  await fs.mkdir(DATA_DIR, { recursive: true });
-  await fs.writeFile(USERS_FILE, JSON.stringify(users, null, 2));
-  try {
-    await syncUsersToPocketBase(users);
-  } catch (error) {
-    console.warn(`[auth] PocketBase users sync failed, local cache kept: ${error.message}`);
-  }
+  await syncUsersToPocketBase(users);
 }
 
 export async function authenticateUser(email, password) {

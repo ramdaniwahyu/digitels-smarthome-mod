@@ -6,10 +6,6 @@ function roomSlug(name) {
     .replace(/^-+|-+$/g, "") || "room";
 }
 
-export function defaultElectricityRooms() {
-  return [];
-}
-
 export function electricityRoomId(room) {
   return roomSlug(`${room.room_name || "room"}-${room.denah_room_name || ""}-${room.meter_number || ""}`);
 }
@@ -23,10 +19,10 @@ export function normalizeElectricityRoom(input = {}) {
     room_name: roomName,
     denah_room_name: denahRoomName,
     meter_number: meterNumber,
-    kwh_location: String(input.kwh_location ?? input.kwhLocation ?? "").trim() || "-",
-    ats_location: String(input.ats_location ?? input.atsLocation ?? "").trim() || "-",
-    remaining_kwh: String(input.remaining_kwh ?? input.remainingKwh ?? "").trim() || "-",
-    condition: String(input.condition ?? "").trim() || "Rincian kondisi room akan dilengkapi pada tahap berikutnya.",
+    kwh_location: String(input.kwh_location ?? input.kwhLocation ?? "").trim(),
+    ats_location: String(input.ats_location ?? input.atsLocation ?? "").trim(),
+    remaining_kwh: String(input.remaining_kwh ?? input.remainingKwh ?? "").trim(),
+    condition: String(input.condition ?? "").trim(),
   };
   room.id = room.id || electricityRoomId(room);
   return room;

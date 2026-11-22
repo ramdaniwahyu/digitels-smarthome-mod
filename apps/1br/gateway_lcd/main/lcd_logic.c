@@ -41,8 +41,9 @@
 #define HMI_CMD_GROUP_BASE 200
 #define WIFI_ICON_PIC_OFF 14
 #define WIFI_ICON_PIC_ON 15
-#define ROOM_ICON_PIC_GUEST 30
-#define ROOM_ICON_PIC_MASTER 31
+// 1BR hanya punya satu LCD (gateway_lcd), tidak ada lagi ikon/pemilihan Master-Guest
+#define ROOM_ICON_PIC_SINGLE 31
+// Legacy 2BR (Master/Guest). Di 1BR hanya satu LCD, kedua id ini diabaikan.
 #define HMI_CMD_ROOM_MASTER 300
 #define HMI_CMD_ROOM_GUEST 301
 #define HMI_CMD_ROOM_GROUP_BATH 302
@@ -50,10 +51,19 @@
 #define HMI_CMD_ROOM_BATH_CEIL 310
 #define HMI_CMD_ROOM_BATH_WALL 311
 #define HMI_CMD_ROOM_BATH_BLUR 312
-#define HMI_CMD_ROOM_BED_CEIL 320
+// 1BR tidak punya Bedroom Ceiling (katalog 1BR: Track/Wall/Head/Symphony)
 #define HMI_CMD_ROOM_BED_TRACK 321
 #define HMI_CMD_ROOM_BED_WALL 322
 #define HMI_CMD_ROOM_BED_HEAD 323
+#define HMI_CMD_ROOM_BED_SYMPHONY 324
+// Group 1BR (lihat components/common_protocol/lamp_catalog.c)
+#define GROUP_ID_LIVING   0
+#define GROUP_ID_KITCHEN  1
+#define GROUP_ID_BALCONY  2
+#define GROUP_ID_BATHROOM 3
+#define GROUP_ID_BEDROOM  4
+// Lampu halaman kamar 1BR - id diambil dari katalog saat boot (lihat init_room_lamp_ids),
+// bukan angka hardcode, supaya tetap sinkron dengan components/common_protocol/lamp_catalog.c.
 #define HMI_CMD_SYNC 900
 #define HMI_CMD_CLEAR_ALL_MAPS 901
 #define HMI_CMD_REQUEST_GATEWAY_MAPS 902
@@ -67,18 +77,20 @@
 #define LCD_HELLO_REFRESH_MS 30000UL
 
 static const char *TAG = "lcd_logic";
-static uint8_t s_gw_mac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}; 
+#define COMPACT_FROM_LCD 1
+#define COMPACT_FROM_GW 2
+#define COMPACT_ROLE_RELAY 1
+#define COMPACT_ROLE_DIMMER 2
+static uint8_t s_gw_mac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 static bool s_gw_paired = false;
 static bool s_gw_pairing_mode = false;
 static uint32_t s_gw_pairing_timeout = 0;
 static uint8_t s_current_channel = 1;
-static digitels_lcd_zone_t s_lcd_zone = DIGITELS_LCD_ZONE_MASTER;
 static node_entry_t s_nodes[MAX_NODE];
 static int s_node_count = 0;
 static lamp_route_t s_routes[MAX_LAMPS];
 static int8_t s_lamp_display_state[MAX_LAMPS];
 static int8_t s_group_display_state[MAX_GROUPS];
-static bool s_room_context_master = true;
 static bool s_node_pairing_mode = false;
 static uint32_t s_node_pairing_timeout = 0;
 static uint16_t s_lcd_msg_counter = 1;
@@ -133,77 +145,52 @@ typedef struct {
 } button_alias_t;
 
 static const button_alias_t s_lamp_aliases[] = {
+    // === KITCHEN (Group 1) ===
+    {"KitWall",                     "btKitWall",          0},
+    {"KitCeil",                     "btKitCeil",         15},
+    {"KitSymphony",                 "btKitSymphony",      1},
+    {"KitPend",                     "btKitPend",          2},
+
     // === LIVING (Group 0) ===
-    {"Entrance",                   "btEntrance",              0},
-    {"LivTrack",                   "btLivTrack",              1},
-    {"LivCeil",                    "btLivCeil",              2},
-    {"LivWall",                    "btLivWall",              3},
-    {"SymphonyLiving",            "btSymphonyLiving",       4},
+    {"LivTrack",                    "btLivTrack",         3},
+    {"LivCeil",                     "btLivCeil",          4},
+    {"LivWall",                     "btLivWall",          5},
 
-    // === KITCHEN / DINING (Group 1) ===
-    {"LivDine",                    "btLivDine",              5},
-    {"KitTrackDining",            "btKitTrackDining",       6},
-    {"KitPend",                    "btKitPend",              7},
-    {"KitCeil",                    "btKitCeil",              8},
-    {"KitWall",                    "btKitWall",              9},
+    // === BEDROOM (Group 4) ===
+    {"BedTrack",                    "btBedTrack",         6},
+    {"BedWall",                     "btBedWall",          7},
+    {"BedHead",                     "btBedHead",          8},
+    {"SymphonyBedroom",             "btSymphonyBedroom",  9},
 
-    // === BALKON (Group 2) ===
-    {"BalCeil",                    "btBalCeil",             10},
-    {"BalStor",                    "btBalStor",             11},
+    // === BATHROOM (Group 3) ===
+    {"BathCeil",                    "btBathCeil",        10},
+    {"BathWall",                    "btBathWall",        11},
+    {"BathBlur",                    "btBathBlur",        12},
 
-    // === MASTER BATH (Group 3) ===
-    {"MBathCeil",                  "btMBathCeil",           12},
-    {"MBathWall",                  "btMBathWall",           13},
-    {"MBathBlur",                  "btMBathBlur",           14},
-
-    // === MASTER BEDROOM (Group 4) ===
-    {"MBedCeil",                   "btMBedCeil",           15},
-    {"MBedTrack",                  "btMBedTrack",           16},
-    {"MBedWall",                   "btMBedWall",           17},
-    {"MBedHead",                   "btMBedHead",           18},
-    {"SymphonyMasterBedroom",      "btSymphonyMasterBedroom",19},
+    // === BALCONY (Group 2) ===
+    {"BalCeil",                     "btBalCeil",         13},
+    {"BalStor",                     "btBalStor",         14},
 };
 
 static const button_alias_t s_group_aliases[] = {
-    {"Living", "btGrpLiving", 0},
-    {"Kitchen", "btGrpKitchen", 1},
-    {"Balkon", "btGrpBalkon", 2},
-    {"MBath", "btGrpMBath", 3},
-    {"M.Bath", "btGrpMBath", 3},
-    {"MasterBath", "btGrpMBath", 3},
-    {"MBed", "btGrpMBed", 4},
-    {"M.Bed", "btGrpMBed", 4},
-    {"MasterBed", "btGrpMBed", 4},
-    {"GBath", "btGrpGBath", 5},
-    {"G.Bath", "btGrpGBath", 5},
-    {"GuestBath", "btGrpGBath", 5},
-    {"GBed", "btGrpGBed", 6},
-    {"G.Bed", "btGrpGBed", 6},
-    {"GuestBed", "btGrpGBed", 6},
-    {"LIV", "btGrpLiving", 0},
-    {"KIT", "btGrpKitchen", 1},
-    {"BAL", "btGrpBalkon", 2},
-    {"MBA", "btGrpMBath", 3},
-    {"MBR", "btGrpMBed", 4},
-    {"GBA", "btGrpGBath", 5},
-    {"GBR", "btGrpGBed", 6},
-    {"GrpLiving", "btGrpLiving", 0},
-    {"GrpKitchen", "btGrpKitchen", 1},
-    {"GrpBalkon", "btGrpBalkon", 2},
-    {"GrpMBath", "btGrpMBath", 3},
-    {"GrpMBed", "btGrpMBed", 4},
-    {"GrpGBath", "btGrpGBath", 5},
-    {"GrpGBed", "btGrpGBed", 6},
-};
-
-static const char *s_group_display_names[MAX_GROUPS] = {
-    "Living",
-    "Kitchen",
-    "Balkon",
-    "M.Bath",
-    "M.Bed",
-    "G.Bath",
-    "G.Bed",
+    {"Living",       "btGrpLiving",    0},
+    {"LIV",          "btGrpLiving",    0},
+    {"GrpLiving",    "btGrpLiving",    0},
+    {"Kitchen",      "btGrpKitchen",   1},
+    {"KIT",          "btGrpKitchen",   1},
+    {"GrpKitchen",   "btGrpKitchen",   1},
+    {"Balcony",      "btGrpBalcony",   2},
+    {"Balkon",       "btGrpBalcony",   2},
+    {"BAL",          "btGrpBalcony",   2},
+    {"GrpBalcony",   "btGrpBalcony",   2},
+    {"Bathroom",     "btGrpBathroom",  3},
+    {"Bath",         "btGrpBathroom",  3},
+    {"BTH",          "btGrpBathroom",  3},
+    {"GrpBathroom",  "btGrpBathroom",  3},
+    {"Bedroom",      "btGrpBedroom",   4},
+    {"Bed",          "btGrpBedroom",   4},
+    {"BED",          "btGrpBedroom",   4},
+    {"GrpBedroom",   "btGrpBedroom",   4},
 };
 
 static bool str_eq_any3(const char *value, const char *a, const char *b, const char *c) {
@@ -233,10 +220,6 @@ static bool is_room_bath_blur_alias(const char *value) {
     return str_eq_any3(value, "RoomBathBlur", "BathBlur", "btRoomBathBlur");
 }
 
-static bool is_room_bed_ceil_alias(const char *value) {
-    return str_eq_any3(value, "RoomBedCeil", "BedCeil", "btRoomBedCeil");
-}
-
 static bool is_room_bed_track_alias(const char *value) {
     return str_eq_any3(value, "RoomBedTrack", "BedTrack", "btRoomBedTrack");
 }
@@ -248,6 +231,44 @@ static bool is_room_bed_wall_alias(const char *value) {
 static bool is_room_bed_head_alias(const char *value) {
     return str_eq_any3(value, "RoomBedHead", "BedHead", "btRoomBedHead");
 }
+
+static bool is_room_bed_symphony_alias(const char *value) {
+    return str_eq_any3(value, "RoomSymphony", "Symphony", "btRoomSymphony");
+}
+
+// Lampu halaman kamar 1BR.
+//
+// id diambil dari katalog (components/common_protocol/lamp_catalog.c) - bukan
+// angka hardcode - supaya mapping HMI otomatis ikut saat katalog berubah.
+//   Bathroom (group 3): BathCeil/BathWall/BathBlur
+//   Bedroom  (group 4): BedTrack/BedWall/BedHead/SymphonyBedroom
+typedef struct {
+    int bath_ceil;
+    int bath_wall;
+    int bath_blur;
+    int bed_track;
+    int bed_wall;
+    int bed_head;
+    int bed_symphony;
+} room_lamp_ids_t;
+
+// Default -1 supaya tidak salah match kalau init_room_lamp_ids() belum jalan.
+static room_lamp_ids_t s_room_lamps = {
+    -1, -1, -1, -1, -1, -1, -1
+};
+
+static void init_room_lamp_ids(void) {
+    s_room_lamps.bath_ceil = lamp_catalog_find_id("BathCeil");
+    s_room_lamps.bath_wall = lamp_catalog_find_id("BathWall");
+    s_room_lamps.bath_blur = lamp_catalog_find_id("BathBlur");
+    s_room_lamps.bed_track = lamp_catalog_find_id("BedTrack");
+    s_room_lamps.bed_wall = lamp_catalog_find_id("BedWall");
+    s_room_lamps.bed_head = lamp_catalog_find_id("BedHead");
+    s_room_lamps.bed_symphony = lamp_catalog_find_id("SymphonyBedroom");
+}
+
+// 1BR hanya ada satu LCD: lampu kamar muncul di halaman utama (tombol alias
+// mis. btBathCeil) DAN di halaman kamar (btRoomBathCeil) - keduanya diupdate.
 
 static const button_alias_t *find_alias_entry(const button_alias_t *aliases, int count, int id) {
     for (int i = 0; i < count; i++) {
@@ -274,20 +295,22 @@ static int parse_alias_id(const button_alias_t *aliases, int count, const char *
 }
 
 static int parse_group_id(const char *value) {
-    if (is_room_bath_alias(value)) return s_room_context_master ? 3 : 5;
-    if (is_room_bed_alias(value)) return s_room_context_master ? 4 : 6;
+    // 1BR: hanya satu LCD, tidak ada lagi konteks Master/Guest
+    if (is_room_bath_alias(value)) return GROUP_ID_BATHROOM;
+    if (is_room_bed_alias(value)) return GROUP_ID_BEDROOM;
 
     return parse_alias_id(s_group_aliases, sizeof(s_group_aliases) / sizeof(s_group_aliases[0]), value);
 }
 
 static int parse_lamp_id(const char *value) {
-    if (is_room_bath_ceil_alias(value)) return s_room_context_master ? 9 : 16;
-    if (is_room_bath_wall_alias(value)) return s_room_context_master ? 10 : 17;
-    if (is_room_bath_blur_alias(value)) return s_room_context_master ? 11 : 18;
-    if (is_room_bed_ceil_alias(value)) return s_room_context_master ? 12 : 19;
-    if (is_room_bed_track_alias(value)) return s_room_context_master ? 13 : 20;
-    if (is_room_bed_wall_alias(value)) return s_room_context_master ? 14 : 21;
-    if (is_room_bed_head_alias(value)) return s_room_context_master ? 15 : 22;
+    // Halaman kamar (Bathroom / Bedroom) - 1BR
+    if (is_room_bath_ceil_alias(value)) return s_room_lamps.bath_ceil;
+    if (is_room_bath_wall_alias(value)) return s_room_lamps.bath_wall;
+    if (is_room_bath_blur_alias(value)) return s_room_lamps.bath_blur;
+    if (is_room_bed_track_alias(value)) return s_room_lamps.bed_track;
+    if (is_room_bed_wall_alias(value)) return s_room_lamps.bed_wall;
+    if (is_room_bed_head_alias(value)) return s_room_lamps.bed_head;
+    if (is_room_bed_symphony_alias(value)) return s_room_lamps.bed_symphony;
 
     int lamp_id = parse_alias_id(s_lamp_aliases, sizeof(s_lamp_aliases) / sizeof(s_lamp_aliases[0]), value);
     if (lamp_id >= 0) return lamp_id;
@@ -295,41 +318,36 @@ static int parse_lamp_id(const char *value) {
 }
 
 static int room_group_id_from_hmi(int id) {
-    if (id == HMI_CMD_ROOM_GROUP_BATH) return s_room_context_master ? 3 : 5;
-    if (id == HMI_CMD_ROOM_GROUP_BED) return s_room_context_master ? 4 : 6;
+    if (id == HMI_CMD_ROOM_GROUP_BATH) return GROUP_ID_BATHROOM;
+    if (id == HMI_CMD_ROOM_GROUP_BED) return GROUP_ID_BEDROOM;
     return -1;
 }
 
 static int room_lamp_id_from_hmi(int id) {
-    if (id == HMI_CMD_ROOM_BATH_CEIL) return s_room_context_master ? 9 : 16;
-    if (id == HMI_CMD_ROOM_BATH_WALL) return s_room_context_master ? 10 : 17;
-    if (id == HMI_CMD_ROOM_BATH_BLUR) return s_room_context_master ? 11 : 18;
-    if (id == HMI_CMD_ROOM_BED_CEIL) return s_room_context_master ? 12 : 19;
-    if (id == HMI_CMD_ROOM_BED_TRACK) return s_room_context_master ? 13 : 20;
-    if (id == HMI_CMD_ROOM_BED_WALL) return s_room_context_master ? 14 : 21;
-    if (id == HMI_CMD_ROOM_BED_HEAD) return s_room_context_master ? 15 : 22;
+    if (id == HMI_CMD_ROOM_BATH_CEIL) return s_room_lamps.bath_ceil;
+    if (id == HMI_CMD_ROOM_BATH_WALL) return s_room_lamps.bath_wall;
+    if (id == HMI_CMD_ROOM_BATH_BLUR) return s_room_lamps.bath_blur;
+    if (id == HMI_CMD_ROOM_BED_TRACK) return s_room_lamps.bed_track;
+    if (id == HMI_CMD_ROOM_BED_WALL) return s_room_lamps.bed_wall;
+    if (id == HMI_CMD_ROOM_BED_HEAD) return s_room_lamps.bed_head;
+    if (id == HMI_CMD_ROOM_BED_SYMPHONY) return s_room_lamps.bed_symphony;
     return -1;
 }
 
 static bool lcd_group_allowed(int group_id) {
-    if (s_integrated_gateway) return true;
-    if (s_lcd_zone == DIGITELS_LCD_ZONE_GUEST) {
-        return group_id == 5 || group_id == 6;
-    }
-    return group_id == 3 || group_id == 4;
+    // 1BR: satu LCD saja -> semua grup 1BR boleh dikontrol dari layar ini
+    return group_id >= 0 && group_id < lamp_catalog_group_count();
 }
 
 static bool lcd_lamp_allowed(int lamp_id) {
-    if (s_integrated_gateway) return true;
     if (lamp_id < 0 || lamp_id >= MAX_LAMPS) return false;
-
-    int group_id = s_routes[lamp_id].assigned ? s_routes[lamp_id].group_id : lamp_catalog_group(lamp_id);
-    return lcd_group_allowed(group_id);
+    return lamp_catalog_is_active(lamp_id);
 }
 
 static const char *group_display_name(int group_id) {
-    if (group_id < 0 || group_id >= MAX_GROUPS) return "Kosong";
-    return s_group_display_names[group_id];
+    const char *name = lamp_catalog_group_name(group_id);
+    if (!name || name[0] == '\0') return "Kosong";
+    return name;
 }
 
 static void sync_all_hmi_state(void);
@@ -350,22 +368,16 @@ static void send_hmi_button_value(const char *name, int value) {
     nextion_send_cmd(cmd_buf);
 }
 
-static const char *lcd_zone_label(void) {
-    return s_lcd_zone == DIGITELS_LCD_ZONE_GUEST ? "Guest" : "Master";
-}
-
+// 1BR: satu LCD untuk seluruh rumah, tanpa toggle Master/Guest
 static void update_room_context_display(void) {
     char cmd_buf[96];
     static const char *room_picture_fields[] = {"pRoom", "pProfile", "pZone", "pRoomIcon"};
-    int room_pic = s_lcd_zone == DIGITELS_LCD_ZONE_GUEST ? ROOM_ICON_PIC_GUEST : ROOM_ICON_PIC_MASTER;
 
-    snprintf(cmd_buf, sizeof(cmd_buf), "tRoomTitle.txt=\"%s\"", lcd_zone_label());
-    nextion_send_cmd(cmd_buf);
-    snprintf(cmd_buf, sizeof(cmd_buf), "vaRoom.val=%d", s_room_context_master ? 0 : 1);
+    snprintf(cmd_buf, sizeof(cmd_buf), "vaRoom.val=0");
     nextion_send_cmd(cmd_buf);
 
     for (size_t i = 0; i < sizeof(room_picture_fields) / sizeof(room_picture_fields[0]); i++) {
-        send_hmi_picture_value(room_picture_fields[i], room_pic);
+        send_hmi_picture_value(room_picture_fields[i], ROOM_ICON_PIC_SINGLE);
     }
 }
 
@@ -402,15 +414,7 @@ static void show_wifi_channel_in_log(void) {
     }
 }
 
-static void set_room_context(bool master) {
-    (void)master;
-    s_room_context_master = s_lcd_zone != DIGITELS_LCD_ZONE_GUEST;
-    update_room_context_display();
-    sync_all_hmi_state();
-}
-
 static void apply_room_context_from_config(void) {
-    s_room_context_master = s_lcd_zone != DIGITELS_LCD_ZONE_GUEST;
     update_room_context_display();
     sync_all_hmi_state();
 }
@@ -462,6 +466,22 @@ static node_entry_t *resolve_control_node(const char *role, int node_id) {
     if (local_idx >= 0) return &s_nodes[local_idx];
 
     return NULL;
+}
+
+static bool ensure_node_peer(int idx) {
+    if (idx < 0 || idx >= s_node_count || !s_nodes[idx].active) return false;
+    return radio_link_add_peer(s_nodes[idx].mac);
+}
+
+static int compact_role_code(const char *role) {
+    if (!role) return 0;
+    if (strcmp(role, "relay") == 0) return COMPACT_ROLE_RELAY;
+    if (strcmp(role, "dimmer") == 0) return COMPACT_ROLE_DIMMER;
+    return 0;
+}
+
+static int compact_from_code(void) {
+    return s_integrated_gateway ? COMPACT_FROM_GW : COMPACT_FROM_LCD;
 }
 
 static bool is_urgent_control_json(cJSON *root) {
@@ -1079,6 +1099,8 @@ static void update_room_name_display(const char *name) {
     snprintf(cmd_buf, sizeof(cmd_buf), "tRoomName.txt=\"%s\"", name);
     nextion_send_cmd(cmd_buf);
     snprintf(cmd_buf, sizeof(cmd_buf), "tRoom.txt=\"%s\"", name);
+    nextion_send_cmd(cmd_buf);
+    snprintf(cmd_buf, sizeof(cmd_buf), "tRoomTitle.txt=\"%s\"", name);
     nextion_send_cmd(cmd_buf);
     snprintf(cmd_buf, sizeof(cmd_buf), "nRoom.val=%d", room_num);
     nextion_send_cmd(cmd_buf);
@@ -1765,6 +1787,8 @@ static void update_lamp_button_display(int lamp_id, int on) {
     if (!lamp_catalog_is_active(lamp_id)) return;
 
     int val = on ? 1 : 0;
+    // 1BR hanya ada satu LCD: lampu kamar muncul di halaman utama (tombol alias
+    // mis. btBathCeil) DAN di halaman kamar (btRoomBathCeil) - keduanya diupdate.
     const button_alias_t *alias = find_alias_entry(
         s_lamp_aliases,
         sizeof(s_lamp_aliases) / sizeof(s_lamp_aliases[0]),
@@ -1779,23 +1803,14 @@ static void update_lamp_button_display(int lamp_id, int on) {
         send_hmi_button_value(name_buf, val);
     }
 
-    if (s_room_context_master) {
-        if (lamp_id == 9) send_hmi_button_value("btRoomBathCeil", val);
-        if (lamp_id == 10) send_hmi_button_value("btRoomBathWall", val);
-        if (lamp_id == 11) send_hmi_button_value("btRoomBathBlur", val);
-        if (lamp_id == 12) send_hmi_button_value("btRoomBedCeil", val);
-        if (lamp_id == 13) send_hmi_button_value("btRoomBedTrack", val);
-        if (lamp_id == 14) send_hmi_button_value("btRoomBedWall", val);
-        if (lamp_id == 15) send_hmi_button_value("btRoomBedHead", val);
-    } else {
-        if (lamp_id == 16) send_hmi_button_value("btRoomBathCeil", val);
-        if (lamp_id == 17) send_hmi_button_value("btRoomBathWall", val);
-        if (lamp_id == 18) send_hmi_button_value("btRoomBathBlur", val);
-        if (lamp_id == 19) send_hmi_button_value("btRoomBedCeil", val);
-        if (lamp_id == 20) send_hmi_button_value("btRoomBedTrack", val);
-        if (lamp_id == 21) send_hmi_button_value("btRoomBedWall", val);
-        if (lamp_id == 22) send_hmi_button_value("btRoomBedHead", val);
-    }
+    // Tombol pada halaman kamar (Bathroom / Bedroom) - 1BR
+    if (lamp_id == s_room_lamps.bath_ceil) send_hmi_button_value("btRoomBathCeil", val);
+    if (lamp_id == s_room_lamps.bath_wall) send_hmi_button_value("btRoomBathWall", val);
+    if (lamp_id == s_room_lamps.bath_blur) send_hmi_button_value("btRoomBathBlur", val);
+    if (lamp_id == s_room_lamps.bed_track) send_hmi_button_value("btRoomBedTrack", val);
+    if (lamp_id == s_room_lamps.bed_wall) send_hmi_button_value("btRoomBedWall", val);
+    if (lamp_id == s_room_lamps.bed_head) send_hmi_button_value("btRoomBedHead", val);
+    if (lamp_id == s_room_lamps.bed_symphony) send_hmi_button_value("btRoomSymphony", val);
 
     s_lamp_display_state[lamp_id] = on;
 }
@@ -1818,13 +1833,9 @@ static void update_group_button_display(int group_id, int on) {
         send_hmi_button_value(name_buf, val);
     }
 
-    if (s_room_context_master) {
-        if (group_id == 3) send_hmi_button_value("btRoomBath", val);
-        if (group_id == 4) send_hmi_button_value("btRoomBed", val);
-    } else {
-        if (group_id == 5) send_hmi_button_value("btRoomBath", val);
-        if (group_id == 6) send_hmi_button_value("btRoomBed", val);
-    }
+    // Tombol grup pada halaman kamar (Bathroom / Bedroom) - 1BR
+    if (group_id == GROUP_ID_BATHROOM) send_hmi_button_value("btRoomBath", val);
+    if (group_id == GROUP_ID_BEDROOM)  send_hmi_button_value("btRoomBed", val);
 
     s_group_display_state[group_id] = on;
 }
@@ -2178,13 +2189,9 @@ static bool handle_hmi_command_id(int id) {
         return true;
     }
 
-    if (id == HMI_CMD_ROOM_MASTER) {
-        set_room_context(true);
-        return true;
-    }
-
-    if (id == HMI_CMD_ROOM_GUEST) {
-        set_room_context(false);
+    if (id == HMI_CMD_ROOM_MASTER || id == HMI_CMD_ROOM_GUEST) {
+        // 1BR: hanya ada satu LCD, tidak ada lagi perpindahan Master/Guest
+        nextion_log("1BR: satu LCD");
         return true;
     }
 
@@ -2629,15 +2636,8 @@ static void on_nextion_str(const char *str) {
         char *room_str = strtok(NULL, ":");
         handled = true;
         if (room_str) {
-            if (strcmp(room_str, "MASTER") == 0 || strcmp(room_str, "Master") == 0 ||
-                strcmp(room_str, "MBR") == 0 || strcmp(room_str, "M") == 0) {
-                set_room_context(true);
-            } else if (strcmp(room_str, "GUEST") == 0 || strcmp(room_str, "Guest") == 0 ||
-                       strcmp(room_str, "GBR") == 0 || strcmp(room_str, "G") == 0) {
-                set_room_context(false);
-            } else {
-                nextion_log("Room tidak valid");
-            }
+            // 1BR: hanya satu LCD, tidak ada zona Master/Guest
+            nextion_log("1BR: satu LCD");
         }
     } else if (strcmp(token, "GROUP") == 0) {
         char *id_str = strtok(NULL, ":");
@@ -3059,8 +3059,7 @@ void lcd_logic_on_recv(const uint8_t *mac, const char *json_str) {
 
 void lcd_logic_init(bool integrated_gateway) {
     s_integrated_gateway = integrated_gateway;
-    const digitels_runtime_config_t *cfg = digitels_config_current();
-    s_lcd_zone = cfg->lcd_zone;
+    // 1BR: hanya ada satu LCD (gateway_lcd), zona Master/Guest tidak dipakai lagi
 
     lcd_store_init();
     memset(s_lamp_display_state, -1, sizeof(s_lamp_display_state));
