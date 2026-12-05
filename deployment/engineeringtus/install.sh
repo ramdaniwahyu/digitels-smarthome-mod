@@ -70,6 +70,21 @@ random_secret() {
   fi
 }
 
+write_env_value() {
+  local key="$1"
+  local value="$2"
+  local escaped="$value"
+  escaped="${escaped//\\/\\\\}"
+  escaped="${escaped//&/\\&}"
+  escaped="${escaped//|/\\|}"
+
+  if grep -q "^${key}=" "$ENV_FILE"; then
+    sed -i "s|^${key}=.*|${key}=${escaped}|" "$ENV_FILE"
+  else
+    printf '%s=%s\n' "$key" "$value" >>"$ENV_FILE"
+  fi
+}
+
 if [[ -f "$ENV_FILE" ]]; then
   echo "==> File .env sudah ada, tidak ditimpa"
 else
@@ -111,8 +126,19 @@ if [[ -z "$pb_password" || "$pb_password" == "ganti-dengan-password-kuat" ]]; th
   exit 1
 fi
 
-sed -i "s|^POCKETBASE_EMAIL=.*|POCKETBASE_EMAIL=${pb_email}|" "$ENV_FILE"
-sed -i "s|^POCKETBASE_PASSWORD=.*|POCKETBASE_PASSWORD=${pb_password}|" "$ENV_FILE"
+write_env_value "POCKETBASE_EMAIL" "$pb_email"
+write_env_value "POCKETBASE_PASSWORD" "$pb_password"
+
+current_pb_public_url="$(grep -E '^POCKETBASE_PUBLIC_URL=' "$ENV_FILE" | cut -d= -f2- || true)"
+read -r -p "URL publik PocketBase, mis. https://domain-anda.com/pb [${current_pb_public_url}]: " pb_public_url
+pb_public_url="${pb_public_url:-$current_pb_public_url}"
+if [[ -n "$pb_public_url" ]]; then
+  write_env_value "POCKETBASE_PUBLIC_URL" "$pb_public_url"
+fi
+if [[ "$pb_public_url" == *localhost* || "$pb_public_url" == *127.0.0.1* ]]; then
+  echo "PERINGATAN: POCKETBASE_PUBLIC_URL masih mengarah ke localhost."
+  echo "  Atur URL ini ke domain HTTPS Cloudflare di .env root sebelum memakai file PocketBase dari browser."
+fi
 
 # ---------------------------------------------------------------------------
 # 5. Build & jalankan
@@ -137,9 +163,13 @@ echo
 echo "==> Health check"
 docker compose exec -T backend wget --no-verbose --tries=1 --spider http://127.0.0.1:3001/api/health && echo "backend OK" || echo "backend belum merespon"
 docker compose exec -T bot wget --no-verbose --tries=1 --spider http://127.0.0.1:3002/health && echo "bot OK" || echo "bot belum merespon"
+docker compose exec -T web wget --no-verbose --tries=1 --spider http://127.0.0.1/health && echo "website OK" || echo "website belum merespon"
+web_port="$(grep -E '^WEB_PORT=' "$ENV_FILE" | cut -d= -f2- || true)"
+web_port="${web_port:-8080}"
 echo
-echo "Website : http://IP-SERVER/"
-echo "API     : http://IP-SERVER/api/health"
+echo "Website domain: atur Cloudflare Tunnel ke http://127.0.0.1:${web_port}"
+echo "Origin lokal website: http://127.0.0.1:${web_port}"
+echo "Health API: http://127.0.0.1:${web_port}/api/health"
 echo "PocketBase (localhost server) : http://127.0.0.1:8090/_/"
 echo
 echo "Langkah berikutnya:"

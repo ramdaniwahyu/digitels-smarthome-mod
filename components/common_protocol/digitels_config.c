@@ -19,6 +19,29 @@ static digitels_device_role_t s_role = DIGITELS_DEVICE_GATEWAY;
 static bool s_loaded = false;
 static bool s_nvs_ready = false;
 
+static bool is_valid_ipv4(const char *address) {
+    if (!address || !*address) return false;
+
+    unsigned int octet = 0;
+    int digits = 0;
+    int octets = 0;
+    for (const char *p = address; ; p++) {
+        if (*p >= '0' && *p <= '9') {
+            octet = octet * 10 + (unsigned int)(*p - '0');
+            if (octet > 255 || ++digits > 3) return false;
+        } else if (*p == '.' || *p == '\0') {
+            if (digits == 0) return false;
+            octets++;
+            if (*p == '\0') return octets == 4;
+            if (octets >= 4) return false;
+            octet = 0;
+            digits = 0;
+        } else {
+            return false;
+        }
+    }
+}
+
 static bool ensure_nvs_ready(void) {
     if (s_nvs_ready) return true;
 
@@ -49,6 +72,7 @@ static void load_defaults(digitels_runtime_config_t *cfg, digitels_device_role_t
     strncpy(cfg->wifi_password, DIGITELS_WIFI_PASSWORD, sizeof(cfg->wifi_password) - 1);
     strncpy(cfg->room_name, DIGITELS_DEFAULT_ROOM_NAME, sizeof(cfg->room_name) - 1);
     strncpy(cfg->timezone, DIGITELS_TIMEZONE, sizeof(cfg->timezone) - 1);
+    strncpy(cfg->server_ip, DIGITELS_DEFAULT_SERVER_IP, sizeof(cfg->server_ip) - 1);
     cfg->node_id = default_node_id_for_role(role);
     cfg->gw_channel = DIGITELS_GW_WIFI_CHANNEL;
     cfg->lcd_zone = DIGITELS_LCD_ZONE_MASTER;
@@ -72,6 +96,7 @@ void digitels_config_load(digitels_runtime_config_t *cfg, digitels_device_role_t
         nvs_get_str_or_keep(h, "pass", tmp.wifi_password, sizeof(tmp.wifi_password));
         nvs_get_str_or_keep(h, "room", tmp.room_name, sizeof(tmp.room_name));
         nvs_get_str_or_keep(h, "tz", tmp.timezone, sizeof(tmp.timezone));
+        nvs_get_str_or_keep(h, "server_ip", tmp.server_ip, sizeof(tmp.server_ip));
 
         int32_t node_id = tmp.node_id;
         if (nvs_get_i32(h, "node_id", &node_id) == ESP_OK) tmp.node_id = node_id;
@@ -87,6 +112,11 @@ void digitels_config_load(digitels_runtime_config_t *cfg, digitels_device_role_t
         size_t aes_len = sizeof(tmp.aes_key);
         nvs_get_blob(h, "aes", tmp.aes_key, &aes_len);
         nvs_close(h);
+    }
+
+    if (!is_valid_ipv4(tmp.server_ip)) {
+        strncpy(tmp.server_ip, DIGITELS_DEFAULT_SERVER_IP, sizeof(tmp.server_ip) - 1);
+        tmp.server_ip[sizeof(tmp.server_ip) - 1] = '\0';
     }
 
     s_cfg = tmp;
@@ -224,6 +254,9 @@ static void print_config(void) {
     printf("  password  : %s\n", cfg->wifi_password[0] ? "********" : "");
     printf("  room_name : %s\n", cfg->room_name);
     printf("  timezone  : %s\n", cfg->timezone);
+    if (s_role == DIGITELS_DEVICE_GATEWAY) {
+        printf("  server_ip : %s\n", cfg->server_ip);
+    }
     printf("  node_id   : %d\n", cfg->node_id);
     printf("  gw_channel: %d\n", cfg->gw_channel);
     if (s_role == DIGITELS_DEVICE_LCD) {
@@ -241,6 +274,7 @@ static void print_help(void) {
     printf("  set room_name <text>\n");
     printf("  set ssid <text>\n");
     printf("  set password <text>\n");
+    printf("  set server_ip <IPv4>       alamat IP broker MQTT\n");
     printf("  set aes <32 hex chars>\n");
     printf("  set node_id <number>\n");
     printf("  set lcd_zone <master|guest>  khusus firmware LCD\n");
@@ -248,7 +282,7 @@ static void print_help(void) {
     printf("  set gw_channel <1-13>\n");
     printf("  reset_config\n");
     printf("  reboot\n");
-    printf("\nCatatan: AES, WiFi, node_id, dan gw_channel perlu reboot.\n\n");
+    printf("\nCatatan: AES, WiFi, server_ip, node_id, dan gw_channel perlu reboot.\n\n");
 }
 
 static void trim_newline(char *line) {
@@ -336,6 +370,32 @@ static void handle_set_command(char *args) {
     } else if (strcmp(key, "password") == 0 || strcmp(key, "wifi_password") == 0) {
         save_string_key("pass", value, s_cfg.wifi_password, sizeof(s_cfg.wifi_password));
         printf("INFO: reboot required for WiFi change\n");
+    } else if (strcmp(key, "server_ip") == 0) {
+        if (s_role != DIGITELS_DEVICE_GATEWAY) {
+            printf("ERR: server_ip can only be changed on gateway firmware\n");
+            return;
+        }
+        if (!is_valid_ipv4(value)) {
+            printf("ERR: server_ip must be a valid IPv4 address\n");
+            return;
+        }
+
+        nvs_handle_t h;
+        if (!open_rw(&h)) {
+            printf("ERR: NVS open failed\n");
+            return;
+        }
+        esp_err_t err = nvs_set_str(h, "server_ip", value);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+        if (err != ESP_OK) {
+            printf("ERR: failed to save server_ip (%s)\n", esp_err_to_name(err));
+            return;
+        }
+        strncpy(s_cfg.server_ip, value, sizeof(s_cfg.server_ip) - 1);
+        s_cfg.server_ip[sizeof(s_cfg.server_ip) - 1] = '\0';
+        printf("OK: server_ip saved: %s\n", s_cfg.server_ip);
+        printf("INFO: type 'reboot' to connect to the new server\n");
     } else if (strcmp(key, "timezone") == 0 || strcmp(key, "tz") == 0) {
         save_string_key("tz", value, s_cfg.timezone, sizeof(s_cfg.timezone));
         printf("INFO: reboot required for timezone change\n");

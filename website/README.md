@@ -87,7 +87,7 @@ Collection utama yang digunakan meliputi `rooms`, `gateways`, `app_settings`, `l
 
 Backend akan membuat collection yang belum ada saat startup. Pastikan `POCKETBASE_EMAIL` dan `POCKETBASE_PASSWORD` memakai akun superuser/admin PocketBase agar backend punya izin membuat collection. Katalog lampu hanya muncul setelah tersedia dari gateway dan tersimpan di PocketBase.
 
-Untuk production Docker, `POCKETBASE_URL` boleh memakai hostname internal seperti `http://engineeringtus-pocketbase:8090`. Jika gambar atau firmware perlu dibuka dari browser, set `POCKETBASE_PUBLIC_URL` ke domain publik PocketBase, misalnya `http://pocketbase.wrart.my.id`. Jika URL diisi tanpa `http://` atau `https://`, backend akan menambahkan protokol yang sesuai.
+Untuk production Docker, gunakan deployment stack di [panduan Ubuntu](../deployment/engineeringtus/README.md). Compose membaca `.env` di root repository; `website/.env` hanya untuk development lokal. `POCKETBASE_URL` production memakai hostname internal seperti `http://engineeringtus-pocketbase:8090`. Atur `POCKETBASE_PUBLIC_URL` ke URL publik HTTPS, misalnya `https://domain-anda.com/pb`. Jika URL diisi tanpa `http://` atau `https://`, backend akan menambahkan protokol yang sesuai.
 
 AES tidak dikirim ke ESP32 lewat MQTT/provisioning. Dashboard hanya generate dan menyimpan AES ke record room. Teknisi memasukkan perintah berikut di Serial Monitor semua perangkat pada room yang sama:
 

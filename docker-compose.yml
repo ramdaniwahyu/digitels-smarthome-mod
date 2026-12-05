@@ -157,7 +157,8 @@ services:
     networks:
       - engineeringtus-net
     ports:
-      - "80:80"
+      # Reverse proxy / Cloudflare Tunnel berjalan di host; jangan rebut port 80.
+      - "127.0.0.1:${WEB_PORT:-8080}:80"
     depends_on:
       backend:
         condition: service_healthy

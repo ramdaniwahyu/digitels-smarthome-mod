@@ -12,7 +12,7 @@ dependencies:
   idf:
     source:
       type: idf
-    version: 6.1.0
+    version: 6.1.1
 direct_dependencies:
 - espressif/mdns
 manifest_hash: 45ef062be8e56bfe727972d7fe34610f0014c6d913b3f2ad43920f0e57c2f729

@@ -34,20 +34,29 @@ docker compose up -d --build
 docker compose ps
 ```
 
+Compose production membaca `.env` di **root repository**. File `website/.env`
+hanya digunakan untuk development lokal dan tidak menggantikan konfigurasi
+deployment. Installer membuat `.env` root bila belum tersedia serta meminta
+URL publik PocketBase yang digunakan browser, contohnya
+`https://domain-anda.com/pb`.
+
 ---
 
 ## 2. Service & port
 
 | Service | Container | Port host | Keterangan |
 |---|---|---|---|
-| Frontend | `engineeringtus-web` | `80` | Nginx, static Vite + proxy `/api` & `/pb` |
+| Frontend | `engineeringtus-web` | `127.0.0.1:8080` | Nginx, static Vite + proxy `/api` & `/pb` |
 | Backend API | `engineeringtus-backend` | internal `3001` | Node.js + MQTT + PocketBase |
 | Bot WhatsApp | `engineeringtus-bot` | internal `3002` | whatsapp-web.js (butuh Chromium) |
 | PocketBase | `engineeringtus-pocketbase` | `127.0.0.1:8090` | database + file storage |
 | Mosquitto | `engineeringtus-mosquitto` | `1883` | MQTT broker untuk gateway ESP32 |
 
-Hanya port `80` dan `1883` yang terbuka ke jaringan. Backend, bot, dan
-PocketBase hanya terjangkau lewat Docker network `engineeringtus-net`.
+Website hanya tersedia pada loopback host di port `8080`, sehingga tidak
+bentrok dengan reverse proxy host dan dapat dipakai sebagai origin Cloudflare
+Tunnel. Mosquitto membuka port `1883` untuk perangkat di LAN. Backend dan bot
+hanya terjangkau lewat Docker network `engineeringtus-net`; PocketBase juga
+tersedia pada loopback `127.0.0.1:8090` untuk administrasi.
 
 ---
 
@@ -75,56 +84,33 @@ Container `web` sudah mem-proxy:
 - `/api/…` → backend (port 3001)
 - `/pb/…` → PocketBase (port 8090)
 
-### Skenario A — Nginx sudah ada di server (paling umum)
+### Cloudflare Tunnel / reverse proxy di host
 
-Server sudah punya Nginx + Cloudflare Tunnel. Arahkan root domain ke container web:
-
-```nginx
-location / {
-    resolver 127.0.0.11 valid=10s ipv6=off;
-    set $website_upstream engineeringtus-web:80;
-    proxy_pass http://$website_upstream;
-    proxy_set_header Host $host;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-    client_max_body_size 200m;
-}
-```
-
-Nginx host harus bergabung ke network Docker yang sama:
-
-```bash
-docker network connect engineeringtus-net <container-nginx>
-```
-
-Lalu set `.env`:
-
-```env
-POCKETBASE_PUBLIC_URL=https://domain-anda.com/pb
-```
-
-### Skenario B — tanpa Nginx di server
-
-Container `web` sudah listen di port `80` server. Arahkan domain langsung ke
-IP server, atau pakai Cloudflare Tunnel:
-
-```bash
-docker run -d --name cloudflared --restart unless-stopped \
-  --network engineeringtus-net \
-  cloudflare/cloudflared:latest tunnel --no-autoupdate run --token <TOKEN>
-```
-
-### Cloudflare Tunnel untuk PocketBase
-
-PocketBase publish di `127.0.0.1:8090`, jadi tunnel diarahkan ke:
+Website container dipetakan ke `127.0.0.1:8080`, sehingga Nginx atau
+Cloudflare Tunnel yang berjalan di host dapat meneruskan domain ke:
 
 ```text
-Hostname: pocketbase.domain-anda.com
-Service:  http://127.0.0.1:8090
+http://127.0.0.1:8080
 ```
 
-Sett PocketBase (`Settings > Application > Application URL`) sesuai URL publiknya.
+Atur `POCKETBASE_PUBLIC_URL` pada `.env` root ke URL HTTPS publik, misalnya
+`https://domain-anda.com/pb`, agar browser mengunduh file PocketBase melalui
+proxy `/pb/` website. Jangan biarkan nilainya `localhost` pada deployment
+production.
+
+Jika Cloudflare Tunnel berjalan sebagai container yang terhubung ke network
+`engineeringtus-net`, origin dapat diarahkan langsung ke:
+
+```text
+http://engineeringtus-web:80
+```
+
+PocketBase tidak perlu diekspos sebagai hostname terpisah; website meneruskan
+path `/pb/` ke PocketBase. Akses admin dari server lokal melalui:
+
+```text
+http://127.0.0.1:8090/_/
+```
 
 ---
 
@@ -136,13 +122,16 @@ Gateway memakai **IP LAN server**, bukan hostname Docker:
 mqtt://IP-SERVER:1883
 ```
 
-Mosquitto mengizinkan akses anonim pada port `1883`.
+Mosquitto mengizinkan akses anonim untuk perangkat LAN. Jangan membuat
+port-forward router untuk port `1883`; gunakan DHCP reservation/IP statis untuk
+server supaya alamat yang dimasukkan ke gateway ESP32 tetap stabil setelah
+restart. PocketBase `8090` hanya listen di localhost.
 
 ---
 
 ## 6. Pairing bot WhatsApp
 
-1. Buka `http://IP-SERVER/` → login admin.
+1. Buka website melalui domain Cloudflare Tunnel → login admin.
 2. Menu **Bot Engineering** → tab **Dashboard** → klik **Start**.
 3. Pindai QR yang tampil: WhatsApp di HP → **Perangkat Tertaut** →
    **Tautkan Perangkat** → pindai QR.
@@ -204,4 +193,4 @@ docker compose up -d --build      # update setelah git pull
 | QR tidak muncul | Klik **Start** di dashboard, tunggu status `AUTH_REQUIRED`. |
 | File firmware tidak bisa diunduh | `POCKETBASE_PUBLIC_URL` tidak sesuai domain yang dipakai browser. |
 | Gateway ESP32 tidak konek | Pakai IP LAN server, bukan hostname container. |
-| Port 80 bentrok | Ada service lain (mis. Nginx host) memakai port 80 — hentikan salah satu. |
+| Origin website tidak bisa diakses | Pastikan Cloudflare Tunnel/reverse proxy mengarah ke `http://127.0.0.1:8080` dan cek `docker compose logs web`. |

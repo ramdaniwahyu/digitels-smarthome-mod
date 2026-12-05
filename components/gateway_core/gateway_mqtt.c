@@ -50,7 +50,7 @@ static char s_ota_cmd_id[64] = {0};
 
 // Pastikan wajib ada awalan "mqtt://" agar library tahu protokol apa yang digunakan
 #ifndef DIGITELS_MQTT_URI
-#define DIGITELS_MQTT_URI   "mqtt://engineering:engineering2026@172.16.0.75:1883"
+#define DIGITELS_MQTT_URI   "mqtt://engineering:engineering2026@172.16.0.8:1883"
 #endif
 #define MQTT_URI            DIGITELS_MQTT_URI
 #define MQTT_TOPIC_ROOT     "wrart"
@@ -59,11 +59,32 @@ static char s_ota_cmd_id[64] = {0};
 #define MQTT_CMD_TOPIC      "cmd"
 
 static esp_mqtt_client_handle_t s_mqtt = NULL;
+static char s_mqtt_uri[160];
 
 static void mqtt_subscribe_room_topics(void);
 
 // Forward declaration for reconnect task
 static void mqtt_reconnect_task(void *arg);
+
+static bool build_mqtt_uri(char *out, size_t out_sz) {
+    const char *scheme = strstr(MQTT_URI, "://");
+    if (!out || out_sz == 0 || !scheme) return false;
+
+    const char *host_start = scheme + 3;
+    const char *userinfo_end = strchr(host_start, '@');
+    if (userinfo_end) host_start = userinfo_end + 1;
+
+    const char *port_start = strrchr(host_start, ':');
+    if (!port_start) return false;
+
+    const char *server_ip = digitels_config_current()->server_ip;
+    if (!server_ip || server_ip[0] == '\0') return false;
+
+    size_t prefix_len = (size_t)(host_start - MQTT_URI);
+    int written = snprintf(out, out_sz, "%.*s%s%s", (int)prefix_len,
+                           MQTT_URI, server_ip, port_start);
+    return written >= 0 && (size_t)written < out_sz;
+}
 
 static void sanitize_topic_token(const char *input, char *out, size_t out_sz) {
     if (!out || out_sz == 0) return;
@@ -1636,9 +1657,13 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
 }
 
 void gw_mqtt_init(void) {
-    ESP_LOGW(TAG, "MQTT broker URI: %s", MQTT_URI);
+    if (!build_mqtt_uri(s_mqtt_uri, sizeof(s_mqtt_uri))) {
+        ESP_LOGE(TAG, "Failed to build MQTT URI from configured server IP");
+        return;
+    }
+    ESP_LOGI(TAG, "MQTT broker host: %s", digitels_config_current()->server_ip);
     esp_mqtt_client_config_t cfg = {
-        .broker.address.uri = MQTT_URI,
+        .broker.address.uri = s_mqtt_uri,
         // Enable auto-reconnect features
         .session = {
             .keepalive = 30,
@@ -1764,6 +1789,11 @@ void gw_mqtt_stop(void) {
 void gw_mqtt_restart(void) {
     ESP_LOGI(TAG, "MQTT restart requested");
 
+    if (!build_mqtt_uri(s_mqtt_uri, sizeof(s_mqtt_uri))) {
+        ESP_LOGE(TAG, "Failed to build MQTT URI from configured server IP");
+        return;
+    }
+
     // Stop MQTT if running
     if (s_mqtt_started) {
         esp_mqtt_client_stop(s_mqtt);
@@ -1782,10 +1812,11 @@ void gw_mqtt_restart(void) {
     vTaskDelay(pdMS_TO_TICKS(100));
 
     // Create new MQTT client
-    ESP_LOGI(TAG, "Creating new MQTT client with URI: %s", MQTT_URI);
+    ESP_LOGI(TAG, "Creating new MQTT client for broker host: %s",
+             digitels_config_current()->server_ip);
 
     esp_mqtt_client_config_t mqtt_cfg = {
-        .broker.address.uri = MQTT_URI,
+        .broker.address.uri = s_mqtt_uri,
         // Increase buffer size for large payloads
         .buffer = {
             .size = 8192,

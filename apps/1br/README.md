@@ -10,6 +10,18 @@ Folder ini berisi firmware mandiri untuk sistem 1 bedroom.
 
 ## Build
 
+### Mengubah IP server MQTT
+
+Pada firmware `gateway_lcd`, buka serial monitor lalu jalankan:
+
+```text
+set server_ip 192.168.1.10
+reboot
+```
+
+Ganti contoh IP dengan alamat server yang berlaku di jaringan Anda. Nilai
+tersimpan setelah perangkat mati/menyala; periksa dengan perintah `show`.
+
 ```powershell
 cd apps\1br\gateway_lcd
 idf.py fullclean build flash monitor

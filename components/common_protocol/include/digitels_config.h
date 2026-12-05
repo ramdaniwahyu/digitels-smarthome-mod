@@ -17,6 +17,7 @@
 
 #define DIGITELS_TIMEZONE       "WITA-8"
 #define DIGITELS_SNTP_SERVER    "pool.ntp.org"
+#define DIGITELS_DEFAULT_SERVER_IP "172.16.0.8"
 
 #define DIGITELS_GW_WIFI_CHANNEL 1
 
@@ -52,6 +53,7 @@ typedef struct {
     char wifi_password[65];
     char room_name[64];
     char timezone[32];
+    char server_ip[16];
     char backend_url[128];  // HTTP backend for OTA status
     int node_id;
     uint8_t gw_channel;
