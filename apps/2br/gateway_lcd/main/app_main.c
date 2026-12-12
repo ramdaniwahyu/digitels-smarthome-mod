@@ -23,6 +23,8 @@
 #include "gateway_sync.h"
 #include "lamp_catalog.h"
 #include "radio_link.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 void lcd_logic_init(bool integrated_gateway);
 void lcd_logic_post_log(const char *msg);
@@ -32,6 +34,66 @@ static const char *TAG = "2br_gateway_lcd";
 
 static uint8_t s_broadcast_mac[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 static uint8_t s_current_gw_channel = DIGITELS_GW_WIFI_CHANNEL;
+static TaskHandle_t s_wifi_event_task;
+
+#define WIFI_WORK_CONNECTED BIT0
+#define WIFI_WORK_GOT_IP    BIT1
+
+static void notify_wifi_event_task(uint32_t events)
+{
+    if (s_wifi_event_task) {
+        xTaskNotify(s_wifi_event_task, events, eSetBits);
+    }
+}
+
+static void sync_espnow_channel_with_wifi(void)
+{
+    uint8_t wifi_channel;
+    wifi_second_chan_t second;
+    if (esp_wifi_get_channel(&wifi_channel, &second) != ESP_OK) return;
+    if (wifi_channel == s_current_gw_channel) return;
+
+    ESP_LOGI(TAG, "WiFi channel=%u, ESP-NOW channel=%u; syncing",
+             wifi_channel, s_current_gw_channel);
+    gw_protocol_broadcast_channel_change(wifi_channel);
+    vTaskDelay(pdMS_TO_TICKS(100));
+
+    s_current_gw_channel = wifi_channel;
+    if (!radio_link_restart(wifi_channel)) {
+        ESP_LOGE(TAG, "ESP-NOW restart failed on channel %u", wifi_channel);
+        return;
+    }
+
+    radio_link_refresh_all_peers();
+    radio_link_add_peer(s_broadcast_mac);
+    for (int i = 0; i < gw_node_count(); i++) {
+        node_entry_t *n = gw_node_at(i);
+        if (n && n->active) radio_link_add_peer(n->mac);
+    }
+    gw_protocol_send_channel_announce_beacon(wifi_channel);
+}
+
+static void wifi_event_task(void *arg)
+{
+    (void)arg;
+
+    while (1) {
+        uint32_t events = 0;
+        xTaskNotifyWait(0, UINT32_MAX, &events, portMAX_DELAY);
+
+        if (events & (WIFI_WORK_CONNECTED | WIFI_WORK_GOT_IP)) {
+            sync_espnow_channel_with_wifi();
+        }
+
+        if (events & WIFI_WORK_GOT_IP) {
+            gw_sync_send_time_to_lcds();
+            vTaskDelay(pdMS_TO_TICKS(500));
+            if (gw_sync_is_wifi_connected()) {
+                gw_mqtt_start();
+            }
+        }
+    }
+}
 
 static const char *reset_reason_name(esp_reset_reason_t reason)
 {
@@ -69,33 +131,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
     (void)arg;
 
     if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_CONNECTED) {
-        uint8_t primary;
-        wifi_second_chan_t second;
-        if (esp_wifi_get_channel(&primary, &second) == ESP_OK) {
-            ESP_LOGD(TAG, "WiFi connected on channel %u", primary);
-            if (primary != s_current_gw_channel) {
-                // Phase 1-3: Broadcast channel change BEFORE switching
-                ESP_LOGI(TAG, "Channel change: %u -> %u, broadcasting...", s_current_gw_channel, primary);
-                gw_protocol_broadcast_channel_change(primary);
-
-                // Small delay to let broadcast propagate
-                vTaskDelay(pdMS_TO_TICKS(100));  // Increased from 50ms for better propagation
-
-                s_current_gw_channel = primary;
-                if (radio_link_restart(primary)) {
-                    // Refresh all peers with new channel
-                    radio_link_refresh_all_peers();
-                    radio_link_add_peer(s_broadcast_mac);
-                    for (int i = 0; i < gw_node_count(); i++) {
-                        node_entry_t *n = gw_node_at(i);
-                        if (n && n->active) radio_link_add_peer(n->mac);
-                    }
-
-                    // Kirim beacon extra di channel baru untuk bantu LCD menemukan gateway
-                    gw_protocol_send_channel_announce_beacon(primary);
-                }
-            }
-        }
+        notify_wifi_event_task(WIFI_WORK_CONNECTED);
     } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
         // During active OTA download, do NOT interfere with WiFi state
         // The OTA manager handles WiFi connection for the download
@@ -124,38 +160,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
             radio_link_set_wifi_connected(true);
             ip_event_got_ip_t *event = (ip_event_got_ip_t *)event_data;
             ESP_LOGI(TAG, "WiFi connected, IP " IPSTR, IP2STR(&event->ip_info.ip));
-
-            // Check and sync ESP-NOW channel with WiFi channel
-            uint8_t wifi_channel = 1;
-            wifi_second_chan_t second;
-            if (esp_wifi_get_channel(&wifi_channel, &second) == ESP_OK) {
-                ESP_LOGI(TAG, "WiFi channel=%d, ESP-NOW channel=%d", wifi_channel, s_current_gw_channel);
-                if (wifi_channel != s_current_gw_channel) {
-                    ESP_LOGI(TAG, "Channel mismatch! Restarting ESP-NOW on channel %d", wifi_channel);
-                    // Broadcast channel change before switching
-                    gw_protocol_broadcast_channel_change(wifi_channel);
-                    vTaskDelay(pdMS_TO_TICKS(100));  // Let broadcasts propagate
-
-                    s_current_gw_channel = wifi_channel;
-                    if (radio_link_restart(wifi_channel)) {
-                        // Refresh all peers with new channel
-                        radio_link_refresh_all_peers();
-                        radio_link_add_peer(s_broadcast_mac);
-                        for (int i = 0; i < gw_node_count(); i++) {
-                            node_entry_t *n = gw_node_at(i);
-                            if (n && n->active) radio_link_add_peer(n->mac);
-                        }
-                        gw_protocol_send_channel_announce_beacon(wifi_channel);
-                    }
-                }
-            }
-
-            gw_sync_send_time_to_lcds();
-
-            // Small delay before starting MQTT to ensure WiFi is fully stable
-            // This helps especially after a reboot when connections need to stabilize
-            vTaskDelay(pdMS_TO_TICKS(500));
-            gw_mqtt_start();
+            notify_wifi_event_task(WIFI_WORK_GOT_IP);
         } else {
             ESP_LOGW(TAG, "WiFi got IP during OTA - letting OTA handle it");
         }
@@ -189,6 +194,11 @@ static void gateway_capability_start(const digitels_runtime_config_t *cfg)
         if (n && n->active) radio_link_add_peer(n->mac);
     }
 
+    if (xTaskCreate(wifi_event_task, "gw_wifi_event", 4096, NULL, 5,
+                    &s_wifi_event_task) != pdPASS) {
+        s_wifi_event_task = NULL;
+        ESP_LOGE(TAG, "Failed to create WiFi event worker; MQTT/channel sync unavailable");
+    }
     esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
                                         &wifi_event_handler, NULL, NULL);
     esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP,

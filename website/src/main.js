@@ -9,9 +9,21 @@ import {
 } from "./features/electricity.js";
 import { renderElectricityPage } from "./features/electricityPage.js";
 import { renderTusDatabasePage } from "./features/tusDatabasePage.js";
-import { renderBotPage } from "./features/botPage.js";
+import {
+  normalizeBotSearchText,
+  renderBotConnectionDetails,
+  renderBotConnectionError,
+  renderBotConnectionInfo,
+  renderBotConnectionProgress,
+  renderBotPage,
+  renderBotStatusBadge,
+} from "./features/botPage.js";
 import { renderBotInboxPage } from "./features/botInboxPage.js";
+import { sameBotStatus } from "./features/botStatus.js";
+import { botTicketReportPhotos, botTicketReportRows } from "./features/botTicketReport.js";
+import { destroyBotDashboardCharts, renderBotDashboardCharts } from "./features/botDashboardCharts.js";
 import { mergeBackendLamps } from "./features/lampState.js";
+import { makeXlsxBlob } from "./features/xlsx.js";
 import { normalizeProfileId } from "../backend/shared/lamp-catalog.js";
 const STORAGE_KEY = "engineeringTus.state.v1";
 const AUTH_STORAGE_KEY = "engineeringTus.authToken.v1";
@@ -108,13 +120,34 @@ const defaultState = {
     stats: { total: 0, byStatus: {}, byType: {}, byPic: {}, byPriority: {}, todayCreated: 0, todayClosed: 0, open: 0 },
     logs: [],
     settings: {},
+    ticketPage: 1,
+    ticketPagination: { page: 1, perPage: 10, totalPages: 1, totalItems: 0 },
+    tokenPurchases: [],
+    tokenPurchasePage: 1,
+    tokenPurchasePagination: { page: 1, perPage: 10, totalPages: 1, totalItems: 0 },
+    tokenPurchaseSummary: { count: 0, totalAmount: 0, monthCount: 0, monthAmount: 0 },
+    tokenPurchaseQuery: "",
+    tokenBalance: { balance: null, updated_at: "" },
+    tokenBalanceDraft: null,
     tab: "dashboard",
+    schedules: [],
+    scheduleRuns: [],
+    scheduleGroups: [],
+    scheduleGroupsFetchedAt: 0,
+    whatsappGroups: [],
+    allowedGroupIds: [],
+    whatsappGroupsFetchedAt: 0,
     query: "",
     statusFilter: "",
     typeFilter: "",
+    selectedTicketIds: [],
     busy: false,
     error: "",
     notice: "",
+    googleNestDevices: [],
+    googleNestScanBusy: false,
+    googleNestScanError: "",
+    googleNestScannedAt: "",
     sendForm: { chatId: "", text: "" },
   },
   botInbox: {
@@ -302,6 +335,24 @@ function normalizeBrokerState(nextState) {
     bot: {
       ...defaultState.bot,
       ...(nextState.bot ?? {}),
+      ticketPage: Math.max(1, Number(nextState.bot?.ticketPage) || 1),
+      tokenPurchasePage: Math.max(1, Number(nextState.bot?.tokenPurchasePage) || 1),
+      ticketPagination: {
+        ...defaultState.bot.ticketPagination,
+        ...(nextState.bot?.ticketPagination ?? {}),
+      },
+      tokenPurchasePagination: {
+        ...defaultState.bot.tokenPurchasePagination,
+        ...(nextState.bot?.tokenPurchasePagination ?? {}),
+      },
+      tokenBalance: {
+        ...defaultState.bot.tokenBalance,
+        ...(nextState.bot?.tokenBalance ?? {}),
+      },
+      tokenBalanceDraft: typeof nextState.bot?.tokenBalanceDraft === "string"
+        ? nextState.bot.tokenBalanceDraft
+        : null,
+      selectedTicketIds: Array.isArray(nextState.bot?.selectedTicketIds) ? nextState.bot.selectedTicketIds : [],
       sendForm: {
         ...defaultState.bot.sendForm,
         ...(nextState.bot?.sendForm ?? {}),
@@ -448,6 +499,9 @@ function saveState() {
         query: state.bot?.query || "",
         statusFilter: state.bot?.statusFilter || "",
         typeFilter: state.bot?.typeFilter || "",
+        ticketPage: Math.max(1, Number(state.bot?.ticketPage) || 1),
+        tokenPurchasePage: Math.max(1, Number(state.bot?.tokenPurchasePage) || 1),
+        tokenPurchaseQuery: state.bot?.tokenPurchaseQuery || "",
       },
       botInbox: {
         type: state.botInbox?.type || "",
@@ -1203,11 +1257,13 @@ async function loadCurrentUser() {
     const result = await apiRequest("/auth/me");
     state.currentUser = result.user;
     saveState();
+    render();
   } catch {
     authToken = "";
     sessionStorage.removeItem(AUTH_STORAGE_KEY);
     state.loggedIn = false;
     state.currentUser = null;
+    render();
   }
 }
 
@@ -1251,6 +1307,156 @@ async function loadElectricityRooms() {
 // ========== Bot Engineering ==========
 
 let botPollTimer = null;
+let botDataPollTimer = null;
+let botStatusPollInFlight = false;
+let botEventController = null;
+let botEventReconnectTimer = null;
+let botTicketListUpdatePending = false;
+let botTicketFetchSequence = 0;
+let botTokenPurchaseFetchSequence = 0;
+let botSearchDebounceTimer = null;
+
+function renderBotPollingStatus() {
+  if (state.view !== "bot") return;
+  const ui = { escapeHtml, icon, chip };
+  const status = state.bot.status || {};
+  const badgeMarkup = renderBotStatusBadge(status, ui);
+
+  document.querySelectorAll("[data-bot-status-badge]").forEach((badge) => {
+    if (badge.innerHTML !== badgeMarkup) badge.innerHTML = badgeMarkup;
+  });
+
+  const connectionInfo = document.querySelector("[data-bot-connection-info]");
+  const nextConnectionInfo = renderBotConnectionInfo(status, ui);
+  if (connectionInfo && connectionInfo.innerHTML !== nextConnectionInfo) {
+    connectionInfo.innerHTML = nextConnectionInfo;
+  }
+
+  const connectionError = document.querySelector("[data-bot-connection-error]");
+  const nextConnectionError = renderBotConnectionError(status, ui);
+  if (connectionError && connectionError.innerHTML !== nextConnectionError) {
+    connectionError.innerHTML = nextConnectionError;
+  }
+
+  const connectionDetails = document.querySelector("[data-bot-connection-details]");
+  const nextConnectionDetails = renderBotConnectionDetails(status, ui);
+  if (connectionDetails && connectionDetails.innerHTML !== nextConnectionDetails) {
+    connectionDetails.innerHTML = nextConnectionDetails;
+  }
+
+  const connectionProgress = document.querySelector("[data-bot-connection-progress]");
+  const nextConnectionProgress = renderBotConnectionProgress(status, ui);
+  if (connectionProgress && connectionProgress.innerHTML !== nextConnectionProgress) {
+    connectionProgress.innerHTML = nextConnectionProgress;
+  }
+
+  const stateName = status.state || "DISCONNECTED";
+  const isDown = stateName === "DISCONNECTED" || stateName === "UNAVAILABLE";
+  const isReady = stateName === "READY";
+  const isConnecting = ["CONNECTING", "SCANNING", "AUTH_REQUIRED", "AUTHENTICATED"].includes(stateName);
+  const isUnavailable = stateName === "UNAVAILABLE";
+  const actions = {
+    start: state.bot.busy || isReady || isConnecting || isUnavailable,
+    stop: state.bot.busy || isDown,
+    restart: state.bot.busy || isUnavailable,
+    logout: state.bot.busy,
+    reset: state.bot.busy,
+  };
+  Object.entries(actions).forEach(([action, disabled]) => {
+    const button = document.querySelector(`[data-bot-action="${action}"]`);
+    if (button) button.disabled = disabled;
+  });
+}
+
+function createBotPageTemplate() {
+  const template = document.createElement("template");
+  template.innerHTML = renderBotPage({ state, ui: { brandLogo, escapeHtml, icon, chip } });
+  return template.content;
+}
+
+function updateBotTicketList(current, next) {
+  if (!current || !next) return;
+  if (current.contains(document.activeElement)) {
+    botTicketListUpdatePending = true;
+    return;
+  }
+  botTicketListUpdatePending = false;
+  if (current.innerHTML === next.innerHTML) return;
+
+  const openTickets = new Set(
+    [...current.querySelectorAll("details[open]")].map((ticket) => ticket.dataset.botTicket),
+  );
+  current.innerHTML = next.innerHTML;
+  current.querySelectorAll("details[data-bot-ticket]").forEach((ticket) => {
+    ticket.open = openTickets.has(ticket.dataset.botTicket);
+  });
+}
+
+function renderBotPollingData() {
+  if (state.view !== "bot") return;
+  const nextPage = createBotPageTemplate();
+
+  for (const selector of ["[data-bot-logs-content]"]) {
+    const current = document.querySelector(selector);
+    const next = nextPage.querySelector(selector);
+    if (current && next && current.innerHTML !== next.innerHTML) current.innerHTML = next.innerHTML;
+  }
+
+  const currentCount = document.querySelector("[data-bot-ticket-count]");
+  const nextCount = nextPage.querySelector("[data-bot-ticket-count]");
+  if (currentCount && nextCount) {
+    if (currentCount.textContent !== nextCount.textContent) {
+      currentCount.textContent = nextCount.textContent;
+    }
+    if (currentCount.dataset.total !== nextCount.dataset.total) {
+      currentCount.dataset.total = nextCount.dataset.total;
+    }
+  }
+
+  updateBotTicketList(
+    document.querySelector("[data-bot-ticket-list]"),
+    nextPage.querySelector("[data-bot-ticket-list]"),
+  );
+  updateBotTicketSelectionUI();
+
+  const currentEmpty = document.querySelector("[data-bot-ticket-empty]");
+  const nextEmpty = nextPage.querySelector("[data-bot-ticket-empty]");
+  if (currentEmpty && nextEmpty && currentEmpty.style.display !== nextEmpty.style.display) {
+    currentEmpty.style.display = nextEmpty.style.display;
+  }
+
+  const currentPagination = document.querySelector("[data-bot-ticket-pagination]");
+  const nextPagination = nextPage.querySelector("[data-bot-ticket-pagination]");
+  if (currentPagination && nextPagination && currentPagination.innerHTML !== nextPagination.innerHTML) {
+    currentPagination.innerHTML = nextPagination.innerHTML;
+  }
+
+  const nextSettings = new Map(
+    [...nextPage.querySelectorAll("[data-bot-setting]")].map((input) => [input.dataset.botSetting, input]),
+  );
+  document.querySelectorAll("[data-bot-setting]").forEach((input) => {
+    const next = nextSettings.get(input.dataset.botSetting);
+    if (!next || input === document.activeElement) return;
+    if (input.type === "checkbox") input.checked = next.checked;
+    else if (input.value !== next.value) input.value = next.value;
+  });
+
+  renderBotPollingFeedback();
+}
+
+function renderBotPollingFeedback() {
+  const feedback = [
+    ["[data-bot-feedback-error]", state.bot.error],
+    ["[data-bot-feedback-notice]", state.bot.notice],
+  ];
+  feedback.forEach(([selector, message]) => {
+    const element = document.querySelector(selector);
+    if (!element) return;
+    const text = message || "";
+    if (element.textContent !== text) element.textContent = text;
+    element.hidden = !text;
+  });
+}
 
 async function loadBotInbox(options = {}) {
   const { silent = false } = options;
@@ -1281,32 +1487,116 @@ async function loadBotInbox(options = {}) {
 
 async function loadBotData(options = {}) {
   const { silent = false } = options;
+  const previousData = silent
+    ? JSON.stringify({
+        tickets: state.bot.tickets,
+        ticketPagination: state.bot.ticketPagination,
+        tokenPurchases: state.bot.tokenPurchases,
+        tokenPurchasePagination: state.bot.tokenPurchasePagination,
+        tokenPurchaseSummary: state.bot.tokenPurchaseSummary,
+        tokenBalance: state.bot.tokenBalance,
+        stats: state.bot.stats,
+        logs: state.bot.logs,
+        settings: state.bot.settings,
+        schedules: state.bot.schedules,
+        scheduleRuns: state.bot.scheduleRuns,
+        scheduleGroups: state.bot.scheduleGroups,
+        whatsappGroups: state.bot.whatsappGroups,
+        allowedGroupIds: state.bot.allowedGroupIds,
+        error: state.bot.error,
+      })
+    : "";
+  let statusChanged = false;
   if (!silent) {
     state.bot.busy = true;
     render();
   }
+  const loadTicketPage = state.bot.tab === "tickets";
+  const loadDashboardOverview = state.bot.tab === "dashboard" && isAdmin();
+  const loadTokenPurchases = isAdmin() && (state.bot.tab === "tokens" || loadDashboardOverview);
+  const loadStats = state.bot.tab === "dashboard";
+  const loadSchedules = isAdmin() && (state.bot.tab === "schedules" || loadDashboardOverview);
+  const loadManagedGroups = isAdmin() && (state.bot.tab === "groups" || loadDashboardOverview) &&
+    Date.now() - Number(state.bot.whatsappGroupsFetchedAt || 0) > 5 * 60 * 1000;
+  const loadScheduleGroups =
+    loadSchedules &&
+    state.bot.tab === "schedules" &&
+    Date.now() - Number(state.bot.scheduleGroupsFetchedAt || 0) > 5 * 60 * 1000;
+  const ticketRequestId = ++botTicketFetchSequence;
+  const tokenPurchaseRequestId = ++botTokenPurchaseFetchSequence;
+  const ticketParams = new URLSearchParams({
+    page: String(state.bot.ticketPage || 1),
+  });
+  const searchQuery = String(state.bot.query || "").trim();
+  if (searchQuery) ticketParams.set("query", searchQuery);
+  if (state.bot.statusFilter) ticketParams.set("status", state.bot.statusFilter);
+  if (state.bot.typeFilter) ticketParams.set("type", state.bot.typeFilter);
+  const tokenPurchaseParams = new URLSearchParams({
+    page: String(state.bot.tokenPurchasePage || 1),
+  });
+  const tokenPurchaseQuery = String(state.bot.tokenPurchaseQuery || "").trim();
+  if (tokenPurchaseQuery) tokenPurchaseParams.set("query", tokenPurchaseQuery);
   try {
     const results = await Promise.allSettled([
       apiRequest("/bot/status", { cache: "no-store" }),
-      apiRequest("/bot/tickets", { cache: "no-store" }),
+      loadTicketPage
+        ? apiRequest(`/bot/tickets?${ticketParams.toString()}`, { cache: "no-store" })
+        : Promise.resolve({ skipped: true }),
+      loadStats
+        ? apiRequest("/bot/stats", { cache: "no-store" })
+        : Promise.resolve({ skipped: true }),
       apiRequest("/bot/logs?limit=200", { cache: "no-store" }),
       apiRequest("/bot/settings", { cache: "no-store" }),
+      loadSchedules
+        ? apiRequest("/bot/schedules", { cache: "no-store" })
+        : Promise.resolve({ skipped: true }),
+      loadScheduleGroups
+        ? apiRequest("/bot/schedule-groups", { cache: "no-store" })
+        : Promise.resolve({ skipped: true }),
+      loadManagedGroups
+        ? apiRequest("/bot/groups", { cache: "no-store" })
+        : Promise.resolve({ skipped: true }),
+      loadTokenPurchases
+        ? apiRequest(`/bot/token-purchases?${tokenPurchaseParams.toString()}`, { cache: "no-store" })
+        : Promise.resolve({ skipped: true }),
     ]);
     const errors = [];
-    const [status, tickets, logs, settings] = results;
+    const [status, tickets, stats, logs, settings, schedules, scheduleGroups, managedGroups, tokenPurchaseResult] = results;
     if (status.status === "fulfilled") {
+      statusChanged = !sameBotStatus(state.bot.status, status.value);
       state.bot.status = status.value;
     } else {
-      state.bot.status = { ...defaultState.bot.status, last_error: status.reason.message };
+      const nextStatus = { ...defaultState.bot.status, last_error: status.reason.message };
+      statusChanged = !sameBotStatus(state.bot.status, nextStatus);
+      state.bot.status = nextStatus;
       errors.push(status.reason.message);
     }
-    if (tickets.status === "fulfilled" && Array.isArray(tickets.value.tickets)) {
+    if (
+      loadTicketPage &&
+      ticketRequestId === botTicketFetchSequence &&
+      tickets.status === "fulfilled" &&
+      Array.isArray(tickets.value.tickets) &&
+      tickets.value.pagination
+    ) {
       state.bot.tickets = tickets.value.tickets;
-      state.bot.stats = tickets.value.stats || { total: 0, byStatus: {}, byType: {}, byPic: {}, byPriority: {}, todayCreated: 0, todayClosed: 0, open: 0 };
-    } else {
-      state.bot.tickets = [];
-      state.bot.stats = { total: 0, byStatus: {}, byType: {}, byPic: {}, byPriority: {}, todayCreated: 0, todayClosed: 0, open: 0 };
-      errors.push(tickets.status === "rejected" ? tickets.reason.message : "Respons ticket bot dari backend tidak valid.");
+      state.bot.ticketPagination = tickets.value.pagination;
+      state.bot.ticketPage = tickets.value.pagination.page || state.bot.ticketPage;
+    } else if (loadTicketPage && ticketRequestId === botTicketFetchSequence && tickets.status === "rejected") {
+      errors.push(tickets.reason.message);
+    } else if (
+      loadTicketPage &&
+      ticketRequestId === botTicketFetchSequence &&
+      tickets.status === "fulfilled" &&
+      !tickets.value.skipped
+    ) {
+      errors.push("Respons ticket bot dari backend tidak valid.");
+    }
+    if (loadStats && stats.status === "fulfilled" && stats.value.stats) {
+      state.bot.stats = stats.value.stats;
+    } else if (loadStats && stats.status === "rejected") {
+      errors.push(stats.reason.message);
+    } else if (loadStats && stats.status === "fulfilled" && !stats.value.skipped) {
+      errors.push("Respons statistik ticket bot dari backend tidak valid.");
     }
     if (logs.status === "fulfilled" && Array.isArray(logs.value.logs)) {
       state.bot.logs = logs.value.logs;
@@ -1320,10 +1610,283 @@ async function loadBotData(options = {}) {
       state.bot.settings = {};
       errors.push(settings.status === "rejected" ? settings.reason.message : "Respons pengaturan bot dari backend tidak valid.");
     }
+    if (loadSchedules && schedules.status === "fulfilled") {
+      if (Array.isArray(schedules.value.schedules) && Array.isArray(schedules.value.runs)) {
+        state.bot.schedules = schedules.value.schedules;
+        state.bot.scheduleRuns = schedules.value.runs;
+      } else {
+        errors.push("Respons jadwal bot dari backend tidak valid.");
+      }
+    } else if (loadSchedules && schedules.status === "rejected") {
+      errors.push(schedules.reason.message);
+    }
+    if (loadScheduleGroups && scheduleGroups.status === "fulfilled") {
+      if (Array.isArray(scheduleGroups.value.groups)) {
+        state.bot.scheduleGroups = scheduleGroups.value.groups;
+        state.bot.scheduleGroupsFetchedAt = Date.now();
+      } else {
+        errors.push("Respons grup WhatsApp dari backend tidak valid.");
+      }
+    } else if (loadScheduleGroups && scheduleGroups.status === "rejected") {
+      state.bot.scheduleGroups = [];
+      state.bot.scheduleGroupsFetchedAt = Date.now();
+      errors.push(scheduleGroups.reason.message);
+    }
+    if (loadManagedGroups && managedGroups.status === "fulfilled") {
+      if (Array.isArray(managedGroups.value.groups) && Array.isArray(managedGroups.value.allowed_group_ids)) {
+        state.bot.whatsappGroups = managedGroups.value.groups;
+        state.bot.allowedGroupIds = managedGroups.value.allowed_group_ids;
+        state.bot.whatsappGroupsFetchedAt = Date.now();
+      } else {
+        errors.push("Respons allowlist grup WhatsApp dari backend tidak valid.");
+      }
+    } else if (loadManagedGroups && managedGroups.status === "rejected") {
+      state.bot.whatsappGroups = [];
+      state.bot.allowedGroupIds = [];
+      state.bot.whatsappGroupsFetchedAt = Date.now();
+      errors.push(managedGroups.reason.message);
+    }
+    if (
+      loadTokenPurchases &&
+      tokenPurchaseRequestId === botTokenPurchaseFetchSequence &&
+      tokenPurchaseResult.status === "fulfilled" &&
+      Array.isArray(tokenPurchaseResult.value.purchases) &&
+      tokenPurchaseResult.value.pagination &&
+      tokenPurchaseResult.value.summary &&
+      tokenPurchaseResult.value.balance
+    ) {
+      state.bot.tokenPurchases = tokenPurchaseResult.value.purchases;
+      state.bot.tokenPurchasePagination = tokenPurchaseResult.value.pagination;
+      state.bot.tokenPurchasePage = tokenPurchaseResult.value.pagination.page || state.bot.tokenPurchasePage;
+      state.bot.tokenPurchaseSummary = tokenPurchaseResult.value.summary;
+      state.bot.tokenBalance = tokenPurchaseResult.value.balance;
+    } else if (
+      loadTokenPurchases &&
+      tokenPurchaseRequestId === botTokenPurchaseFetchSequence &&
+      tokenPurchaseResult.status === "rejected"
+    ) {
+      errors.push(tokenPurchaseResult.reason.message);
+    } else if (
+      loadTokenPurchases &&
+      tokenPurchaseRequestId === botTokenPurchaseFetchSequence &&
+      tokenPurchaseResult.status === "fulfilled" &&
+      !tokenPurchaseResult.value?.skipped
+    ) {
+      errors.push("Respons data pembelian token dari backend tidak valid.");
+    }
     state.bot.error = errors.join(" · ");
   } finally {
     state.bot.busy = false;
-    if (state.view === "bot") render();
+    const dataChanged = !silent || previousData !== JSON.stringify({
+      tickets: state.bot.tickets,
+      ticketPagination: state.bot.ticketPagination,
+      tokenPurchases: state.bot.tokenPurchases,
+      tokenPurchasePagination: state.bot.tokenPurchasePagination,
+      tokenPurchaseSummary: state.bot.tokenPurchaseSummary,
+      tokenBalance: state.bot.tokenBalance,
+      stats: state.bot.stats,
+      logs: state.bot.logs,
+      settings: state.bot.settings,
+      schedules: state.bot.schedules,
+      scheduleRuns: state.bot.scheduleRuns,
+      scheduleGroups: state.bot.scheduleGroups,
+      whatsappGroups: state.bot.whatsappGroups,
+      allowedGroupIds: state.bot.allowedGroupIds,
+      error: state.bot.error,
+    });
+    if (state.view === "bot") {
+      if (statusChanged) renderBotPollingStatus();
+      if (dataChanged) {
+        if (["dashboard", "groups", "schedules", "tokens"].includes(state.bot.tab)) render();
+        else renderBotPollingData();
+      }
+    }
+  }
+}
+
+async function downloadBotTicketsExcel(button) {
+  if (!button || button.disabled) return;
+  const originalLabel = button.innerHTML;
+  button.disabled = true;
+  button.textContent = "Menyiapkan laporan...";
+  try {
+    const params = new URLSearchParams();
+    const query = String(state.bot.query || "").trim();
+    if (query) params.set("query", query);
+    if (state.bot.statusFilter) params.set("status", state.bot.statusFilter);
+    if (state.bot.typeFilter) params.set("type", state.bot.typeFilter);
+
+    const result = await apiRequest(`/bot/tickets/export?${params.toString()}`, { cache: "no-store" });
+    if (!Array.isArray(result.tickets)) {
+      throw new Error("Respons laporan ticket dari backend tidak valid.");
+    }
+
+    const reportPhotos = botTicketReportPhotos(result.tickets);
+    const photoRows = [[
+      "ID Ticket",
+      "Jenis Dokumentasi",
+      "Catatan / Progress",
+      "Pelapor / Teknisi",
+      "Tanggal",
+      "Link Asli",
+      "Foto (tertanam)",
+    ]];
+    const images = [];
+    for (const [index, photo] of reportPhotos.entries()) {
+      button.textContent = `Memuat foto ${index + 1}/${reportPhotos.length}...`;
+      const bytes = await fetchTicketReportPhoto(photo.ticketId, photo.url);
+      const row = photoRows.length + 1;
+      photoRows.push([
+        photo.ticketId,
+        photo.kind,
+        photo.note,
+        photo.author,
+        photo.createdAt,
+        photo.url,
+        "Foto tertanam",
+      ]);
+      images.push({
+        ...bytes,
+        row,
+        column: 6,
+        description: `${photo.ticketId} - ${photo.kind}`,
+      });
+    }
+
+    const blob = makeXlsxBlob(
+      botTicketReportRows(result.tickets),
+      [18, 16, 16, 12, 48, 24, 18, 28, 20, 20, 20, 20, 40, 60, 55, 60],
+      {
+        sheetName: "Laporan Ticket",
+        documentationSheet: {
+          name: "Dokumentasi Foto",
+          rows: photoRows,
+          widths: [20, 24, 48, 24, 22, 55, 26],
+          images,
+        },
+      },
+    );
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `laporan-ticket-${localDateStamp()}.xlsx`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    addLog("bot", "Laporan ticket diekspor", `${result.tickets.length} ticket`);
+  } catch (error) {
+    addLog("bot-error", "Unduh laporan ticket gagal", error.message);
+    window.alert(`Unduh laporan ticket gagal: ${error.message}`);
+  } finally {
+    if (button.isConnected) {
+      button.disabled = false;
+      button.innerHTML = originalLabel;
+    }
+  }
+}
+
+async function downloadBotTokenPurchasesExcel(button) {
+  if (!button || button.disabled) return;
+  const originalLabel = button.innerHTML;
+  button.disabled = true;
+  button.textContent = "Menyiapkan laporan...";
+  try {
+    const params = new URLSearchParams();
+    const query = String(state.bot.tokenPurchaseQuery || "").trim();
+    if (query) params.set("query", query);
+    const queryString = params.toString();
+    const result = await apiRequest(`/bot/token-purchases/export${queryString ? `?${queryString}` : ""}`, {
+      cache: "no-store",
+    });
+    if (!Array.isArray(result.purchases)) throw new Error("Respons laporan pembelian token tidak valid.");
+    const rows = [
+      ["Tanggal", "Ruangan", "Nominal (Rp)", "Nominal dari WhatsApp", "Keperluan", "Foto bukti", "Pengirim", "No. HP", "Grup"],
+      ...result.purchases.map((purchase) => {
+        const date = new Date(purchase.created_at || "");
+        const timestamp = Number.isNaN(date.getTime())
+          ? (purchase.created_at || "")
+          : date.toLocaleString("id-ID", { timeZone: "Asia/Makassar" });
+        return [
+          timestamp,
+          purchase.room_name || "",
+          Number(purchase.amount) || 0,
+          purchase.amount_raw || "",
+          purchase.purpose || "",
+          purchase.photo_url || "",
+          purchase.sender || "",
+          purchase.sender_phone || "",
+          purchase.group_name || "",
+        ];
+      }),
+    ];
+    const blob = makeXlsxBlob(rows, [24, 24, 18, 24, 48, 55, 24, 20, 32], {
+      sheetName: "Pembelian Token",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `laporan-pembelian-token-${localDateStamp()}.xlsx`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    addLog("bot", "Laporan pembelian token diekspor", `${result.purchases.length} transaksi`);
+  } catch (error) {
+    addLog("bot-error", "Unduh laporan pembelian token gagal", error.message);
+    window.alert(`Unduh laporan pembelian token gagal: ${error.message}`);
+  } finally {
+    if (button.isConnected) {
+      button.disabled = false;
+      button.innerHTML = originalLabel;
+    }
+  }
+}
+
+async function fetchTicketReportPhoto(ticketId, photoUrl) {
+  const params = new URLSearchParams({ ticket_id: ticketId, url: photoUrl });
+  const response = await fetch(`${API_BASE_URL}/api/bot/tickets/photo?${params}`, {
+    headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+  });
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({}));
+    throw new Error(result.error || `Gagal mengunduh foto dokumentasi (HTTP ${response.status}).`);
+  }
+
+  const source = await response.blob();
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(source);
+    const scale = Math.min(1, 1200 / bitmap.width, 900 / bitmap.height);
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const displayScale = Math.min(1, 150 / width, 100 / height);
+    const displayWidth = Math.max(1, Math.round(width * displayScale));
+    const displayHeight = Math.max(1, Math.round(height * displayScale));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Browser tidak dapat memproses foto dokumentasi.");
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, width, height);
+    context.drawImage(bitmap, 0, 0, width, height);
+    const jpeg = await new Promise((resolve, reject) => {
+      canvas.toBlob((blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error("Foto dokumentasi gagal dikonversi untuk laporan Excel."));
+      }, "image/jpeg", 0.82);
+    });
+    return {
+      bytes: new Uint8Array(await jpeg.arrayBuffer()),
+      widthPx: displayWidth,
+      heightPx: displayHeight,
+    };
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("Foto dokumentasi")) throw error;
+    throw new Error(`Foto dokumentasi tidak dapat diproses untuk ticket ${ticketId}.`, { cause: error });
+  } finally {
+    bitmap?.close();
   }
 }
 
@@ -1334,8 +1897,19 @@ async function runBotSessionAction(action) {
   render();
   try {
     const result = await apiRequest(`/bot/session/${action}`, { method: "POST", body: JSON.stringify({}) });
+    if (result.ok === false) throw new Error(result.error || `Aksi "${action}" gagal.`);
     state.bot.status = { ...state.bot.status, ...result };
-    state.bot.notice = `Aksi "${action}" selesai.`;
+    if (["FAILED", "UNAVAILABLE"].includes(result.state)) {
+      state.bot.error = result.last_error || `Koneksi WhatsApp gagal (${result.state}).`;
+    } else {
+      if (action === "reset" && result.state === "AUTH_REQUIRED") {
+        state.bot.notice = "Sesi lama di server sudah dihapus. Pindai QR baru untuk menautkan WhatsApp.";
+      } else if (action === "start" && result.state === "AUTH_REQUIRED") {
+        state.bot.notice = "QR WhatsApp siap dipindai dari HP.";
+      } else {
+        state.bot.notice = `Aksi "${action}" selesai.`;
+      }
+    }
     addLog("bot", `Sesi bot: ${action}`, result?.state || "");
   } catch (error) {
     state.bot.error = error.message;
@@ -1344,6 +1918,200 @@ async function runBotSessionAction(action) {
     render();
     await loadBotData({ silent: true });
   }
+}
+
+async function loadBotStatus() {
+  if (botStatusPollInFlight) return;
+  botStatusPollInFlight = true;
+  let statusChanged = false;
+  try {
+    const nextStatus = await apiRequest("/bot/status", { cache: "no-store" });
+    statusChanged = !sameBotStatus(state.bot.status, nextStatus);
+    state.bot.status = nextStatus;
+  } catch (error) {
+    const nextStatus = { ...defaultState.bot.status, last_error: error.message };
+    statusChanged = !sameBotStatus(state.bot.status, nextStatus);
+    state.bot.status = nextStatus;
+  } finally {
+    botStatusPollInFlight = false;
+    if (state.view === "bot" && statusChanged) renderBotPollingStatus();
+  }
+}
+
+function stopBotEventStream() {
+  if (botEventReconnectTimer) {
+    clearTimeout(botEventReconnectTimer);
+    botEventReconnectTimer = null;
+  }
+  if (botEventController) {
+    botEventController.abort();
+    botEventController = null;
+  }
+}
+
+async function startBotEventStream() {
+  stopBotEventStream();
+  if (!authToken) return;
+
+  const controller = new AbortController();
+  botEventController = controller;
+  let reader = null;
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/bot/events`, {
+      headers: {
+        Accept: "text/event-stream",
+        Authorization: `Bearer ${authToken}`,
+      },
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.error || `HTTP ${response.status}`);
+    }
+    if (!response.body) throw new Error("Stream status WhatsApp tidak tersedia.");
+
+    reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (!controller.signal.aborted) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split(/\r?\n\r?\n/);
+      buffer = frames.pop() || "";
+      if (frames.some((frame) => frame.split(/\r?\n/).some((line) => line.startsWith("data:")))) {
+        void loadBotStatus();
+      }
+    }
+    if (!controller.signal.aborted && state.view === "bot") {
+      botEventReconnectTimer = setTimeout(() => startBotEventStream(), 5000);
+    }
+  } catch (error) {
+    if (!controller.signal.aborted && state.view === "bot") {
+      state.bot.error = `Realtime status WhatsApp terputus; polling tetap aktif. ${error.message}`;
+      renderBotPollingFeedback();
+      botEventReconnectTimer = setTimeout(() => startBotEventStream(), 5000);
+    }
+  } finally {
+    reader?.releaseLock();
+    if (botEventController === controller) botEventController = null;
+  }
+}
+
+function applyBotTicketFilters() {
+  const list = document.querySelector("[data-bot-ticket-list]");
+  if (!list) return;
+
+  const terms = normalizeBotSearchText(state.bot.query).split(/\s+/).filter(Boolean);
+  const statusFilter = state.bot.statusFilter || "";
+  const typeFilter = state.bot.typeFilter || "";
+  let visibleCount = 0;
+
+  list.querySelectorAll("[data-bot-search-text]").forEach((ticket) => {
+    const matches =
+      (!statusFilter || ticket.dataset.botSearchStatus === statusFilter) &&
+      (!typeFilter || ticket.dataset.botSearchType === typeFilter) &&
+      terms.every((term) => (ticket.dataset.botSearchText || "").includes(term));
+    ticket.style.display = matches ? "" : "none";
+    if (matches) visibleCount += 1;
+  });
+
+  const count = document.querySelector("[data-bot-ticket-count]");
+  if (count) count.textContent = `${visibleCount} dari ${count.dataset.total || "0"} ticket`;
+  const empty = document.querySelector("[data-bot-ticket-empty]");
+  if (empty) empty.style.display = visibleCount ? "none" : "";
+  updateBotTicketSelectionUI();
+}
+
+function updateBotTicketSelectionUI() {
+  const list = document.querySelector("[data-bot-ticket-list]");
+  const selectedIds = new Set(state.bot.selectedTicketIds || []);
+  list?.querySelectorAll("[data-bot-ticket-select]").forEach((input) => {
+    input.checked = selectedIds.has(input.dataset.botTicketSelect || "");
+  });
+
+  const rows = [...(list?.querySelectorAll("[data-bot-search-text]") || [])];
+  const visibleIds = rows
+    .filter((row) => row.style.display !== "none")
+    .map((row) => row.dataset.botTicketRow)
+    .filter(Boolean);
+  const selectedVisible = visibleIds.filter((id) => selectedIds.has(id)).length;
+  const selectVisible = document.querySelector("[data-bot-ticket-select-visible]");
+  if (selectVisible) {
+    selectVisible.checked = visibleIds.length > 0 && selectedVisible === visibleIds.length;
+    selectVisible.indeterminate = selectedVisible > 0 && selectedVisible < visibleIds.length;
+    selectVisible.disabled = visibleIds.length === 0;
+  }
+
+  const deleteButton = document.querySelector("[data-bot-ticket-delete-selected]");
+  if (deleteButton) {
+    deleteButton.disabled = selectedIds.size === 0 || state.bot.busy;
+    const label = deleteButton.querySelector("[data-bot-ticket-delete-label]");
+    if (label) label.textContent = `Hapus terpilih (${selectedIds.size})`;
+  }
+}
+
+function toggleBotTicketSelection(ticketId, selected) {
+  const selectedIds = new Set(state.bot.selectedTicketIds || []);
+  if (selected) selectedIds.add(ticketId);
+  else selectedIds.delete(ticketId);
+  state.bot.selectedTicketIds = [...selectedIds];
+  updateBotTicketSelectionUI();
+}
+
+function selectVisibleBotTickets(selected) {
+  const list = document.querySelector("[data-bot-ticket-list]");
+  const visibleIds = [...(list?.querySelectorAll("[data-bot-search-text]") || [])]
+    .filter((row) => row.style.display !== "none")
+    .map((row) => row.dataset.botTicketRow)
+    .filter(Boolean);
+  const selectedIds = new Set(state.bot.selectedTicketIds || []);
+  for (const id of visibleIds) {
+    if (selected) selectedIds.add(id);
+    else selectedIds.delete(id);
+  }
+  state.bot.selectedTicketIds = [...selectedIds];
+  updateBotTicketSelectionUI();
+}
+
+async function deleteSelectedBotTickets() {
+  if (!isAdmin()) return;
+  const ticketIds = [...new Set(state.bot.selectedTicketIds || [])];
+  if (!ticketIds.length) return;
+
+  const confirmation = ticketIds.length === 1
+    ? `Hapus ticket ${ticketIds[0]} secara permanen? Tindakan ini tidak dapat dibatalkan.`
+    : `Hapus ${ticketIds.length} ticket terpilih secara permanen? Tindakan ini tidak dapat dibatalkan.`;
+  if (!window.confirm(confirmation)) return;
+
+  state.bot.busy = true;
+  state.bot.error = "";
+  state.bot.notice = "";
+  render();
+
+  const deletedIds = [];
+  const failures = [];
+  for (const ticketId of ticketIds) {
+    try {
+      await apiRequest(`/bot/tickets/${encodeURIComponent(ticketId)}`, { method: "DELETE" });
+      deletedIds.push(ticketId);
+    } catch (error) {
+      failures.push(`${ticketId}: ${error.message}`);
+    }
+  }
+
+  state.bot.selectedTicketIds = ticketIds.filter((ticketId) => !deletedIds.includes(ticketId));
+  if (deletedIds.length) addLog("bot", "Ticket bot dihapus", deletedIds.join(", "));
+  await loadBotData({ silent: true });
+
+  if (deletedIds.length) {
+    state.bot.notice = `${deletedIds.length} ticket berhasil dihapus.`;
+  }
+  if (failures.length) {
+    state.bot.error = [state.bot.error, `Gagal menghapus: ${failures.join(" · ")}`].filter(Boolean).join(" · ");
+  }
+  render();
 }
 
 async function saveBotTicket(ticketId) {
@@ -1417,6 +2185,119 @@ async function saveBotSettingsFromForm(form) {
   }
 }
 
+async function scanGoogleNestDevices() {
+  if (state.bot.googleNestScanBusy) return;
+  state.bot.googleNestScanBusy = true;
+  state.bot.googleNestScanError = "";
+  state.bot.googleNestDevices = [];
+  render();
+  try {
+    const result = await apiRequest("/bot/google-nest/devices");
+    if (!Array.isArray(result.devices)) {
+      throw new Error("Respons scanner Google Nest tidak valid.");
+    }
+    state.bot.googleNestDevices = result.devices.filter((device) =>
+      device &&
+      typeof device.name === "string" &&
+      typeof device.address === "string" &&
+      /^\d{1,3}(?:\.\d{1,3}){3}$/.test(device.address),
+    );
+    state.bot.googleNestScannedAt = new Date().toISOString();
+    if (state.bot.googleNestDevices.length === 0) {
+      state.bot.notice = "Pemindaian selesai, tetapi tidak menemukan perangkat Google Cast.";
+    }
+  } catch (error) {
+    state.bot.googleNestScanError = error.message;
+  } finally {
+    state.bot.googleNestScanBusy = false;
+    render();
+  }
+}
+
+async function saveGoogleNestIp(ip) {
+  if (state.bot.busy) return;
+  state.bot.busy = true;
+  state.bot.error = "";
+  state.bot.notice = "";
+  render();
+  try {
+    const result = await apiRequest("/bot/settings", {
+      method: "PUT",
+      body: JSON.stringify({ settings: { googleNestIp: ip } }),
+    });
+    if (typeof result.settings?.googleNestIp !== "string") {
+      throw new Error("Respons pengaturan Google Nest tidak valid.");
+    }
+    state.bot.settings = { ...state.bot.settings, ...result.settings };
+    state.bot.notice = ip
+      ? `Google Nest ${ip} dipilih untuk pengumuman ticket.`
+      : "Pengumuman Google Nest dinonaktifkan.";
+    addLog("bot", ip ? "Speaker Google Nest dipilih" : "Speaker Google Nest dinonaktifkan", ip);
+  } catch (error) {
+    state.bot.error = error.message;
+  } finally {
+    state.bot.busy = false;
+    render();
+  }
+}
+
+async function submitBotTokenBalance(endpoint, payload, amount, actionLabel) {
+  if (state.bot.balanceSaving) return;
+  state.bot.balanceSaving = true;
+  state.bot.busy = true;
+  state.bot.error = "";
+  state.bot.notice = "";
+  render();
+  try {
+    const result = await apiRequest(endpoint, {
+      method: endpoint.endsWith("/topup") ? "POST" : "PUT",
+      body: JSON.stringify(payload),
+    });
+    if (!result.balance || !Number.isSafeInteger(result.balance.balance)) {
+      throw new Error("Respons balance token dari backend tidak valid.");
+    }
+    botTokenPurchaseFetchSequence += 1;
+    state.bot.tokenBalance = result.balance;
+    state.bot.tokenBalanceDraft = null;
+    state.bot.notice = `${actionLabel} berhasil disimpan.`;
+    addLog("bot", actionLabel, `Rp${new Intl.NumberFormat("id-ID").format(amount)}`);
+  } catch (error) {
+    state.bot.error = error.message;
+  } finally {
+    state.bot.balanceSaving = false;
+    state.bot.busy = false;
+    render();
+  }
+}
+
+async function saveBotTokenBalanceFromForm(form) {
+  const input = form.querySelector('input[name="balance"]');
+  const rawBalance = String(input?.value || "").trim();
+  const balance = Number(rawBalance);
+  if (!rawBalance || !Number.isSafeInteger(balance) || balance < 0) {
+    state.bot.tokenBalanceDraft = rawBalance;
+    state.bot.error = "Saldo awal harus berupa bilangan rupiah bulat yang tidak negatif.";
+    state.bot.notice = "";
+    render();
+    return;
+  }
+  state.bot.tokenBalanceDraft = rawBalance;
+  await submitBotTokenBalance("/bot/token-balance", { balance }, balance, "Saldo awal token");
+}
+
+async function topUpBotTokenBalanceFromForm(form) {
+  const input = form.querySelector('input[name="amount"]');
+  const rawAmount = String(input?.value || "").trim();
+  const amount = Number(rawAmount);
+  if (!rawAmount || !Number.isSafeInteger(amount) || amount <= 0) {
+    state.bot.error = "Nominal top up harus berupa bilangan rupiah bulat lebih dari nol.";
+    state.bot.notice = "";
+    render();
+    return;
+  }
+  await submitBotTokenBalance("/bot/token-balance/topup", { amount }, amount, "Top up saldo token");
+}
+
 async function sendBotMessageFromForm(form) {
   const data = Object.fromEntries(new FormData(form));
   state.bot.sendForm = { chatId: String(data.chatId || ""), text: String(data.text || "") };
@@ -1440,12 +2321,179 @@ async function sendBotMessageFromForm(form) {
   }
 }
 
+function updateBotScheduleFormVisibility(form) {
+  const frequency = form.querySelector('[name="frequency"]')?.value || "DAILY";
+  const showWeekdays = ["DAILY", "WEEKLY"].includes(frequency);
+  const showMonthDay = ["MONTHLY", "QUARTERLY", "SEMIANNUAL", "ANNUAL"].includes(frequency);
+  const weekdays = form.querySelector("[data-bot-schedule-weekdays]");
+  const monthDay = form.querySelector("[data-bot-schedule-month-day]");
+  const wrapper = form.querySelector("[data-bot-schedule-weekdays-wrap]");
+  if (weekdays) weekdays.hidden = !showWeekdays;
+  if (monthDay) monthDay.hidden = !showMonthDay;
+  if (wrapper) wrapper.hidden = !showWeekdays && !showMonthDay;
+}
+
+async function saveBotGroupAllowlist(form) {
+  if (!isAdmin()) return;
+  const allowedGroupIds = [...form.querySelectorAll('[name="allowed_group_ids"]:checked')]
+    .map((input) => input.value);
+  state.bot.busy = true;
+  state.bot.error = "";
+  state.bot.notice = "";
+  render();
+  try {
+    const result = await apiRequest("/bot/groups", {
+      method: "PUT",
+      body: JSON.stringify({ allowed_group_ids: allowedGroupIds }),
+    });
+    if (!Array.isArray(result.groups) || !Array.isArray(result.allowed_group_ids)) {
+      throw new Error("Respons allowlist grup WhatsApp dari backend tidak valid.");
+    }
+    state.bot.whatsappGroups = result.groups;
+    state.bot.allowedGroupIds = result.allowed_group_ids;
+    state.bot.whatsappGroupsFetchedAt = Date.now();
+    state.bot.scheduleGroups = [];
+    state.bot.scheduleGroupsFetchedAt = 0;
+    state.bot.notice = "Pilihan grup yang diizinkan berhasil disimpan.";
+  } catch (error) {
+    state.bot.error = error.message;
+  } finally {
+    state.bot.busy = false;
+    render();
+  }
+}
+
+async function submitBotSchedule(form) {
+  if (!isAdmin()) return;
+  const formData = new FormData(form);
+  const schedule = Object.fromEntries(formData);
+  schedule.weekdays = [...form.querySelectorAll('[name="weekdays"]:checked')].map((input) => Number(input.value));
+  state.bot.busy = true;
+  state.bot.error = "";
+  state.bot.notice = "";
+  render();
+  try {
+    await apiRequest("/bot/schedules", { method: "POST", body: JSON.stringify(schedule) });
+    state.bot.notice = "Jadwal berhasil disimpan.";
+    state.bot.scheduleGroupsFetchedAt = 0;
+  } catch (error) {
+    state.bot.error = error.message;
+  } finally {
+    state.bot.busy = false;
+    render();
+    if (!state.bot.error) await loadBotData({ silent: true });
+  }
+}
+
+async function updateBotSchedule(scheduleId, active) {
+  if (!isAdmin() || !scheduleId) return;
+  state.bot.busy = true;
+  state.bot.error = "";
+  state.bot.notice = "";
+  render();
+  try {
+    await apiRequest(`/bot/schedules/${encodeURIComponent(scheduleId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ active }),
+    });
+    state.bot.notice = active ? "Jadwal dilanjutkan." : "Jadwal dijeda.";
+  } catch (error) {
+    state.bot.error = error.message;
+  } finally {
+    state.bot.busy = false;
+    render();
+    if (!state.bot.error) await loadBotData({ silent: true });
+  }
+}
+
+async function deleteBotSchedule(scheduleId) {
+  if (!isAdmin() || !scheduleId) return;
+  if (!window.confirm("Hapus jadwal ini? Riwayat dan ticket yang sudah dibuat tidak akan dihapus.")) return;
+  state.bot.busy = true;
+  state.bot.error = "";
+  state.bot.notice = "";
+  render();
+  try {
+    await apiRequest(`/bot/schedules/${encodeURIComponent(scheduleId)}`, { method: "DELETE" });
+    state.bot.notice = "Jadwal berhasil dihapus.";
+  } catch (error) {
+    state.bot.error = error.message;
+  } finally {
+    state.bot.busy = false;
+    render();
+    if (!state.bot.error) await loadBotData({ silent: true });
+  }
+}
+
+async function downloadBotSchedulesExcel(button) {
+  if (!button || button.disabled || !isAdmin()) return;
+  const originalLabel = button.textContent;
+  button.disabled = true;
+  button.textContent = "Menyiapkan laporan...";
+  try {
+    const result = await apiRequest("/bot/schedules/export", { cache: "no-store" });
+    if (!Array.isArray(result.schedules) || !Array.isArray(result.runs)) {
+      throw new Error("Respons laporan jadwal dari backend tidak valid.");
+    }
+    const frequencyName = (frequency) =>
+      ({ DAILY: "Harian", WEEKLY: "Mingguan", MONTHLY: "Bulanan", QUARTERLY: "3 bulanan", SEMIANNUAL: "6 bulanan", ANNUAL: "Tahunan" }[frequency] || frequency || "-");
+    const schedules = [
+      ["Nama Jadwal", "Deskripsi", "Frekuensi", "Grup WhatsApp", "Mulai", "Jadwal Berikutnya", "Status", "Ticket Terakhir"],
+      ...result.schedules.map((schedule) => [
+        schedule.name || "",
+        schedule.description || "",
+        frequencyName(schedule.frequency),
+        schedule.group_name || "",
+        schedule.start_at || "",
+        schedule.next_run_at || "",
+        schedule.active ? "Aktif" : "Dijeda",
+        schedule.last_ticket_id || "",
+      ]),
+    ];
+    const runs = [
+      ["Nama Jadwal", "Waktu Pelaksanaan", "Grup WhatsApp", "Ticket", "Pengingat Terkirim", "Status", "Error"],
+      ...result.runs.map((run) => [
+        run.schedule_name || "",
+        run.scheduled_for || "",
+        run.group_name || "",
+        run.ticket_id || "",
+        run.reminder_sent_at || "",
+        run.status || "",
+        run.last_error || "",
+      ]),
+    ];
+    const blob = makeXlsxBlob(schedules, [28, 60, 16, 32, 28, 28, 12, 20], {
+      sheetName: "Jadwal",
+      documentationSheet: { name: "Riwayat", rows: runs, widths: [28, 28, 32, 20, 28, 20, 60] },
+    });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = `laporan-jadwal-${localDateStamp()}.xlsx`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  } catch (error) {
+    state.bot.error = error.message;
+    render();
+  } finally {
+    button.disabled = false;
+    button.textContent = originalLabel;
+  }
+}
+
 function startBotPolling() {
   stopBotPolling();
+  loadBotStatus();
+  startBotEventStream();
   botPollTimer = setInterval(() => {
     if (state.view !== "bot") return;
+    loadBotStatus();
+  }, 2000);
+  botDataPollTimer = setInterval(() => {
+    if (state.view !== "bot" || state.bot.busy) return;
     loadBotData({ silent: true });
-  }, 10000);
+  }, 15000);
 }
 
 function stopBotPolling() {
@@ -1453,6 +2501,11 @@ function stopBotPolling() {
     clearInterval(botPollTimer);
     botPollTimer = null;
   }
+  if (botDataPollTimer) {
+    clearInterval(botDataPollTimer);
+    botDataPollTimer = null;
+  }
+  stopBotEventStream();
 }
 
 // ========== Lamp Mappings CRUD ==========
@@ -2089,193 +3142,6 @@ async function persistElectricityKwhRows(items, values, savedAt) {
       }),
     });
   }
-}
-
-function xmlText(value = "") {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&apos;");
-}
-
-function crc32(bytes) {
-  let crc = -1;
-  for (let index = 0; index < bytes.length; index += 1) {
-    crc ^= bytes[index];
-    for (let bit = 0; bit < 8; bit += 1) {
-      crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
-    }
-  }
-  return (crc ^ -1) >>> 0;
-}
-
-function uint16(value) {
-  return [value & 0xff, (value >>> 8) & 0xff];
-}
-
-function uint32(value) {
-  return [value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff];
-}
-
-function excelColumnName(index) {
-  let name = "";
-  let value = index + 1;
-  while (value > 0) {
-    const remainder = (value - 1) % 26;
-    name = String.fromCharCode(65 + remainder) + name;
-    value = Math.floor((value - 1) / 26);
-  }
-  return name;
-}
-
-function zipDateTime(date = new Date()) {
-  const year = Math.max(1980, date.getFullYear());
-  return {
-    time: (date.getHours() << 11) | (date.getMinutes() << 5) | Math.floor(date.getSeconds() / 2),
-    date: ((year - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate(),
-  };
-}
-
-function makeZip(files) {
-  const encoder = new TextEncoder();
-  const chunks = [];
-  const central = [];
-  const now = zipDateTime();
-  let offset = 0;
-
-  files.forEach((file) => {
-    const nameBytes = encoder.encode(file.name);
-    const contentBytes = encoder.encode(file.content);
-    const checksum = crc32(contentBytes);
-    const localHeader = [
-      ...uint32(0x04034b50),
-      ...uint16(20),
-      ...uint16(0x0800),
-      ...uint16(0),
-      ...uint16(now.time),
-      ...uint16(now.date),
-      ...uint32(checksum),
-      ...uint32(contentBytes.length),
-      ...uint32(contentBytes.length),
-      ...uint16(nameBytes.length),
-      ...uint16(0),
-      ...nameBytes,
-    ];
-    chunks.push(new Uint8Array(localHeader), contentBytes);
-
-    central.push(new Uint8Array([
-      ...uint32(0x02014b50),
-      ...uint16(20),
-      ...uint16(20),
-      ...uint16(0x0800),
-      ...uint16(0),
-      ...uint16(now.time),
-      ...uint16(now.date),
-      ...uint32(checksum),
-      ...uint32(contentBytes.length),
-      ...uint32(contentBytes.length),
-      ...uint16(nameBytes.length),
-      ...uint16(0),
-      ...uint16(0),
-      ...uint16(0),
-      ...uint16(0),
-      ...uint32(0),
-      ...uint32(offset),
-      ...nameBytes,
-    ]));
-    offset += localHeader.length + contentBytes.length;
-  });
-
-  const centralOffset = offset;
-  central.forEach((item) => {
-    chunks.push(item);
-    offset += item.length;
-  });
-  chunks.push(new Uint8Array([
-    ...uint32(0x06054b50),
-    ...uint16(0),
-    ...uint16(0),
-    ...uint16(files.length),
-    ...uint16(files.length),
-    ...uint32(offset - centralOffset),
-    ...uint32(centralOffset),
-    ...uint16(0),
-  ]));
-
-  return new Blob(chunks, { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
-}
-
-function makeXlsxBlob(sheetRows) {
-  const cellXml = sheetRows.map((row, rowIndex) => `
-    <row r="${rowIndex + 1}">
-      ${row.map((cell, columnIndex) => {
-        const ref = `${excelColumnName(columnIndex)}${rowIndex + 1}`;
-        const style = rowIndex === 0 ? 1 : 0;
-        return `<c r="${ref}" t="inlineStr" s="${style}"><is><t>${xmlText(cell)}</t></is></c>`;
-      }).join("")}
-    </row>
-  `).join("");
-  const sheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <cols>
-    <col min="1" max="1" width="8" customWidth="1"/>
-    <col min="2" max="2" width="18" customWidth="1"/>
-    <col min="3" max="3" width="16" customWidth="1"/>
-    <col min="4" max="4" width="14" customWidth="1"/>
-    <col min="5" max="5" width="24" customWidth="1"/>
-  </cols>
-  <sheetData>${cellXml}</sheetData>
-</worksheet>`;
-  const files = [
-    {
-      name: "[Content_Types].xml",
-      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
-  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
-  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
-</Types>`,
-    },
-    {
-      name: "_rels/.rels",
-      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
-</Relationships>`,
-    },
-    {
-      name: "xl/workbook.xml",
-      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-  <sheets><sheet name="Pendataan KWH" sheetId="1" r:id="rId1"/></sheets>
-</workbook>`,
-    },
-    {
-      name: "xl/_rels/workbook.xml.rels",
-      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
-  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
-</Relationships>`,
-    },
-    {
-      name: "xl/styles.xml",
-      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <fonts count="2"><font><sz val="11"/><name val="Arial"/></font><font><b/><sz val="11"/><name val="Arial"/></font></fonts>
-  <fills count="1"><fill><patternFill patternType="none"/></fill></fills>
-  <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
-  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="2"><xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="49" fontId="1" fillId="0" borderId="0" xfId="0"/></cellXfs>
-</styleSheet>`,
-    },
-    { name: "xl/worksheets/sheet1.xml", content: sheetXml },
-  ];
-  return makeZip(files);
 }
 
 async function saveKwhReportFile(blob, dateStamp) {
@@ -4524,7 +5390,7 @@ function renderShell(content, title, subtitle) {
   const room = activeRoom();
 
   // Page-specific top bar content
-  const pageTopBar = getPageTopBar(state.view, { online, assigned, room });
+  const pageTopBar = getPageTopBar(state.view, { online, assigned, room, title });
 
   return `
     <main class="min-h-screen bg-surface text-on-surface font-body lg:flex">
@@ -4604,7 +5470,7 @@ function renderShell(content, title, subtitle) {
 }
 
 // Generate page-specific top bar content based on current view
-function getPageTopBar(view, { online, assigned, room }) {
+function getPageTopBar(view, { online, assigned, room, title }) {
   const connection = state.connection;
 
   // Base elements
@@ -4855,6 +5721,14 @@ function renderDashboard() {
 
   return renderShell(
     `
+      <section class="panel mb-4 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <p class="label">WhatsApp</p>
+          <h2>Bot Engineering</h2>
+          <p class="text-sm text-on-surface-variant">Kelola koneksi WhatsApp, pairing QR, dan tiket.</p>
+        </div>
+        <button class="btn-primary btn-sm" data-view="bot">${icon("smart_toy")}Buka Bot Engineering</button>
+      </section>
       <section class="grid grid-cols-1 gap-4 xl:grid-cols-4">
         <!-- Live Lamp State + Quick Command in one box -->
         <div class="panel xl:col-span-3">
@@ -5344,7 +6218,22 @@ function renderNoRoomState(title) {
 }
 
 function render() {
+  botTicketListUpdatePending = false;
+  destroyBotDashboardCharts();
   const app = document.querySelector("#app");
+  const activeElement = document.activeElement;
+  const preserveTicketSearch =
+    state.view === "bot" &&
+    activeElement?.matches?.('[data-bot-search-form] input[name="query"]');
+  const ticketSearchValue = preserveTicketSearch ? activeElement.value : state.bot.query;
+  if (preserveTicketSearch) state.bot.query = ticketSearchValue;
+  const searchSelection = preserveTicketSearch
+    ? {
+        start: activeElement.selectionStart,
+        end: activeElement.selectionEnd,
+        direction: activeElement.selectionDirection,
+      }
+    : null;
   if (state.view === "setup") app.innerHTML = renderSetup();
   else if (state.view === "login") app.innerHTML = renderLogin();
   else if (state.view === "register") app.innerHTML = renderRegister();
@@ -5375,6 +6264,20 @@ function render() {
   }
 
   bindEvents();
+  renderBotDashboardCharts(
+    document.querySelector("[data-bot-dashboard-content]"),
+    state.bot.stats,
+    state.bot.tokenPurchaseSummary,
+  );
+  updateBotTicketSelectionUI();
+  if (preserveTicketSearch) {
+    const searchInput = app.querySelector('[data-bot-search-form] input[name="query"]');
+    if (searchInput) searchInput.value = ticketSearchValue || "";
+    searchInput?.focus({ preventScroll: true });
+    if (searchInput && searchSelection?.start != null && searchSelection.end != null) {
+      searchInput.setSelectionRange(searchSelection.start, searchSelection.end, searchSelection.direction);
+    }
+  }
 }
 
 // Update slide dots based on current slide (18s cycle, 6s per slide)
@@ -5402,15 +6305,8 @@ function bindEvents() {
     button.addEventListener("click", () => {
       const nextView = button.dataset.view;
       const publicViews = ["landing", "electricity", "tus-database", "bot-inbox"];
-      const mustLoginFromLanding = state.view === "landing" && nextView !== "landing";
-      if (!publicViews.includes(nextView) && (!authToken || mustLoginFromLanding)) {
-        if (mustLoginFromLanding) {
-          authToken = "";
-          sessionStorage.removeItem(AUTH_STORAGE_KEY);
-          state.loggedIn = false;
-          state.currentUser = null;
-        }
-        navigateTo("login");
+      if (!publicViews.includes(nextView) && !authToken) {
+        navigateTo(state.setupRequired ? "setup" : "login");
       } else {
         navigateTo(nextView);
       }
@@ -5459,8 +6355,7 @@ function bindEvents() {
       addLog("auth", "Admin pertama dibuat", result.user.email);
       await syncStateFromBackend({ background: false });
       startBackendPolling();
-      saveState();
-      render();
+      navigateTo("dashboard");
     } catch (error) {
       state.authError = humanizeAuthError(error.message);
       addLog("auth-error", "Setup admin gagal", error.message);
@@ -5555,8 +6450,11 @@ function bindEvents() {
   document.querySelectorAll("[data-bot-tab]").forEach((button) => {
     button.addEventListener("click", () => {
       state.bot.tab = button.dataset.botTab || "dashboard";
+      if (state.bot.tab === "tickets") state.bot.ticketPage = 1;
+      if (state.bot.tab === "tokens") state.bot.tokenPurchasePage = 1;
       saveState();
       render();
+      loadBotData({ silent: true });
     });
   });
   document.querySelectorAll("[data-bot-action]").forEach((button) => {
@@ -5567,42 +6465,191 @@ function bindEvents() {
         loadBotData();
         return;
       }
+      if (action === "logout" && !window.confirm("Logout akan menghapus sesi WhatsApp tertaut. Lanjutkan?")) {
+        return;
+      }
+      if (
+        action === "reset" &&
+        !window.confirm("Sesi WhatsApp tersimpan di server akan dihapus dan pairing baru dimulai. Anda perlu memindai QR lagi. Data ticket tidak dihapus. Lanjutkan?")
+      ) {
+        return;
+      }
       runBotSessionAction(action);
     });
   });
   document.querySelectorAll("[data-bot-status-filter]").forEach((button) => {
     button.addEventListener("click", () => {
       state.bot.statusFilter = button.dataset.botStatusFilter || "";
+      state.bot.ticketPage = 1;
       saveState();
       render();
+      loadBotData({ silent: true });
     });
   });
   document.querySelectorAll("[data-bot-type-filter]").forEach((button) => {
     button.addEventListener("click", () => {
       state.bot.typeFilter = button.dataset.botTypeFilter || "";
+      state.bot.ticketPage = 1;
       saveState();
       render();
+      loadBotData({ silent: true });
     });
   });
-  document.querySelector("[data-bot-search-form]")?.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const data = Object.fromEntries(new FormData(event.currentTarget));
-    state.bot.query = String(data.query || "").trim();
+  document.querySelector("[data-bot-ticket-export]")?.addEventListener("click", (event) => {
+    downloadBotTicketsExcel(event.currentTarget);
+  });
+  const botSearchForm = document.querySelector("[data-bot-search-form]");
+  const botSearchInput = botSearchForm?.querySelector('input[name="query"]');
+  const updateBotSearch = () => {
+    state.bot.query = botSearchInput?.value || "";
+    state.bot.ticketPage = 1;
     saveState();
-    render();
+    applyBotTicketFilters();
+    if (botSearchDebounceTimer) clearTimeout(botSearchDebounceTimer);
+    botSearchDebounceTimer = setTimeout(() => {
+      botSearchDebounceTimer = null;
+      loadBotData({ silent: true });
+    }, 300);
+  };
+  botSearchInput?.addEventListener("input", updateBotSearch);
+  const botTicketList = document.querySelector("[data-bot-ticket-list]");
+  botTicketList?.addEventListener("change", (event) => {
+    const input = event.target?.closest?.("[data-bot-ticket-select]");
+    if (input && botTicketList.contains(input)) {
+      toggleBotTicketSelection(input.dataset.botTicketSelect || "", input.checked);
+    }
   });
-  document.querySelectorAll("[data-bot-ticket-save]").forEach((button) => {
-    button.addEventListener("click", () => {
-      saveBotTicket(button.dataset.botTicketSave || "");
+  document.querySelector("[data-bot-ticket-select-visible]")?.addEventListener("change", (event) => {
+    selectVisibleBotTickets(event.currentTarget.checked);
+  });
+  document.querySelector("[data-bot-ticket-delete-selected]")?.addEventListener("click", deleteSelectedBotTickets);
+  botTicketList?.addEventListener("focusout", () => {
+    requestAnimationFrame(() => {
+      const currentList = document.querySelector("[data-bot-ticket-list]");
+      if (
+        !botTicketListUpdatePending ||
+        state.view !== "bot" ||
+        !currentList ||
+        currentList.contains(document.activeElement)
+      ) {
+        return;
+      }
+      const nextPage = createBotPageTemplate();
+      updateBotTicketList(currentList, nextPage.querySelector("[data-bot-ticket-list]"));
     });
+  });
+  botSearchForm?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    updateBotSearch();
+    if (botSearchDebounceTimer) clearTimeout(botSearchDebounceTimer);
+    botSearchDebounceTimer = null;
+    loadBotData({ silent: true });
+  });
+  const botTicketPagination = document.querySelector("[data-bot-ticket-pagination]");
+  botTicketPagination?.addEventListener("click", (event) => {
+    const button = event.target?.closest?.("[data-bot-ticket-page]");
+    if (!button || button.disabled) return;
+    state.bot.ticketPage = Math.max(1, Number(button.dataset.botTicketPage) || 1);
+    saveState();
+    loadBotData({ silent: true });
+  });
+  document.querySelector("[data-bot-token-purchase-search-form]")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    state.bot.tokenPurchaseQuery = form.querySelector('input[name="query"]')?.value || "";
+    state.bot.tokenPurchasePage = 1;
+    saveState();
+    loadBotData({ silent: true });
+  });
+  const tokenBalanceForm = document.querySelector("[data-bot-token-balance-form]");
+  tokenBalanceForm?.querySelector('input[name="balance"]')?.addEventListener("input", (event) => {
+    state.bot.tokenBalanceDraft = event.currentTarget.value;
+  });
+  tokenBalanceForm?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveBotTokenBalanceFromForm(event.currentTarget);
+  });
+  document.querySelector("[data-bot-token-balance-topup-form]")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    topUpBotTokenBalanceFromForm(event.currentTarget);
+  });
+  document.querySelector("[data-bot-token-purchase-pagination]")?.addEventListener("click", (event) => {
+    const button = event.target?.closest?.("[data-bot-token-purchase-page]");
+    if (!button || button.disabled) return;
+    state.bot.tokenPurchasePage = Math.max(1, Number(button.dataset.botTokenPurchasePage) || 1);
+    saveState();
+    loadBotData({ silent: true });
+  });
+  document.querySelector("[data-bot-token-purchase-export]")?.addEventListener("click", (event) => {
+    downloadBotTokenPurchasesExcel(event.currentTarget);
+  });
+  botTicketList?.addEventListener("click", (event) => {
+    const button = event.target?.closest?.("[data-bot-ticket-save]");
+    if (button && botTicketList.contains(button)) {
+      saveBotTicket(button.dataset.botTicketSave || "");
+    }
   });
   document.querySelector("[data-bot-settings-form]")?.addEventListener("submit", (event) => {
     event.preventDefault();
     saveBotSettingsFromForm(event.currentTarget);
   });
+  document.querySelector("[data-bot-google-nest-scan]")?.addEventListener("click", scanGoogleNestDevices);
+  document.querySelector("[data-bot-google-nest-manual-form]")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const ip = String(event.currentTarget.querySelector("[data-bot-google-nest-manual-ip]")?.value || "").trim();
+    saveGoogleNestIp(ip);
+  });
+  document.querySelectorAll("[data-bot-google-nest-use]")?.forEach((button) => {
+    button.addEventListener("click", () => saveGoogleNestIp(button.dataset.botGoogleNestUse || ""));
+  });
+  document.querySelector("[data-bot-google-nest-clear]")?.addEventListener("click", () => saveGoogleNestIp(""));
   document.querySelector("[data-bot-send-form]")?.addEventListener("submit", (event) => {
     event.preventDefault();
     sendBotMessageFromForm(event.currentTarget);
+  });
+  document.querySelector("[data-bot-groups-form]")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveBotGroupAllowlist(event.currentTarget);
+  });
+  document.querySelector("[data-bot-groups-refresh]")?.addEventListener("click", () => {
+    state.bot.whatsappGroupsFetchedAt = 0;
+    state.bot.whatsappGroups = [];
+    state.bot.allowedGroupIds = [];
+    loadBotData();
+  });
+  const botScheduleForm = document.querySelector("[data-bot-schedule-form]");
+  if (botScheduleForm) {
+    updateBotScheduleFormVisibility(botScheduleForm);
+    botScheduleForm.addEventListener("change", (event) => {
+      if (event.target?.name === "frequency") updateBotScheduleFormVisibility(botScheduleForm);
+      if (event.target?.name === "start_at") {
+        const monthDay = botScheduleForm.querySelector('[name="day_of_month"]');
+        const selectedDay = Number(event.target.value.slice(8, 10));
+        if (monthDay && selectedDay >= 1 && selectedDay <= 31) monthDay.value = String(selectedDay);
+      }
+    });
+    botScheduleForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      submitBotSchedule(event.currentTarget);
+    });
+  }
+  document.querySelector("[data-bot-schedule-refresh-groups]")?.addEventListener("click", () => {
+    state.bot.scheduleGroupsFetchedAt = 0;
+    state.bot.scheduleGroups = [];
+    loadBotData();
+  });
+  document.querySelector("[data-bot-schedule-export]")?.addEventListener("click", (event) => {
+    downloadBotSchedulesExcel(event.currentTarget);
+  });
+  document.querySelectorAll("[data-bot-schedule-toggle]").forEach((button) => {
+    button.addEventListener("click", () => {
+      updateBotSchedule(button.dataset.botScheduleToggle || "", button.dataset.active === "true");
+    });
+  });
+  document.querySelectorAll("[data-bot-schedule-delete]").forEach((button) => {
+    button.addEventListener("click", () => {
+      deleteBotSchedule(button.dataset.botScheduleDelete || "");
+    });
   });
 
   // ===== Bot Inbox (halaman publik Data Masuk) =====
@@ -6467,6 +7514,12 @@ window.addEventListener("popstate", (event) => {
     }
     saveState();
     render();
+    if (state.view === "bot") {
+      loadBotData();
+      startBotPolling();
+    } else {
+      stopBotPolling();
+    }
   }
 });
 
@@ -6497,6 +7550,10 @@ if (authToken) {
   });
   syncStateFromBackend({ background: false });
   startBackendPolling();
+  if (state.view === "bot") {
+    loadBotData();
+    startBotPolling();
+  }
 } else {
   checkAuthStatus();
 }

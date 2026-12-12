@@ -84,6 +84,7 @@ services:
     build:
       context: ./website/bot
       dockerfile: Dockerfile
+    image: engineeringtus-bot:latest
     container_name: engineeringtus-bot
     restart: unless-stopped
     networks:
@@ -94,21 +95,50 @@ services:
       - NODE_ENV=production
       - BOT_PORT=3002
       - WHATSAPP_SESSION_DIR=/app/data/session
-      - BOT_SERVICE_URL=http://engineeringtus-bot:3002
+      - WHATSAPP_HEADLESS=true
+      - POCKETBASE_URL=http://pocketbase:8090
+      - BOT_SERVICE_URL=http://bot:3002
+      - GOOGLE_NEST_DISCOVERY_DIR=/run/nest-discovery
     volumes:
       # Sesi WhatsApp (LocalAuth) - jangan dihapus, kalau tidak harus pairing ulang.
       - ./deployment/engineeringtus/data/bot:/app/data
+      - nest-discovery-data:/run/nest-discovery
     expose:
       - "3002"
     depends_on:
       pocketbase:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:3002/health || exit 1"]
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:3002/health', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 30s
+
+  # ===========================================================================
+  # Google Cast discovery - host network is required for LAN mDNS multicast.
+  # The bot remains on the bridge network; requests and results share a
+  # private named volume, avoiding host-gateway connectivity requirements.
+  # ===========================================================================
+  nest-discovery:
+    image: engineeringtus-bot:latest
+    container_name: engineeringtus-nest-discovery
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - GOOGLE_NEST_DISCOVERY_DIR=/run/nest-discovery
+    volumes:
+      - nest-discovery-data:/run/nest-discovery
+    command: ["node", "src/googleNestDiscoveryWorker.js"]
+    depends_on:
+      bot:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "node", "-e", "const fs=require('fs');try{process.exit(Date.now()-fs.statSync('/run/nest-discovery/worker-heartbeat').mtimeMs<90000?0:1)}catch(e){process.exit(1)}"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
 
   # ===========================================================================
   # Backend API (Node.js + MQTT + PocketBase)
@@ -126,7 +156,9 @@ services:
     environment:
       - NODE_ENV=production
       - BACKEND_PORT=3001
-      - BOT_SERVICE_URL=http://engineeringtus-bot:3002
+      - POCKETBASE_URL=http://pocketbase:8090
+      - MQTT_BROKER_URL=mqtt://mosquitto:1883
+      - BOT_SERVICE_URL=http://bot:3002
     volumes:
       - ./website/backend/data:/app/backend/data
     expose:
@@ -167,3 +199,7 @@ networks:
   engineeringtus-net:
     name: engineeringtus-net
     driver: bridge
+
+volumes:
+  nest-discovery-data:
+    name: engineeringtus-nest-discovery-data

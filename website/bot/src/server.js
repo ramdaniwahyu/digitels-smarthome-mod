@@ -1,9 +1,11 @@
 import http from "node:http";
 import { pathToFileURL } from "node:url";
+import { isIP } from "node:net";
 import config from "./config.js";
 import { BotStore } from "./store.js";
 import { WhatsAppService } from "./whatsapp.js";
 import { computeStats, summaryText } from "./commands.js";
+import { discoverGoogleNestDevices } from "./googleNestDiscoveryClient.js";
 
 const store = new BotStore();
 const whatsapp = new WhatsAppService({ store });
@@ -60,6 +62,21 @@ async function handle(req, res, url) {
     return sendJson(res, 200, { ...whatsapp.status(), settings });
   }
 
+  if (url.pathname === "/bot/groups" && req.method === "GET") {
+    return sendJson(res, 200, { groups: await whatsapp.listGroups() });
+  }
+
+  if (url.pathname === "/bot/google-nest/devices" && req.method === "GET") {
+    try {
+      const devices = await discoverGoogleNestDevices({
+        directory: config.googleNestDiscoveryDir,
+      });
+      return sendJson(res, 200, { devices });
+    } catch (error) {
+      return sendJson(res, 502, { error: error.message });
+    }
+  }
+
   if (url.pathname === "/bot/events" && req.method === "GET") {
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
@@ -86,6 +103,9 @@ async function handle(req, res, url) {
   if (url.pathname === "/bot/logout" && req.method === "POST") {
     return sendJson(res, 200, await whatsapp.logout());
   }
+  if (url.pathname === "/bot/reset" && req.method === "POST") {
+    return sendJson(res, 200, await whatsapp.resetSession());
+  }
 
   if (url.pathname === "/bot/send" && req.method === "POST") {
     try {
@@ -101,12 +121,28 @@ async function handle(req, res, url) {
   }
 
   if (url.pathname === "/bot/settings" && req.method === "GET") {
-    return sendJson(res, 200, { settings: await store.getSettings() });
+    const settings = await store.getSettings();
+    return sendJson(res, 200, {
+      settings: { ...settings, googleNestIp: settings.googleNestIp ?? config.googleNestIp },
+    });
   }
   if (url.pathname === "/bot/settings" && req.method === "PUT") {
     const body = await readJson(req);
-    const settings = await store.saveSettings(body.settings || body);
-    return sendJson(res, 200, { settings });
+    const patch = body.settings || body;
+    if (Object.prototype.hasOwnProperty.call(patch, "googleNestIp")) {
+      const ip = String(patch.googleNestIp || "").trim();
+      if (ip && isIP(ip) !== 4) {
+        return sendJson(res, 400, { error: "Alamat Google Nest harus berupa alamat IPv4 yang valid." });
+      }
+      patch.googleNestIp = ip;
+    }
+    const settings = await store.saveSettings(patch);
+    if (Object.prototype.hasOwnProperty.call(patch, "googleNestIp")) {
+      whatsapp.setGoogleNestIp(patch.googleNestIp);
+    }
+    return sendJson(res, 200, {
+      settings: { ...settings, googleNestIp: settings.googleNestIp ?? config.googleNestIp },
+    });
   }
 
   if (url.pathname === "/bot/tickets" && req.method === "GET") {
@@ -142,8 +178,10 @@ const isDirectRun =
 
 async function bootstrap() {
   await store.init();
+  whatsapp.startScheduleScheduler();
+  const settings = await store.getSettings();
+  whatsapp.setGoogleNestIp(settings.googleNestIp ?? config.googleNestIp);
   if (config.autoStart) {
-    const settings = await store.getSettings();
     if (settings.enabled !== false) {
       console.log("[bot] memulai sesi WhatsApp...");
       await whatsapp.start();

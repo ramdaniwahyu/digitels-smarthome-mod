@@ -26,7 +26,7 @@ Frontend Vite dan backend Node untuk portal engineeringTus berbasis template Sti
 - Provisioning berisi mapping awal lamp ke role/node/pin/group dan pairing saklar kinetik
 - OTA Update mengirim manifest firmware ke `cmd/ota/start` pada room target
 - Load/save konfigurasi room ke backend
-- **Bot Engineering** — dashboard admin (kontrol sesi WhatsApp, kelola ticket, pengaturan, log) memakai `whatsapp-web.js`
+- **Bot Engineering** — dashboard ringkasan operasional dan grafik ticket, token, jadwal, serta grup; kontrol sesi WhatsApp tersedia di tab Pengaturan
 - **Data Masuk** — halaman publik di landing page yang menampilkan ticket masuk dari WhatsApp
 
 ## Bot Engineering (whatsapp-web.js)
@@ -36,15 +36,21 @@ Service bot terpisah ada di `website/bot/` dan menggantikan WAHA + Google Apps S
 ```bash
 npm run dev            # backend + bot + frontend
 npm run dev:bot        # hanya service bot (port 3002)
-cd bot && npm test     # 21 assertion logika perintah
+cd bot && npm test     # tes perintah, PocketBase, WhatsApp, dan jadwal
 ```
 
 Ringkasan:
 
-- Ticket, log, dan pengaturan disimpan di PocketBase (`bot_tickets`, `bot_logs`, `bot_settings`).
-- Dashboard admin: menu **Bot Engineering** → tab Dashboard / Tickets / Pengaturan / Log.
+- Ticket, log, pengaturan, jadwal, riwayat eksekusi, pembelian token, dan balance disimpan di PocketBase (`bot_tickets`, `bot_logs`, `bot_settings`, `bot_schedules`, `bot_schedule_runs`, `bot_token_purchases`, `bot_token_balance`).
+- Dashboard admin: menu **Bot Engineering** → tab Dashboard / Tickets / Token / Grup / Jadwal / Pengaturan / Log.
+- Catat pembelian token melalui WhatsApp dengan format `#<nama ruangan> <nominal> <keperluan>`, misalnya `#Kamar 203 20k isi token AC` atau `#Lobby 1 jt pemeliharaan`. Nominal mendukung `k`, `rb`, `ribu`, `jt`, `juta`, `mil`, `million`, serta angka rupiah biasa. Foto bukti dapat dikirim bersama caption perintah. Tab Token menampilkan ringkasan, transaksi berpaginasi, pencarian, dan ekspor Excel. Admin mengatur saldo awal; saldo berkurang otomatis sesuai transaksi yang tercatat dan form top up selalu tersedia. Saat saldo di bawah Rp2.000.000, dashboard menampilkan peringatan.
+- Tab **Jadwal** mendukung pengulangan harian, mingguan, bulanan, 3 bulanan, 6 bulanan, dan tahunan. Pengingat dikirim ke grup WhatsApp terpilih satu jam sebelumnya; ticket `MAINTENANCE` berstatus `BARU` dibuat pada waktu jadwal. Jadwal berulang tanpa batas sampai dijeda atau dihapus.
+- Semua waktu jadwal menggunakan zona `Asia/Makassar`. Untuk tanggal bulanan yang tidak tersedia, pelaksanaan jatuh pada hari terakhir bulan. Laporan Excel memuat daftar jadwal dan maksimal 500 riwayat pelaksanaan terbaru.
 - Halaman publik: landing page → **Data Masuk** (tanpa login).
 - Backend meneruskan perintah kontrol sesi (`start` / `stop` / `restart` / `logout`) ke service bot lewat `BOT_SERVICE_URL`.
+- Tab Pengaturan Bot dapat menemukan perangkat Google Cast/Nest di LAN lewat helper `nest-discovery`, lalu menyimpan IP speaker aktif di pengaturan bot. Jika multicast mDNS jaringan tidak meneruskan respons speaker, admin dapat memasukkan IP lokal secara manual.
+
+Scanner Google Nest menggunakan helper Docker terpisah dengan `network_mode: host` agar mDNS multicast dapat mencapai LAN. Service bot utama tetap berada di bridge network; permintaan scan diteruskan lewat named volume internal tanpa membuka port host. Pastikan Docker host berada di LAN yang sama dengan Nest dan mendukung host networking. Jika mDNS diblokir oleh firewall atau access point, masukkan alamat IPv4 Nest dari Google Home atau router. Pilihan IP dari dashboard tersimpan di PocketBase; `GOOGLE_NEST_IP` tetap menjadi fallback bila belum ada pilihan dashboard.
 
 Environment tambahan:
 

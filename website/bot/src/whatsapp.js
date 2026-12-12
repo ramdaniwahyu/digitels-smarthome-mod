@@ -1,8 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import QRCode from "qrcode";
-import { BOT_CONFIG, dispatchCommand, nowInTimezone, parseMessage, resolveCommand, summaryText } from "./commands.js";
+import { nextScheduleOccurrence } from "../shared/bot-schedules.js";
+import { BOT_CONFIG, dispatchCommand, nowInTimezone, nowLocal, parseMessage, resolveCommand, summaryText } from "./commands.js";
 import config from "./config.js";
+import { GoogleNestNotifier } from "./googleNestNotifier.js";
+import { formatTokenAmount, parseTokenPurchaseMessage } from "./token-purchases.js";
 
 const WHATSAPP_STATES = {
   DISCONNECTED: "DISCONNECTED",
@@ -15,6 +18,195 @@ const WHATSAPP_STATES = {
   UNAVAILABLE: "UNAVAILABLE",
 };
 
+const CHROMIUM_PROFILE_LOCKS = ["SingletonLock", "SingletonCookie", "SingletonSocket"];
+const READINESS_TIMEOUT_MS = 120_000;
+const SEND_TIMEOUT_MS = 30_000;
+const SEND_READY_TIMEOUT_MS = 45_000;
+const MIN_SEND_DELAY_MS = 3_000;
+const MAX_SEND_DELAY_MS = 10_000;
+const MAX_TICKET_PHOTO_BYTES = 8 * 1024 * 1024;
+const TICKET_PHOTO_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+const TICKET_CREATION_COMMANDS = new Set(["ticket", "maintenance", "report"]);
+const TICKET_UPDATE_COMMANDS = new Set(["update", "done"]);
+const TICKET_REFERENCE_COMMANDS = new Set(["status", "update", "pic", "done", "batal"]);
+const RECENT_TICKET_PHOTO_WINDOW_MS = 10 * 60 * 1000;
+
+function quotedTicketId(message) {
+  if (message?.fromMe !== true) return "";
+  const ids = String(message.body || message.caption || "").match(/\btkt\d+\b/gi) || [];
+  const uniqueIds = new Map(ids.map((id) => [id.toLowerCase(), id]));
+  return uniqueIds.size === 1 ? uniqueIds.keys().next().value : "";
+}
+
+function normalizePhotoMimeType(value) {
+  const mimeType = String(value || "").split(";")[0].trim().toLowerCase();
+  return mimeType === "image/jpg" ? "image/jpeg" : mimeType;
+}
+
+function isValidImageData(buffer, mimeType) {
+  if (mimeType === "image/jpeg") {
+    return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  }
+  if (mimeType === "image/png") {
+    return buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  }
+  if (mimeType === "image/webp") {
+    return buffer.length >= 12 && buffer.toString("ascii", 0, 4) === "RIFF" &&
+      buffer.toString("ascii", 8, 12) === "WEBP";
+  }
+  if (mimeType === "image/gif") {
+    return buffer.toString("ascii", 0, 6) === "GIF87a" ||
+      buffer.toString("ascii", 0, 6) === "GIF89a";
+  }
+  return false;
+}
+
+async function downloadPhotoAttachment(message) {
+  if (!message.hasMedia) return { photo: null };
+  if (!["album", "image", "document"].includes(message.type)) {
+    return { error: "Lampiran harus berupa foto. Kirim sebagai gambar atau dokumen gambar." };
+  }
+
+  const declaredMimeType = normalizePhotoMimeType(message._data?.mimetype);
+  if (declaredMimeType && !TICKET_PHOTO_TYPES.has(declaredMimeType)) {
+    return { error: "Lampiran harus berupa foto JPEG, PNG, WebP, atau GIF." };
+  }
+
+  const media = await message.downloadMedia();
+  if (!media?.data) {
+    return { error: "WhatsApp tidak menyediakan data foto ini. Kirim ulang lampirannya." };
+  }
+  const mimeType = normalizePhotoMimeType(media.mimetype || declaredMimeType);
+  if (!TICKET_PHOTO_TYPES.has(mimeType)) {
+    return { error: "Format foto tidak didukung. Gunakan JPEG, PNG, WebP, atau GIF." };
+  }
+
+  const encoded = String(media?.data || "");
+  if (!encoded || encoded.length > Math.ceil(MAX_TICKET_PHOTO_BYTES * 4 / 3) + 4) {
+    return { error: "Ukuran foto maksimal 8 MB." };
+  }
+
+  const data = Buffer.from(encoded, "base64");
+  if (data.length > MAX_TICKET_PHOTO_BYTES) {
+    return { error: "Ukuran foto maksimal 8 MB." };
+  }
+  if (!isValidImageData(data, mimeType)) {
+    return { error: "Lampiran tidak terbaca sebagai foto yang valid." };
+  }
+
+  return { photo: { data, mimeType } };
+}
+
+function ticketAgeMs(ticket, now, timezone) {
+  const recordCreatedAt = Date.parse(ticket.created_record_at || "");
+  if (Number.isFinite(recordCreatedAt)) return now - recordCreatedAt;
+
+  const localCreatedAt = String(ticket.created_at || "").trim();
+  const match = localCreatedAt.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})$/);
+  if (!match) {
+    const parsedCreatedAt = Date.parse(localCreatedAt);
+    return Number.isFinite(parsedCreatedAt) ? now - parsedCreatedAt : Number.NaN;
+  }
+
+  const [, year, month, day, hour, minute, second] = match;
+  const createdWallTime = Date.UTC(
+    Number(year),
+    Number(month) - 1,
+    Number(day),
+    Number(hour),
+    Number(minute),
+    Number(second),
+  );
+  const nowParts = nowInTimezone(new Date(now), timezone);
+  const nowWallTime = Date.UTC(
+    Number(nowParts.year),
+    Number(nowParts.month) - 1,
+    Number(nowParts.day),
+    nowParts.hour,
+    nowParts.minute,
+    nowParts.second,
+  );
+  return nowWallTime - createdWallTime;
+}
+
+function processUsesChromiumProfile(profilePath) {
+  let processes;
+  try {
+    processes = fs.readdirSync("/proc");
+  } catch (error) {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  }
+
+  for (const pid of processes) {
+    if (!/^\d+$/.test(pid) || Number(pid) === process.pid) continue;
+    let commandLine;
+    try {
+      commandLine = fs.readFileSync(path.join("/proc", pid, "cmdline"), "utf8");
+    } catch (error) {
+      if (error.code === "ENOENT") continue;
+      throw error;
+    }
+    if (commandLine.includes(profilePath)) return true;
+  }
+  return false;
+}
+
+function clearStaleChromiumLocks(profilePath) {
+  const lockPaths = [];
+  for (const name of CHROMIUM_PROFILE_LOCKS) {
+    const lockPath = path.join(profilePath, name);
+    let lockStat;
+    try {
+      lockStat = fs.lstatSync(lockPath);
+    } catch (error) {
+      if (error.code === "ENOENT") continue;
+      throw error;
+    }
+    if (!lockStat.isSymbolicLink()) {
+      throw new Error(`Chromium lock ${name} is not a symlink; refusing to remove it.`);
+    }
+    lockPaths.push(lockPath);
+  }
+
+  if (!lockPaths.length) return false;
+  if (processUsesChromiumProfile(profilePath)) {
+    throw new Error("Profil Chromium masih digunakan oleh proses lain; lock tidak diubah.");
+  }
+
+  const socketPath = path.join(profilePath, "SingletonSocket");
+  try {
+    const socketTarget = fs.readlinkSync(socketPath);
+    const socketTargetPath = path.resolve(profilePath, socketTarget);
+    try {
+      fs.lstatSync(socketTargetPath);
+      throw new Error("Socket Chromium masih aktif; lock tidak diubah.");
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+
+  for (const lockPath of lockPaths) fs.unlinkSync(lockPath);
+  return true;
+}
+
+function firstWhatsAppName(...values) {
+  for (const value of values) {
+    const name = String(value || "").replace(/\s+/g, " ").trim();
+    if (!name || /^(unknown|undefined|null)$/i.test(name)) continue;
+    if (/^[+\d\s().-]+$/.test(name) || /^\d+@(c|g)\.us$/i.test(name)) continue;
+    return name;
+  }
+  return "";
+}
+
+function needsWhatsAppNameRefresh(value) {
+  const name = firstWhatsAppName(value).toLowerCase();
+  return !name || ["anggota grup", "pengguna whatsapp", "grup whatsapp"].includes(name);
+}
+
 /**
  * Pembungkus whatsapp-web.js.
  *
@@ -22,9 +214,34 @@ const WHATSAPP_STATES = {
  * pesan masuk menjadi ticket, dan membalas pesan grup.
  */
 export class WhatsAppService {
-  constructor({ store, logger = console }) {
+  constructor({
+    store,
+    logger = console,
+    random = Math.random,
+    sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    sendTimeoutMs = SEND_TIMEOUT_MS,
+    sendReadyTimeoutMs = SEND_READY_TIMEOUT_MS,
+    reconnectInitialDelayMs = 5000,
+    reconnectMaxDelayMs = 300_000,
+    speakerNotifier,
+  }) {
     this.store = store;
     this.logger = logger;
+    this.speakerNotifier = speakerNotifier || new GoogleNestNotifier({ logger });
+    this.random = random;
+    this.sleep = sleep;
+    this.sendTimeoutMs = Math.max(1, Number(sendTimeoutMs) || SEND_TIMEOUT_MS);
+    this.sendReadyTimeoutMs = Math.max(1, Number(sendReadyTimeoutMs) || SEND_READY_TIMEOUT_MS);
+    this.sendQueue = Promise.resolve();
+    this.reconnectInitialDelayMs = Math.max(1, Number(reconnectInitialDelayMs) || 5000);
+    this.reconnectMaxDelayMs = Math.max(
+      this.reconnectInitialDelayMs,
+      Number(reconnectMaxDelayMs) || 300_000,
+    );
+    this.reconnectAttempts = 0;
+    this.reconnectEnabled = false;
+    this.reconnectTimer = null;
+    this.readinessTimer = null;
     this.client = null;
     this.state = WHATSAPP_STATES.DISCONNECTED;
     this.qrDataUrl = "";
@@ -36,12 +253,31 @@ export class WhatsAppService {
     this.lastMessageAt = "";
     this.receivedCount = 0;
     this.starting = false;
+    this.messageQueues = new Map();
+    this.lifecycleId = 0;
     this.moduleLoadError = "";
     this.processedMessageIds = new Map();
     this.listeners = [];
     this.lastKnownGroupId = "";
+    this.allowedGroupIds = new Set();
+    this.allowedGroupIdsUpdatedAt = 0;
     this.lastSummaryDate = "";
     this.summaryTimer = null;
+    this.scheduleTimer = null;
+    this.scheduleTickInFlight = false;
+  }
+
+  startScheduleScheduler() {
+    if (this.scheduleTimer) return;
+    this.scheduleTimer = setInterval(() => {
+      this.processSchedules().catch((error) => {
+        this.logger.error?.("[bot] pemrosesan jadwal gagal:", error.message);
+      });
+    }, 15 * 1000);
+    if (this.scheduleTimer.unref) this.scheduleTimer.unref();
+    this.processSchedules().catch((error) => {
+      this.logger.error?.("[bot] pemrosesan jadwal gagal:", error.message);
+    });
   }
 
   /* ---------------- lifecycle ---------------- */
@@ -57,6 +293,8 @@ export class WhatsAppService {
       last_message_at: this.lastMessageAt,
       received_count: this.receivedCount,
       module_available: !this.moduleLoadError,
+      reconnect_attempts: this.reconnectAttempts,
+      reconnect_pending: Boolean(this.reconnectTimer),
     };
   }
 
@@ -73,20 +311,33 @@ export class WhatsAppService {
     }
   }
 
-  async start() {
+  async start({ automatic = false } = {}) {
+    if (!automatic) {
+      this.cancelReconnect();
+      this.reconnectEnabled = true;
+      this.reconnectAttempts = 0;
+      this.lastError = "";
+    }
     if (this.client) return this.status();
     if (this.starting) return this.status();
+    const lifecycleId = ++this.lifecycleId;
+    let client = null;
     this.starting = true;
-    this.lastError = "";
 
     try {
       const whatsappWeb = await this.loadWhatsAppModule();
+      if (lifecycleId !== this.lifecycleId) return this.status();
       if (!whatsappWeb) {
         this.starting = false;
         return this.status();
       }
 
       fs.mkdirSync(config.sessionDir, { recursive: true });
+      const profilePath = path.join(config.sessionDir, `session-${config.sessionName}`);
+      fs.mkdirSync(profilePath, { recursive: true });
+      if (clearStaleChromiumLocks(profilePath)) {
+        this.logger.warn?.("[bot] membersihkan lock Chromium yang sudah tidak aktif");
+      }
 
       const puppeteerOptions = {
         headless: config.puppeteerHeadless,
@@ -103,106 +354,329 @@ export class WhatsAppService {
         puppeteerOptions.executablePath = config.puppeteerExecutablePath;
       }
 
-      const client = new whatsappWeb.LocalAuth({
-        clientId: config.sessionName,
-        dataPath: config.sessionDir,
+      client = new whatsappWeb.Client({
+        authStrategy: new whatsappWeb.LocalAuth({
+          clientId: config.sessionName,
+          dataPath: config.sessionDir,
+        }),
         puppeteer: puppeteerOptions,
       });
 
       this.client = client;
       this.state = WHATSAPP_STATES.CONNECTING;
+      this.phoneNumber = "";
+      this.pushName = "";
+      this.connectedAt = "";
+      const isCurrentClient = () =>
+        lifecycleId === this.lifecycleId && this.client === client;
+      const clearReadinessTimeout = () => {
+        if (this.readinessTimer) {
+          clearTimeout(this.readinessTimer);
+          this.readinessTimer = null;
+        }
+      };
+      const startReadinessTimeout = () => {
+        if (this.readinessTimer) return;
+        this.readinessTimer = setTimeout(() => {
+          this.readinessTimer = null;
+          if (!isCurrentClient()) return;
+          this.lifecycleId += 1;
+          this.starting = false;
+          this.client = null;
+          this.state = WHATSAPP_STATES.DISCONNECTED;
+          this.lastError = `WhatsApp tidak mencapai status READY dalam ${READINESS_TIMEOUT_MS / 1000} detik.`;
+          this.qrDataUrl = "";
+          this.qrRaw = "";
+          this.phoneNumber = "";
+          this.pushName = "";
+          this.connectedAt = "";
+          this.stopSummaryScheduler();
+          this.logger.warn?.("[bot]", this.lastError);
+          this.emitEvent("connection_timeout", { error: this.lastError });
+          client.destroy()
+            .catch((error) => {
+              this.logger.warn?.("[bot] destroy setelah timeout:", error.message);
+            })
+            .finally(() => this.scheduleReconnect(this.lastError));
+        }, READINESS_TIMEOUT_MS);
+        if (this.readinessTimer.unref) this.readinessTimer.unref();
+      };
+      this.emitEvent("connecting");
 
       client.on("qr", (qr) => {
+        if (!isCurrentClient() || this.state === WHATSAPP_STATES.READY) return;
         this.qrRaw = qr || "";
         this.qrDataUrl = "";
         this.state = WHATSAPP_STATES.AUTH_REQUIRED;
+        clearReadinessTimeout();
         if (this.qrRaw) {
           QRCode.toDataURL(this.qrRaw, { width: 320, margin: 1 })
             .then((url) => {
+              if (!isCurrentClient() || this.qrRaw !== qr) return;
               this.qrDataUrl = url;
+              this.emitEvent("qr", { qr: url });
             })
-            .catch(() => {});
+            .catch((error) => {
+              if (!isCurrentClient() || this.qrRaw !== qr) return;
+              this.lastError = `QR WhatsApp gagal dibuat: ${error.message}`;
+              this.logger.error?.("[bot]", this.lastError);
+              this.emitEvent("qr_error", { error: this.lastError });
+            });
         }
         this.logger.log?.("[bot] QR siap - pindai dari WhatsApp > Perangkat Tertaut");
+        this.emitEvent("auth_required");
+      });
+
+      client.on("loading_screen", (percent, message) => {
+        if (!isCurrentClient() || this.state === WHATSAPP_STATES.READY) return;
+        this.state = WHATSAPP_STATES.SCANNING;
+        startReadinessTimeout();
+        this.emitEvent("scanning", { percent, message });
       });
 
       client.on("authenticated", () => {
+        if (!isCurrentClient() || this.state === WHATSAPP_STATES.READY) return;
         this.state = WHATSAPP_STATES.AUTHENTICATED;
+        startReadinessTimeout();
         this.logger.log?.("[bot] terautentikasi");
+        this.emitEvent("authenticated");
       });
 
       client.on("auth_failure", (message) => {
+        if (!isCurrentClient()) return;
+        clearReadinessTimeout();
+        this.resetMessageQueues();
+        this.resetSendQueue();
+        this.lifecycleId += 1;
+        this.starting = false;
+        this.cancelReconnect();
+        this.reconnectEnabled = false;
         this.state = WHATSAPP_STATES.FAILED;
         this.lastError = `Autentikasi gagal: ${message}`;
+        this.client = null;
+        this.qrDataUrl = "";
+        this.qrRaw = "";
+        this.phoneNumber = "";
+        this.pushName = "";
+        this.connectedAt = "";
+        this.stopSummaryScheduler();
         this.logger.error?.("[bot]", this.lastError);
+        this.emitEvent("auth_failure", { error: this.lastError });
+        client.destroy().catch((error) => {
+          this.logger.warn?.("[bot] destroy setelah auth failure:", error.message);
+        });
       });
 
       client.on("ready", () => {
+        if (!isCurrentClient()) return;
+        clearReadinessTimeout();
+        this.resetMessageQueues();
+        this.resetSendQueue();
         this.state = WHATSAPP_STATES.READY;
+        this.reconnectAttempts = 0;
+        this.lastError = "";
         this.connectedAt = new Date().toISOString();
+        this.phoneNumber = client.info?.wid?.user || "";
+        this.pushName = client.info?.pushname || "";
         this.qrDataUrl = "";
         this.qrRaw = "";
         this.logger.log?.("[bot] WhatsApp siap terhubung");
         this.startSummaryScheduler();
-        this.emitEvent("ready");
+        this.enrichTicketNames().catch((error) => {
+          this.logger.warn?.("[bot] pengayaan nama ticket gagal:", error.message);
+        });
+        this.emitEvent("ready", this.status());
       });
 
       client.on("disconnected", (reason) => {
-        this.state = WHATSAPP_STATES.DISCONNECTED;
-        this.lastError = `Terputus: ${reason || "tidak diketahui"}`;
+        if (!isCurrentClient()) return;
+        clearReadinessTimeout();
+        this.resetMessageQueues();
+        this.resetSendQueue();
+        this.lifecycleId += 1;
+        this.starting = false;
+        this.client = null;
+        const reasonText = String(reason || "tidak diketahui");
+        const policyBlocked = /TOS_BLOCK|SMB_TOS_BLOCK|PROXYBLOCK/i.test(reasonText);
+        this.state = policyBlocked ? WHATSAPP_STATES.FAILED : WHATSAPP_STATES.DISCONNECTED;
+        this.lastError = policyBlocked
+          ? `WhatsApp menolak koneksi (${reasonText}); retry otomatis dihentikan.`
+          : `Terputus: ${reasonText}`;
+        this.qrDataUrl = "";
+        this.qrRaw = "";
+        this.phoneNumber = "";
+        this.pushName = "";
+        this.connectedAt = "";
+        this.stopSummaryScheduler();
         this.logger.warn?.("[bot]", this.lastError);
         this.emitEvent("disconnected", { reason });
+        client.destroy()
+          .catch((error) => {
+            this.logger.warn?.("[bot] destroy setelah terputus:", error.message);
+          })
+          .finally(() => {
+            if (!policyBlocked) this.scheduleReconnect(this.lastError);
+          });
       });
 
       client.on("message", (message) => {
+        if (!isCurrentClient()) return;
         this.handleMessage(message).catch((error) => {
           this.logger.error?.("[bot] handleMessage gagal:", error.message);
         });
       });
 
-      await client.initialize();
+      let initializeTimeout;
+      try {
+        await Promise.race([
+          client.initialize(),
+          new Promise((resolve, reject) => {
+            initializeTimeout = setTimeout(
+              () => reject(new Error("WhatsApp tidak menyelesaikan inisialisasi dalam 120 detik.")),
+              READINESS_TIMEOUT_MS,
+            );
+            if (initializeTimeout.unref) initializeTimeout.unref();
+          }),
+        ]);
+      } finally {
+        if (initializeTimeout) clearTimeout(initializeTimeout);
+      }
       return this.status();
     } catch (error) {
+      if (lifecycleId !== this.lifecycleId) return this.status();
       this.state = WHATSAPP_STATES.FAILED;
       this.lastError = error.message;
-      this.client = null;
+      if (this.client === client) this.client = null;
+      this.qrDataUrl = "";
+      this.qrRaw = "";
+      this.phoneNumber = "";
+      this.pushName = "";
+      this.connectedAt = "";
+      if (client) {
+        try {
+          await client.destroy();
+        } catch (destroyError) {
+          this.logger.warn?.("[bot] destroy setelah gagal start:", destroyError.message);
+        }
+      }
       this.logger.error?.("[bot] gagal start:", error.message);
+      this.starting = false;
+      this.scheduleReconnect(this.lastError);
       return this.status();
     } finally {
-      this.starting = false;
+      if (lifecycleId === this.lifecycleId) this.starting = false;
     }
   }
 
+  cancelReconnect() {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  scheduleReconnect(reason = "") {
+    if (
+      !this.reconnectEnabled ||
+      this.reconnectTimer ||
+      this.moduleLoadError ||
+      this.client ||
+      this.starting
+    ) {
+      return;
+    }
+    const attempt = this.reconnectAttempts + 1;
+    const delayMs = Math.min(
+      this.reconnectInitialDelayMs * 2 ** (attempt - 1),
+      this.reconnectMaxDelayMs,
+    );
+    const lifecycleId = this.lifecycleId;
+    this.reconnectAttempts = attempt;
+    this.state = WHATSAPP_STATES.CONNECTING;
+    this.emitEvent("reconnect_scheduled", { attempt, delay_ms: delayMs, reason });
+    this.logger.warn?.(`[bot] mencoba ulang koneksi dalam ${delayMs} ms (percobaan ${attempt})`);
+
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (
+        !this.reconnectEnabled ||
+        lifecycleId !== this.lifecycleId ||
+        this.client ||
+        this.starting
+      ) {
+        return;
+      }
+      this.start({ automatic: true }).catch((error) => {
+        this.logger.error?.("[bot] retry koneksi gagal:", error.message);
+      });
+    }, delayMs);
+    if (this.reconnectTimer.unref) this.reconnectTimer.unref();
+  }
+
   async stop() {
+    this.lifecycleId += 1;
+    this.resetMessageQueues();
+    this.resetSendQueue();
+    this.cancelReconnect();
+    this.reconnectEnabled = false;
+    this.reconnectAttempts = 0;
+    if (this.readinessTimer) {
+      clearTimeout(this.readinessTimer);
+      this.readinessTimer = null;
+    }
+    this.starting = false;
     const client = this.client;
     this.client = null;
     this.state = WHATSAPP_STATES.DISCONNECTED;
     this.qrDataUrl = "";
     this.qrRaw = "";
+    this.phoneNumber = "";
+    this.pushName = "";
+    this.connectedAt = "";
+    this.lastError = "";
     this.stopSummaryScheduler();
-    if (!client) return this.status();
+    if (!client) {
+      this.emitEvent("disconnected", { reason: "stopped" });
+      return this.status();
+    }
     try {
       await client.destroy();
     } catch (error) {
       this.logger.warn?.("[bot] destroy:", error.message);
     }
+    this.emitEvent("disconnected", { reason: "stopped" });
     return this.status();
   }
 
   async logout() {
+    this.lifecycleId += 1;
+    this.resetMessageQueues();
+    this.resetSendQueue();
+    this.cancelReconnect();
+    this.reconnectEnabled = false;
+    this.reconnectAttempts = 0;
+    if (this.readinessTimer) {
+      clearTimeout(this.readinessTimer);
+      this.readinessTimer = null;
+    }
+    this.starting = false;
     const client = this.client;
     this.client = null;
     if (client) {
       try {
         await client.logout();
-        await client.destroy();
       } catch (error) {
         this.logger.warn?.("[bot] logout:", error.message);
+      }
+      try {
+        await client.destroy();
+      } catch (error) {
+        this.logger.warn?.("[bot] destroy setelah logout:", error.message);
       }
     }
     // Hapus data sesi lokal supaya pairing berikutnya benar-benar baru.
     try {
-      const sessionPath = path.join(config.sessionDir, config.sessionName);
+      const sessionPath = path.join(config.sessionDir, `session-${config.sessionName}`);
       if (fs.existsSync(sessionPath)) fs.rmSync(sessionPath, { recursive: true, force: true });
     } catch (error) {
       this.logger.warn?.("[bot] hapus sesi lokal:", error.message);
@@ -210,18 +684,160 @@ export class WhatsAppService {
     this.state = WHATSAPP_STATES.DISCONNECTED;
     this.qrDataUrl = "";
     this.qrRaw = "";
+    this.phoneNumber = "";
+    this.pushName = "";
+    this.connectedAt = "";
     this.lastError = "";
+    this.stopSummaryScheduler();
+    this.emitEvent("disconnected", { reason: "logout" });
     return this.status();
+  }
+
+  async resetSession() {
+    this.lifecycleId += 1;
+    this.resetMessageQueues();
+    this.resetSendQueue();
+    this.cancelReconnect();
+    this.reconnectEnabled = false;
+    this.reconnectAttempts = 0;
+    if (this.readinessTimer) {
+      clearTimeout(this.readinessTimer);
+      this.readinessTimer = null;
+    }
+    this.starting = false;
+    this.stopSummaryScheduler();
+
+    const client = this.client;
+    if (client) {
+      try {
+        await client.destroy();
+      } catch (error) {
+        this.state = WHATSAPP_STATES.FAILED;
+        this.lastError = `Browser WhatsApp gagal dihentikan; sesi lama tidak dihapus: ${error.message}`;
+        this.logger.error?.("[bot]", this.lastError);
+        this.emitEvent("session_reset_failed", { error: this.lastError });
+        throw new Error(this.lastError);
+      }
+    }
+    this.client = null;
+    this.qrDataUrl = "";
+    this.qrRaw = "";
+    this.phoneNumber = "";
+    this.pushName = "";
+    this.connectedAt = "";
+    this.state = WHATSAPP_STATES.DISCONNECTED;
+
+    const sessionPath = path.join(config.sessionDir, `session-${config.sessionName}`);
+    try {
+      if (processUsesChromiumProfile(sessionPath)) {
+        throw new Error("Profil Chromium masih digunakan oleh proses lain.");
+      }
+      fs.rmSync(sessionPath, { recursive: true, force: true });
+    } catch (error) {
+      this.state = WHATSAPP_STATES.FAILED;
+      this.lastError = `Sesi WhatsApp lama gagal dihapus: ${error.message}`;
+      this.logger.error?.("[bot]", this.lastError);
+      this.emitEvent("session_reset_failed", { error: this.lastError });
+      throw new Error(this.lastError);
+    }
+
+    this.lastError = "";
+    this.emitEvent("session_cleared");
+    return this.start();
   }
 
   /* ---------------- messaging ---------------- */
 
-  async sendMessage(chatId, text) {
-    if (!this.client || this.state !== WHATSAPP_STATES.READY) {
-      throw new Error("WhatsApp belum siap / belum terhubung");
+  resetMessageQueues() {
+    this.messageQueues.clear();
+  }
+
+  resetSendQueue() {
+    this.sendQueue = Promise.resolve();
+  }
+
+  async waitForReady() {
+    const deadline = Date.now() + this.sendReadyTimeoutMs;
+    while (Date.now() < deadline) {
+      if (this.client && this.state === WHATSAPP_STATES.READY) return;
+      await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    await this.client.sendMessage(chatId, text);
-    return { ok: true };
+    if (this.client && this.state === WHATSAPP_STATES.READY) return;
+    throw new Error(`WhatsApp belum siap setelah ${this.sendReadyTimeoutMs} ms`);
+  }
+
+  rememberAllowedGroups(settings) {
+    const ids = Array.isArray(settings?.allowedGroupIds) ? settings.allowedGroupIds : [];
+    this.allowedGroupIds = new Set(
+      ids.map((id) => String(id || "").trim()).filter((id) => id.endsWith("@g.us")),
+    );
+    this.allowedGroupIdsUpdatedAt = Date.now();
+  }
+
+  async isAllowedGroup(chatId) {
+    if (!String(chatId || "").endsWith("@g.us")) return true;
+    if (Date.now() - this.allowedGroupIdsUpdatedAt > 5000) {
+      this.rememberAllowedGroups(await this.store.getSettings());
+    }
+    return this.allowedGroupIds.has(chatId);
+  }
+
+  async sendMessage(chatId, text, options = {}) {
+    const targetChatId = String(chatId || "").trim();
+    if (!(await this.isAllowedGroup(targetChatId))) {
+      throw new Error("Grup WhatsApp tujuan belum diizinkan pada halaman Grup Bot.");
+    }
+    await this.waitForReady();
+    const send = async () => {
+      const client = this.client;
+      if (!client || this.state !== WHATSAPP_STATES.READY) {
+        throw new Error("WhatsApp belum siap / belum terhubung");
+      }
+      const randomValue = Number(this.random());
+      const boundedRandom = Number.isFinite(randomValue) ? Math.min(1, Math.max(0, randomValue)) : 0;
+      const delayRange = MAX_SEND_DELAY_MS - MIN_SEND_DELAY_MS + 1;
+      const waitMs = MIN_SEND_DELAY_MS + Math.min(delayRange - 1, Math.floor(boundedRandom * delayRange));
+      await this.sleep(waitMs);
+      if (client !== this.client || this.state !== WHATSAPP_STATES.READY) {
+        throw new Error("Koneksi WhatsApp berubah sebelum pesan dikirim");
+      }
+      let timeout;
+      try {
+        await Promise.race([
+          client.sendMessage(targetChatId, text, options),
+          new Promise((_, reject) => {
+            timeout = setTimeout(
+              () => reject(new Error(`Pengiriman WhatsApp tidak selesai dalam ${this.sendTimeoutMs} ms`)),
+              this.sendTimeoutMs,
+            );
+          }),
+        ]);
+      } finally {
+        if (timeout) clearTimeout(timeout);
+      }
+      return { ok: true };
+    };
+
+    const queuedSend = this.sendQueue.then(send);
+    this.sendQueue = queuedSend.catch((error) => {
+      this.logger.warn?.("[bot] pengiriman dalam antrean gagal:", error.message);
+    });
+    return queuedSend;
+  }
+
+  async listGroups() {
+    const client = this.client;
+    if (!client || this.state !== WHATSAPP_STATES.READY) {
+      throw new Error("WhatsApp harus terhubung untuk memuat daftar grup.");
+    }
+    const chats = await client.getChats();
+    if (client !== this.client || this.state !== WHATSAPP_STATES.READY) {
+      throw new Error("Koneksi WhatsApp berubah saat daftar grup dimuat.");
+    }
+    return chats
+      .filter((chat) => chat.isGroup && chat.id?._serialized && chat.name)
+      .map((chat) => ({ id: chat.id._serialized, name: String(chat.name) }))
+      .sort((left, right) => left.name.localeCompare(right.name, "id"));
   }
 
   isDuplicate(messageId) {
@@ -237,68 +853,442 @@ export class WhatsAppService {
   }
 
   async resolveSender(message) {
-    const participant = message.author || "";
+    const chatId = String(message.from || "");
+    const isGroup = message.isGroup === true || chatId.endsWith("@g.us");
+    const participant = isGroup
+      ? message.author || ""
+      : message.from || message.author || "";
     const participantPhone = participant.replace(/@.*$/, "");
+    let chat = null;
 
-    if (message.isGroup && participant) {
+    if (isGroup && typeof message.getChat === "function") {
       try {
-        const chat = await message.getChat();
-        const found = (chat.participants || []).find(
-          (item) => (item.id?._serialized || "") === participant,
-        );
-        const name = found?.name || found?.contact?.pushname || found?.contact?.name;
-        if (name) return { name, phone: participantPhone };
-      } catch {
-        // abaikan, lanjut fallback
+        chat = await message.getChat();
+      } catch (error) {
+        this.logger.warn?.("[bot] metadata grup tidak tersedia:", error.message);
       }
     }
 
-    try {
-      const contact = await message.getContact();
-      const name = contact?.pushname || contact?.name;
-      if (name) return { name, phone: participantPhone };
-    } catch {
-      // abaikan, lanjut fallback
+    let name = "";
+    if (isGroup && participant) {
+      try {
+        const found = (chat?.participants || []).find(
+          (item) => (item.id?._serialized || "") === participant,
+        );
+        name = firstWhatsAppName(
+          found?.contact?.pushname,
+          found?.contact?.name,
+          found?.name,
+          found?.contact?.shortName,
+        );
+      } catch (error) {
+        this.logger.warn?.("[bot] nama anggota grup tidak tersedia:", error.message);
+      }
+    }
+
+    if (!name && typeof message.getContact === "function") {
+      try {
+        const contact = await message.getContact();
+        name = firstWhatsAppName(contact?.pushname, contact?.name, contact?.shortName);
+      } catch (error) {
+        this.logger.warn?.("[bot] nama kontak WhatsApp tidak tersedia:", error.message);
+      }
     }
 
     return {
-      name: participantPhone || participant || "Unknown",
+      name: name || (isGroup ? "Anggota grup" : "Pengguna WhatsApp"),
       phone: participantPhone,
+      groupName: isGroup
+        ? firstWhatsAppName(chat?.name, chat?.groupMetadata?.subject) || "Grup WhatsApp"
+        : "Chat pribadi",
     };
   }
 
-  async handleMessage(message) {
+  async enrichTicketNames() {
+    const client = this.client;
+    if (
+      !client ||
+      this.state !== WHATSAPP_STATES.READY ||
+      typeof client.getChatById !== "function" ||
+      typeof client.getContactById !== "function"
+    ) {
+      return;
+    }
+
+    const tickets = await this.store.listTickets();
+    const chatCache = new Map();
+    const contactCache = new Map();
+
+    for (const ticket of tickets) {
+      if (client !== this.client || this.state !== WHATSAPP_STATES.READY) return;
+      const patch = {};
+      const groupId = String(ticket.group_id || "");
+      const contactPhone = String(ticket.reporter_phone || "").trim();
+
+      if (groupId.endsWith("@g.us") && needsWhatsAppNameRefresh(ticket.group_name)) {
+        if (!chatCache.has(groupId)) {
+          chatCache.set(
+            groupId,
+            client.getChatById(groupId).catch((error) => {
+              this.logger.warn?.(`[bot] nama grup ticket ${ticket.ticket_id} gagal dibaca:`, error.message);
+              return null;
+            }),
+          );
+        }
+        const chat = await chatCache.get(groupId);
+        const groupName = firstWhatsAppName(chat?.name, chat?.groupMetadata?.subject);
+        if (groupName) patch.group_name = groupName;
+      }
+
+      if (contactPhone && needsWhatsAppNameRefresh(ticket.reporter)) {
+        const contactId = contactPhone.includes("@") ? contactPhone : `${contactPhone}@c.us`;
+        if (!contactCache.has(contactId)) {
+          contactCache.set(
+            contactId,
+            client.getContactById(contactId).catch((error) => {
+              this.logger.warn?.(`[bot] nama pelapor ticket ${ticket.ticket_id} gagal dibaca:`, error.message);
+              return null;
+            }),
+          );
+        }
+        const contact = await contactCache.get(contactId);
+        const reporter = firstWhatsAppName(contact?.pushname, contact?.name, contact?.shortName);
+        if (reporter) patch.reporter = reporter;
+      }
+
+      if (Object.keys(patch).length) {
+        try {
+          const updated = await this.store.updateTicket(ticket.ticket_id, patch);
+          if (!updated) {
+            this.logger.warn?.(`[bot] ticket ${ticket.ticket_id} gagal diperbarui dengan nama WhatsApp.`);
+          }
+        } catch (error) {
+          this.logger.warn?.(`[bot] nama ticket ${ticket.ticket_id} gagal disimpan:`, error.message);
+        }
+      }
+    }
+  }
+
+  async attachPhotoToRecentTicket(message, chatId, settings) {
+    const sender = await this.resolveSender(message);
+    if (!sender.phone) return;
+
+    const now = Date.now();
+    const timezone = config.timezone || BOT_CONFIG.TIMEZONE;
+    const tickets = await this.store.listTickets();
+    const recentTargets = tickets.flatMap((ticket) => {
+      const ticketAge = ticketAgeMs(ticket, now, timezone);
+      const ticketMatches =
+        ticket.group_id === chatId &&
+        ticket.reporter_phone === sender.phone &&
+        Number.isFinite(ticketAge) &&
+        ticketAge >= 0 &&
+        ticketAge <= RECENT_TICKET_PHOTO_WINDOW_MS;
+      const targets = ticketMatches ? [{ ticket, ageMs: ticketAge, update: null }] : [];
+      for (const update of Array.isArray(ticket.progress_updates) ? ticket.progress_updates : []) {
+        const ageMs = ticketAgeMs({ created_at: update.created_at }, now, timezone);
+        if (
+          update.group_id === chatId &&
+          update.author_phone === sender.phone &&
+          Number.isFinite(ageMs) &&
+          ageMs >= 0 &&
+          ageMs <= RECENT_TICKET_PHOTO_WINDOW_MS
+        ) {
+          targets.push({ ticket, ageMs, update });
+        }
+      }
+      return targets;
+    }).sort((left, right) => {
+      const ageDifference = left.ageMs - right.ageMs;
+      // Ticket timestamps may only have second precision when PocketBase omits `created`.
+      if (Math.abs(ageDifference) < 1000 && Boolean(left.update) !== Boolean(right.update)) {
+        return left.update ? -1 : 1;
+      }
+      return ageDifference;
+    });
+    const recentTarget = recentTargets[0];
+    if (!recentTarget) return;
+    const { ticket: recentTicket, update: recentUpdate } = recentTarget;
+
+    const messageId = message.id?._serialized || message.id?.id || "";
+    if (this.isDuplicate(messageId)) return;
+    if (messageId) this.processedMessageIds.set(messageId, Date.now());
+
+    const ctx = {
+      chatId,
+      groupId: chatId,
+      sender: sender.name,
+      phone: sender.phone,
+      groupName: sender.groupName,
+      messageId,
+      timezone: config.timezone || BOT_CONFIG.TIMEZONE,
+    };
+
+    const photoCount = Array.isArray(recentTicket.photos)
+      ? recentTicket.photos.length
+      : (recentTicket.photo ? 1 : 0);
+    if (photoCount >= BOT_CONFIG.MAX_TICKET_PHOTOS) {
+      await this.safeReply(
+        chatId,
+        `Ticket ${recentTicket.ticket_id} sudah mencapai batas ${BOT_CONFIG.MAX_TICKET_PHOTOS} foto dokumentasi.`,
+        settings,
+        ctx,
+      );
+      return;
+    }
+
+    let downloaded;
+    try {
+      downloaded = await downloadPhotoAttachment(message);
+    } catch (error) {
+      this.logger.warn?.("[bot] unduh foto ticket gagal:", error.message);
+      await this.safeReply(chatId, "❌ Foto gagal diunduh. Silakan kirim ulang.", settings, ctx);
+      return;
+    }
+    if (downloaded.error) {
+      await this.safeReply(chatId, `❌ ${downloaded.error}`, settings, ctx);
+      return;
+    }
+
+    let updated;
+    try {
+      updated = recentUpdate
+        ? await this.store.attachPhotoToTicketUpdate(recentTicket.ticket_id, recentUpdate.id, downloaded.photo)
+        : await this.store.attachPhotoToTicket(recentTicket.ticket_id, downloaded.photo);
+    } catch (error) {
+      this.logger.warn?.(`[bot] foto untuk ticket ${recentTicket.ticket_id} gagal disimpan:`, error.message);
+      await this.safeReply(chatId, "❌ Foto gagal disimpan ke ticket. Silakan kirim ulang.", settings, ctx);
+      return;
+    }
+    if (!updated) {
+      await this.safeReply(chatId, "❌ Foto gagal disimpan ke ticket. Silakan kirim ulang.", settings, ctx);
+      return;
+    }
+
+    try {
+      await this.store.appendLog({
+        timestamp: new Date().toISOString(),
+        sender: ctx.sender,
+        group_id: ctx.groupId,
+        command: recentUpdate ? "#update-foto" : "#foto",
+        detail: recentUpdate ? "Foto dilampirkan ke laporan progress" : "Foto dilampirkan ke ticket",
+        ticket_id: recentTicket.ticket_id,
+        status: recentTicket.status || "",
+        pic: recentTicket.pic || "",
+        message_id: messageId,
+      });
+    } catch (error) {
+      this.logger.warn?.(`[bot] log foto ticket ${recentTicket.ticket_id} gagal disimpan:`, error.message);
+    }
+
+    await this.safeReply(
+      chatId,
+      recentUpdate
+        ? `✅ Foto berhasil disimpan ke laporan progress ticket *${recentTicket.ticket_id}*.`
+        : `✅ Foto berhasil disimpan ke ticket *${recentTicket.ticket_id}*.`,
+      settings,
+      ctx,
+    );
+  }
+
+  handleMessage(message) {
+    const chatId = String(message?.from || "");
+    const previous = this.messageQueues.get(chatId) || Promise.resolve();
+    const current = previous.catch(() => {}).then(() => this.processMessage(message));
+    this.messageQueues.set(chatId, current);
+    const cleanup = () => {
+      if (this.messageQueues.get(chatId) === current) this.messageQueues.delete(chatId);
+    };
+    current.then(cleanup, cleanup);
+    return current;
+  }
+
+  async processMessage(message) {
     if (!message || message.fromMe) return;
 
     const settings = await this.store.getSettings();
+    this.rememberAllowedGroups(settings);
+    const chatId = String(message.from || "");
+    const isGroup = chatId.endsWith("@g.us");
+    if (isGroup && !this.allowedGroupIds.has(chatId)) return;
+    if (isGroup) this.lastKnownGroupId = chatId;
     if (settings.enabled === false) return;
 
-    const body = String(message.body || "").trim();
-    if (!body) return;
+    const body = String(message.body || message.caption || "").trim();
+    if (!body && !message.hasMedia) return;
 
     this.lastMessageAt = new Date().toISOString();
     this.receivedCount += 1;
 
-    const chatId = message.from || "";
-    const isGroup = chatId.endsWith("@g.us");
-    if (isGroup) this.lastKnownGroupId = chatId;
-    if (settings.groupOnly !== false && !isGroup) return;
+    if (!body) {
+      await this.attachPhotoToRecentTicket(message, chatId, settings);
+      return;
+    }
 
     const parsed = parseMessage(body, settings.prefix || "#");
+    const commandInfo = parsed.ok ? resolveCommand(parsed.rawCommand) : null;
+    const tokenPurchase = !commandInfo?.def ? parseTokenPurchaseMessage(body) : null;
+    const isGuestTicket = !isGroup && commandInfo?.command === "ticket";
+    const isGuestTokenPurchase = !isGroup && Boolean(tokenPurchase);
+    const isGuestTicketPhoto = !isGroup && message.hasMedia && !parsed.ok;
+    if (settings.groupOnly !== false && !isGroup && !isGuestTicket && !isGuestTokenPurchase && !isGuestTicketPhoto) return;
+
     if (!parsed.ok) {
+      if (message.hasMedia) {
+        await this.attachPhotoToRecentTicket(message, chatId, settings);
+        return;
+      }
       await this.maybeAutoReply(chatId, settings);
       return;
     }
 
-    const { command, def } = resolveCommand(parsed.rawCommand);
+    const { command, def } = commandInfo;
     if (!def) {
+      if (tokenPurchase) {
+        const messageId = message.id?._serialized || message.id?.id || "";
+        if (this.isDuplicate(messageId)) return;
+        if (messageId) this.processedMessageIds.set(messageId, Date.now());
+        const sender = await this.resolveSender(message);
+        const ctx = {
+          chatId,
+          groupId: chatId,
+          sender: sender.name,
+          phone: sender.phone,
+          groupName: sender.groupName,
+          messageId,
+        };
+        if (tokenPurchase.error) {
+          await this.safeReply(
+            chatId,
+            `❌ ${tokenPurchase.error}\nFormat: #<nama ruangan> <nominal> <keperluan>\nContoh: #Kamar 203 20k isi token AC`,
+            settings,
+            ctx,
+          );
+          return;
+        }
+
+        let photo = null;
+        if (message.hasMedia) {
+          try {
+            const downloaded = await downloadPhotoAttachment(message);
+            if (downloaded.error) {
+              await this.safeReply(chatId, `❌ ${downloaded.error}`, settings, ctx);
+              return;
+            }
+            photo = downloaded.photo;
+          } catch (error) {
+            this.logger.warn?.("[bot] unduh foto bukti token gagal:", error.message);
+            await this.safeReply(
+              chatId,
+              "❌ Foto bukti gagal diunduh. Silakan kirim ulang perintah beserta fotonya.",
+              settings,
+              ctx,
+            );
+            return;
+          }
+        }
+
+        const createdAt = new Date().toISOString();
+        let result;
+        try {
+          result = await this.store.createTokenPurchase({
+            ...tokenPurchase,
+            sender: sender.name,
+            sender_phone: sender.phone,
+            group_id: isGroup ? chatId : "",
+            group_name: isGroup ? sender.groupName : "",
+            message_id: messageId,
+            created_at: createdAt,
+            photo,
+          });
+        } catch (error) {
+          this.logger.error?.("[bot] pembelian token gagal disimpan:", error.message);
+          await this.safeReply(
+            chatId,
+            "❌ Pembelian token belum tercatat karena penyimpanan gagal. Silakan coba kembali.",
+            settings,
+            ctx,
+          );
+          return;
+        }
+
+        const purchase = result?.purchase;
+        if (!purchase) {
+          await this.safeReply(
+            chatId,
+            "❌ Pembelian token belum tercatat karena penyimpanan tidak tersedia.",
+            settings,
+            ctx,
+          );
+          return;
+        }
+
+        await this.safeReply(
+          chatId,
+          result.created === false
+            ? `ℹ️ Pembelian token ini sudah pernah tercatat.\nRuangan: ${tokenPurchase.room_name}\nNominal: ${formatTokenAmount(tokenPurchase.amount)}`
+            : `✅ Pembelian token tercatat.\nRuangan: ${tokenPurchase.room_name}\nNominal: ${formatTokenAmount(tokenPurchase.amount)}\nKeperluan: ${tokenPurchase.purpose}${photo ? "\nBukti foto: tersimpan." : ""}`,
+          settings,
+          ctx,
+        );
+        await this.store.appendLog({
+          timestamp: createdAt,
+          sender: ctx.sender,
+          group_id: ctx.groupId,
+          command: "#token",
+          detail: `${tokenPurchase.room_name} | ${formatTokenAmount(tokenPurchase.amount)} | ${tokenPurchase.purpose}`,
+          status: result.created === false ? "DUPLIKAT" : "TERCATAT",
+          message_id: messageId,
+        });
+        this.emitEvent("token_purchase", { amount: tokenPurchase.amount });
+        return;
+      }
       await this.safeReply(chatId, `Perintah "${parsed.rawCommand}" tidak dikenal.\n\n${helpTextShort()}`, settings);
       return;
+    }
+
+    const hasQuotedMessage = Boolean(message.hasQuotedMsg);
+    let replyTicketId = "";
+    if (
+      TICKET_REFERENCE_COMMANDS.has(command) &&
+      hasQuotedMessage &&
+      !/^tkt\d+(?:\s|$)/i.test(parsed.content)
+    ) {
+      try {
+        const quotedMessage = await message.getQuotedMessage?.();
+        replyTicketId = quotedTicketId(quotedMessage);
+      } catch (error) {
+        this.logger.warn?.("[bot] gagal membaca pesan ticket yang dibalas:", error.message);
+      }
     }
 
     const messageId = message.id?._serialized || message.id?.id || "";
     if (this.isDuplicate(messageId)) return;
     if (messageId) this.processedMessageIds.set(messageId, Date.now());
+
+    let photo = null;
+    let updatePhotos = [];
+    const hasTicketReference =
+      Boolean(replyTicketId) || /^tkt\d+(?:\s|$)/i.test(parsed.content);
+    if (
+      (TICKET_CREATION_COMMANDS.has(command) || TICKET_UPDATE_COMMANDS.has(command)) &&
+      (parsed.content.trim() || (command === "done" && hasTicketReference)) &&
+      message.hasMedia
+    ) {
+      try {
+        const downloaded = await downloadPhotoAttachment(message);
+        if (downloaded.error) {
+          await this.safeReply(chatId, `❌ ${downloaded.error}`, settings);
+          return;
+        }
+        photo = downloaded.photo;
+        if (TICKET_UPDATE_COMMANDS.has(command)) updatePhotos = [photo];
+      } catch (error) {
+        this.logger.warn?.("[bot] foto ticket gagal diunduh:", error.message);
+        await this.safeReply(chatId, "❌ Foto ticket gagal diunduh. Silakan kirim ulang perintah beserta fotonya.", settings);
+        return;
+      }
+    }
 
     const sender = await this.resolveSender(message);
     const ctx = {
@@ -306,8 +1296,13 @@ export class WhatsAppService {
       groupId: chatId,
       sender: sender.name,
       phone: sender.phone,
+      groupName: sender.groupName,
       messageId,
       timezone: config.timezone || BOT_CONFIG.TIMEZONE,
+      photo,
+      photos: updatePhotos,
+      replyTicketId,
+      hasQuotedMessage,
     };
 
     let outcome = { replyText: "", result: { ok: false } };
@@ -323,11 +1318,19 @@ export class WhatsAppService {
 
     await this.safeReply(chatId, outcome.replyText, settings, ctx);
 
+    if (
+      TICKET_CREATION_COMMANDS.has(command) &&
+      outcome.result?.ok &&
+      outcome.result?.ticketAnnouncement
+    ) {
+      await this.announceNewTicket(outcome.result.ticketAnnouncement);
+    }
+
     await this.store.appendLog({
       timestamp: new Date().toISOString(),
       sender: ctx.sender,
       group_id: ctx.groupId,
-      command: `#${command}`,
+      command: `${parsed.prefix}${command}`,
       detail: parsed.content,
       ticket_id: outcome.result?.ticketId || "",
       status: outcome.result?.status || "",
@@ -348,6 +1351,20 @@ export class WhatsAppService {
     } catch (error) {
       this.logger.warn?.("[bot] auto reply gagal:", error.message);
     }
+  }
+
+  async announceNewTicket(ticket) {
+    try {
+      const settings = await this.store.getSettings?.();
+      this.setGoogleNestIp(settings?.googleNestIp ?? config.googleNestIp);
+      await this.speakerNotifier.announce(ticket);
+    } catch (error) {
+      this.logger.error?.("[google-nest] pengumuman tiket gagal:", error.message);
+    }
+  }
+
+  setGoogleNestIp(ip) {
+    this.speakerNotifier.setIp?.(ip);
   }
 
   /**
@@ -375,11 +1392,16 @@ export class WhatsAppService {
 
   async sendDailySummaryIfDue() {
     const settings = await this.store.getSettings();
+    this.rememberAllowedGroups(settings);
     if (settings.dailySummaryEnabled === false) return;
     if (this.state !== WHATSAPP_STATES.READY) return;
 
     const target = String(settings.reportGroupId || "").trim() || this.lastKnownGroupId;
     if (!target) return;
+    if (target.endsWith("@g.us") && !this.allowedGroupIds.has(target)) {
+      this.logger.warn?.("[bot] ringkasan harian dilewati karena grup tujuan belum diizinkan:", target);
+      return;
+    }
 
     const now = new Date();
     const hour = Number(settings.dailySummaryHour ?? 18);
@@ -397,14 +1419,188 @@ export class WhatsAppService {
     this.logger.log?.("[bot] ringkasan harian dikirim ke", target);
   }
 
+  async processSchedules() {
+    if (
+      this.scheduleTickInFlight ||
+      this.store?.available === false ||
+      typeof this.store?.listSchedules !== "function"
+    ) return;
+    this.scheduleTickInFlight = true;
+    try {
+      const now = new Date();
+      const schedules = await this.store.listSchedules();
+      for (const schedule of schedules) {
+        if (!schedule.active) continue;
+        let nextRun = new Date(schedule.next_run_at);
+        const reminderAt = new Date(
+          nextRun.getTime() - (Number(schedule.reminder_minutes) || 60) * 60 * 1000,
+        );
+        if (Number.isFinite(nextRun.getTime()) && nextRun > now && reminderAt <= now) {
+          try {
+            await this.ensureScheduleRun(schedule, nextRun);
+          } catch (error) {
+            this.logger.error?.(`[bot] persiapan pengingat jadwal ${schedule.id} gagal:`, error.message);
+          }
+        }
+        let processed = 0;
+        while (Number.isFinite(nextRun.getTime()) && nextRun <= now && processed < 100) {
+          try {
+            const result = await this.createScheduledTicket(schedule, nextRun);
+            const followingRun = nextScheduleOccurrence(schedule, nextRun, config.timezone);
+            await this.store.updateSchedule(schedule.id, {
+              next_run_at: followingRun,
+              last_run_at: nextRun.toISOString(),
+              last_ticket_id: result.ticket_id || "",
+            });
+            schedule.next_run_at = followingRun;
+            schedule.last_run_at = nextRun.toISOString();
+            schedule.last_ticket_id = result.ticket_id || "";
+            nextRun = new Date(followingRun);
+            processed += 1;
+          } catch (error) {
+            this.logger.error?.(`[bot] eksekusi jadwal ${schedule.id} gagal:`, error.message);
+            break;
+          }
+        }
+        if (processed === 100 && nextRun <= now) {
+          this.logger.error?.(`[bot] jadwal ${schedule.id} tertinggal lebih dari 100 eksekusi; akan dilanjutkan pada pemeriksaan berikutnya.`);
+        }
+      }
+
+      if (this.state !== WHATSAPP_STATES.READY || typeof this.store.listPendingScheduleReminders !== "function") return;
+      const activeScheduleIds = new Set(schedules.filter((schedule) => schedule.active).map((schedule) => schedule.id));
+      const pendingReminders = await this.store.listPendingScheduleReminders();
+      for (const run of pendingReminders) {
+        if (!activeScheduleIds.has(run.schedule_id)) continue;
+        const scheduledAt = new Date(run.scheduled_for);
+        const reminderAt = new Date(scheduledAt.getTime() - (Number(run.reminder_minutes) || 60) * 60 * 1000);
+        if (!Number.isFinite(reminderAt.getTime()) || reminderAt > now) continue;
+        if (!(await this.isAllowedGroup(run.group_id))) continue;
+        const claim = await this.store.updateScheduleRun(run.id, {
+          reminder_status: "SENDING",
+          reminder_claimed_at: now.toISOString(),
+          last_error: "",
+        });
+        try {
+          const localTime = new Intl.DateTimeFormat("id-ID", {
+            timeZone: config.timezone,
+            dateStyle: "long",
+            timeStyle: "short",
+          }).format(scheduledAt);
+          await this.sendMessage(
+            run.group_id,
+            `⏰ *Pengingat jadwal maintenance*\n` +
+              `Jadwal: ${run.schedule_name}\n` +
+              `Waktu: ${localTime} (${config.timezone})\n` +
+              `Ticket: ${run.ticket_id || "dibuat otomatis saat jadwal dimulai"}\n` +
+              `${run.description || ""}`,
+          );
+          await this.store.updateScheduleRun(claim.id, {
+            reminder_status: "SENT",
+            reminder_claimed_at: "",
+            reminder_sent_at: new Date().toISOString(),
+            last_error: "",
+          });
+        } catch (error) {
+          await this.store.updateScheduleRun(claim.id, {
+            reminder_status: "PENDING",
+            reminder_claimed_at: "",
+            last_error: error.message,
+          });
+          this.logger.warn?.(`[bot] pengingat jadwal ${run.schedule_id} gagal:`, error.message);
+        }
+      }
+    } finally {
+      this.scheduleTickInFlight = false;
+    }
+  }
+
+  async createScheduledTicket(schedule, scheduledAt) {
+    const runKey = `${schedule.id}:${scheduledAt.toISOString()}`;
+    const run = await this.ensureScheduleRun(schedule, scheduledAt);
+    if (run.status === "CREATED" && run.ticket_id) {
+      return { ticket_id: run.ticket_id };
+    }
+
+    let ticket = await this.store.findTicketByScheduleRunId(runKey);
+    let newlyCreated = false;
+    if (!ticket) {
+      const timestamp = nowLocal(config.timezone, scheduledAt);
+      try {
+        const ticketId = await this.store.nextTicketId("MAINTENANCE", scheduledAt, config.timezone);
+        ticket = await this.store.createTicket({
+          ticket_id: ticketId,
+          type: "MAINTENANCE",
+          status: "BARU",
+          priority: "NORMAL",
+          content: `${schedule.name}\n${schedule.description}`,
+          reporter: "Bot Jadwal",
+          reporter_phone: "",
+          group_id: schedule.group_id,
+          group_name: schedule.group_name,
+          pic: "",
+          created_at: timestamp,
+          updated_at: timestamp,
+          resolution: "",
+          closed_at: "",
+          updated_by: "Bot Jadwal",
+          message_id: "",
+          schedule_run_id: runKey,
+        });
+        if (!ticket) throw new Error("Ticket jadwal tidak dapat disimpan ke PocketBase.");
+        newlyCreated = true;
+      } catch (error) {
+        await this.store.updateScheduleRun(run.id, {
+          status: "FAILED",
+          last_error: error.message,
+        });
+        throw error;
+      }
+    }
+
+    await this.store.updateScheduleRun(run.id, {
+      status: "CREATED",
+      ticket_id: ticket.ticket_id,
+      last_error: "",
+    });
+    this.logger.log?.(`[bot] ticket jadwal dibuat: ${ticket.ticket_id} (${schedule.name})`);
+    if (newlyCreated) await this.announceNewTicket(ticket);
+    return { ticket_id: ticket.ticket_id };
+  }
+
+  async ensureScheduleRun(schedule, scheduledAt) {
+    const runKey = `${schedule.id}:${scheduledAt.toISOString()}`;
+    const timestamp = new Date().toISOString();
+    return this.store.ensureScheduleRun({
+      run_key: runKey,
+      schedule_id: schedule.id,
+      schedule_name: schedule.name,
+      description: schedule.description,
+      frequency: schedule.frequency,
+      group_id: schedule.group_id,
+      group_name: schedule.group_name,
+      scheduled_for: scheduledAt.toISOString(),
+      reminder_minutes: Number(schedule.reminder_minutes) || 60,
+      reminder_status: "PENDING",
+      reminder_claimed_at: "",
+      reminder_sent_at: "",
+      ticket_id: "",
+      status: "SCHEDULED",
+      last_error: "",
+      created_at: timestamp,
+      updated_at: timestamp,
+    });
+  }
+
   async safeReply(chatId, text, settings, ctx = null) {
     if (!text) return;
     let payload = text;
-    if (settings.mentionSender !== false && ctx?.phone) {
+    if (settings.mentionSender !== false && ctx?.phone && ctx.groupId?.endsWith("@g.us")) {
       payload = `@${ctx.phone} ${text}`;
     }
     try {
-      await this.sendMessage(chatId, payload);
+      const options = ctx?.messageId ? { quotedMessageId: ctx.messageId } : {};
+      await this.sendMessage(chatId, payload, options);
     } catch (error) {
       this.lastError = `Gagal mengirim balasan: ${error.message}`;
       this.logger.error?.("[bot]", this.lastError);
@@ -432,7 +1628,7 @@ export class WhatsAppService {
 }
 
 function helpTextShort() {
-  return "#complaint / #maintenance / #report / #status / #pic / #tutup / #batal / #list / #ringkasan";
+  return "Gunakan # atau / di awal perintah.\nContoh: #ticket <isi> atau /ticket <isi> (alias: #tiket)\nToken: #<nama ruangan> <nominal> <keperluan>, misalnya #Kamar 203 20k isi token AC.\nPerintah: #ticket / #maintenance / #report / #status / #update / #pic / #done / #batal / #list / #ringkasan";
 }
 
 export { WHATSAPP_STATES };

@@ -1,5 +1,12 @@
+import {
+  normalizeBotSearchText,
+  ticketChatName,
+  ticketPhotoUrls,
+  ticketReporterName,
+} from "./botPage.js";
+
 const INBOX_TYPES = ["COMPLAIN", "MAINTENANCE", "REPORT"];
-const INBOX_STATUSES = ["BARU", "DIBERJAKAN", "MENUNGGU", "SELESAI", "DIBATALKAN"];
+const INBOX_STATUSES = ["BARU", "DIKERJAKAN", "MENUNGGU", "SELESAI", "DIBATALKAN"];
 
 const TYPE_VARIANT = {
   COMPLAIN: "bad",
@@ -9,7 +16,7 @@ const TYPE_VARIANT = {
 
 const STATUS_VARIANT = {
   BARU: "neutral",
-  DIBERJAKAN: "warn",
+  DIKERJAKAN: "warn",
   MENUNGGU: "warn",
   SELESAI: "ok",
   DIBATALKAN: "bad",
@@ -38,22 +45,25 @@ function countOf(source, key) {
 }
 
 function filterInboxTickets(tickets, type, status, query) {
-  const needle = String(query || "").trim().toLowerCase();
+  const terms = normalizeBotSearchText(query).split(/\s+/).filter(Boolean);
   return (tickets || []).filter((ticket) => {
     if (type && ticket.type !== type) return false;
     if (status && ticket.status !== status) return false;
-    if (!needle) return true;
-    const haystack = [
+    const haystack = normalizeBotSearchText([
       ticket.ticket_id,
       ticket.content,
+      ticket.updates,
+      ticket.status,
+      ticket.type,
+      ticket.priority,
       ticket.reporter,
       ticket.reporter_phone,
+      ticket.group_name,
       ticket.group_id,
       ticket.pic,
-    ]
-      .map((item) => String(item || "").toLowerCase())
-      .join(" ");
-    return haystack.includes(needle);
+      ticket.resolution,
+    ].join(" "));
+    return terms.every((term) => haystack.includes(term));
   });
 }
 
@@ -113,7 +123,7 @@ export function renderBotInboxPage({ state, ui }) {
           </div>
           <form class="bot-search-form mt-3" data-bot-inbox-search-form>
             <label class="field-label">Cari Data
-              <input class="input" type="search" name="query" value="${escapeHtml(query)}" placeholder="ticket_id, isi, pengirim, PIC">
+              <input class="input" type="search" name="query" value="${escapeHtml(query)}" placeholder="ID, isi, pelapor, grup, no. HP, PIC">
             </label>
             <button class="btn-primary" type="submit">${icon("search")}Cari</button>
             <button class="btn-secondary" type="button" data-bot-inbox-refresh>${icon("refresh")}Refresh</button>
@@ -127,6 +137,14 @@ export function renderBotInboxPage({ state, ui }) {
                 .map(
                   (ticket) => `
           <article class="panel">
+                    ${ticketPhotoUrls(ticket).length ? `
+                    <div class="bot-inbox-photo-grid" aria-label="Dokumentasi ${escapeHtml(ticket.ticket_id || "")}">
+                      ${ticketPhotoUrls(ticket).map((photoUrl, index) => `
+                        <a class="bot-inbox-photo" href="${escapeHtml(photoUrl)}" target="_blank" rel="noopener noreferrer">
+                          <img src="${escapeHtml(photoUrl)}" alt="Dokumentasi ${index + 1} ticket ${escapeHtml(ticket.ticket_id || "")}" loading="lazy" decoding="async">
+                        </a>
+                      `).join("")}
+                    </div>` : ""}
             <div class="panel-head">
               <div>
                 <p class="label">${escapeHtml(ticket.ticket_id || "-")}</p>
@@ -145,9 +163,9 @@ export function renderBotInboxPage({ state, ui }) {
               <dt>Status</dt><dd>${escapeHtml(ticket.status || "-")}</dd>
               <dt>Prioritas</dt><dd>${escapeHtml(ticket.priority || "-")}</dd>
               <dt>Isi</dt><dd>${escapeHtml(ticket.content || "-")}</dd>
-              <dt>Pelapor</dt><dd>${escapeHtml(ticket.reporter || "-")}</dd>
+              <dt>Pelapor</dt><dd>${escapeHtml(ticketReporterName(ticket))}</dd>
               <dt>No. HP</dt><dd>${escapeHtml(ticket.reporter_phone || "-")}</dd>
-              <dt>Grup</dt><dd>${escapeHtml(ticket.group_id || "-")}</dd>
+              <dt>Grup</dt><dd>${escapeHtml(ticketChatName(ticket))}</dd>
               <dt>PIC</dt><dd>${escapeHtml(ticket.pic || "-")}</dd>
               <dt>Dibuat</dt><dd>${escapeHtml(formatDateTime(ticket.created_at))}</dd>
               <dt>Diperbarui</dt><dd>${escapeHtml(formatDateTime(ticket.updated_at))}</dd>

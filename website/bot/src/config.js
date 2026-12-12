@@ -57,11 +57,12 @@ export const config = {
 
   puppeteerExecutablePath: process.env.PUPPETEER_EXECUTABLE_PATH || "",
   puppeteerHeadless: process.env.WHATSAPP_HEADLESS !== "false",
-
   // Auto start session saat service boot
   autoStart: process.env.BOT_AUTO_START !== "false",
 
   timezone: process.env.BOT_TIMEZONE || "Asia/Makassar",
+  googleNestIp: String(process.env.GOOGLE_NEST_IP || "").trim(),
+  googleNestDiscoveryDir: String(process.env.GOOGLE_NEST_DISCOVERY_DIR || "").trim(),
 };
 
 export default config;

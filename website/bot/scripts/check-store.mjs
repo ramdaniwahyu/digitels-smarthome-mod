@@ -36,7 +36,7 @@ console.log("ticket dibuat:", result.ticketId);
 const found = await store.findTicket(result.ticketId);
 console.log("ticket ditemukan:", Boolean(found), found?.status, found?.priority);
 
-await store.updateTicket(result.ticketId, { status: "DIBERJAKAN", pic: "Budi Santoso" });
+await store.updateTicket(result.ticketId, { status: "DIKERJAKAN", pic: "Budi Santoso" });
 const after = await store.findTicket(result.ticketId);
 console.log("ticket diupdate:", after.status, after.pic);
 

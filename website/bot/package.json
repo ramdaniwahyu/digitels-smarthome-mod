@@ -9,6 +9,7 @@
     "test": "node --test test/"
   },
   "dependencies": {
+    "google-home-notifier": "^1.4.0",
     "pocketbase": "^0.26.2",
     "qrcode": "^1.5.4",
     "whatsapp-web.js": "^1.26.1"

@@ -210,11 +210,11 @@ void node_protocol_send_status(void) {
     node_protocol_send_status_priority(false);
 }
 
-static void add_known_lcd(const uint8_t *mac) {
-    if (!mac) return;
+static bool add_known_lcd(const uint8_t *mac) {
+    if (!mac) return false;
     // Cek apakah sudah ada
     for (int i = 0; i < s_known_lcd_count; i++) {
-        if (memcmp(s_known_lcd_macs[i], mac, 6) == 0) return;
+        if (memcmp(s_known_lcd_macs[i], mac, 6) == 0) return false;
     }
     // Tambah jika belum penuh
     if (s_known_lcd_count < DIGITELS_MAX_LCD_CONTROLLERS) {
@@ -222,7 +222,9 @@ static void add_known_lcd(const uint8_t *mac) {
         s_known_lcd_count++;
         radio_link_add_peer(mac);
         ESP_LOGI(TAG, "LCD ditambahkan ke known list: total=%d", s_known_lcd_count);
+        return true;
     }
+    return false;
 }
 
 static void send_hello_packet(void) {
@@ -623,7 +625,7 @@ static void node_rx_task(void *arg) {
                 if (cJSON_IsBool(jhello) && cJSON_IsTrue(jhello) &&
                     cJSON_IsString(jrole) && strcmp(jrole->valuestring, "lcd") == 0) {
                     // LCD hello diterima - tambahkan ke known list dan peer
-                    add_known_lcd(item.mac);
+                    bool new_lcd = add_known_lcd(item.mac);
                     ESP_LOGI(TAG, "LCD hello diterima: %02X:%02X:%02X:%02X:%02X:%02X (AES security aktif)",
                              item.mac[0], item.mac[1], item.mac[2], item.mac[3], item.mac[4], item.mac[5]);
                     // Kirim ack ke LCD agar tahu dimmer sudah menerima
@@ -641,6 +643,9 @@ static void node_rx_task(void *arg) {
                             radio_link_send_queued(item.mac, ack_msg, true);
                             free(ack_msg);
                         }
+                    }
+                    if (new_lcd) {
+                        node_protocol_send_status_priority(true);
                     }
                     cJSON_Delete(root);
                     continue;

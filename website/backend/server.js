@@ -1,4 +1,5 @@
 import http from "node:http";
+import { isIP } from "node:net";
 import { authenticateUser, authStatus, createToken, createUser, deleteUser, listUsers, readBearerToken, setupInitialAdmin, updateUser, verifyToken } from "./auth.js";
 import { SmartHomeBackend } from "./smarthome.js";
 import { BotBackend, computeBotStats } from "./features/bot.js";
@@ -20,6 +21,17 @@ function sendJson(res, status, payload) {
     "Cache-Control": "no-store",
   });
   res.end(JSON.stringify(payload));
+}
+
+function sendBinary(res, status, payload, contentType) {
+  res.writeHead(status, {
+    "Content-Type": contentType,
+    "Content-Length": payload.length,
+    "Access-Control-Allow-Origin": "*",
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "no-store",
+  });
+  res.end(payload);
 }
 
 async function readJson(req, options = {}) {
@@ -74,7 +86,7 @@ const server = http.createServer(async (req, res) => {
 
     // Halaman publik "Data Masuk" - ticket bot WhatsApp (tanpa auth)
     if (url.pathname === "/api/bot/incoming" && req.method === "GET") {
-      const tickets = await bot.listTickets();
+      const tickets = (await bot.listTickets()).map((ticket) => bot.ticketForIncoming(ticket));
       const type = String(url.searchParams.get("type") || "").toUpperCase();
       const status = String(url.searchParams.get("status") || "").toUpperCase();
       const limit = Math.min(Number(url.searchParams.get("limit") || 100), 500);
@@ -148,12 +160,84 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/api/auth/me") return sendJson(res, 200, { user: { id: user.uid, email: user.sub, role: user.role } });
 
     // ===================== BOT ENGINEERING =====================
+    if (url.pathname === "/api/bot/events" && req.method === "GET") {
+      return bot.streamEvents(res);
+    }
     if (url.pathname === "/api/bot/status" && req.method === "GET") {
       return sendJson(res, 200, await bot.status());
     }
+    if (url.pathname === "/api/bot/google-nest/devices" && req.method === "GET") {
+      if (!requireAdmin(user, res)) return;
+      const result = await bot.discoverGoogleNestDevices();
+      return sendJson(res, result.ok ? 200 : 502, result);
+    }
+    if (url.pathname === "/api/bot/stats" && req.method === "GET") {
+      return sendJson(res, 200, { stats: await bot.getStats() });
+    }
     if (url.pathname === "/api/bot/tickets" && req.method === "GET") {
-      const tickets = await bot.listTickets();
-      return sendJson(res, 200, { tickets, stats: computeBotStats(tickets) });
+      return sendJson(res, 200, await bot.listTicketPage({
+        page: url.searchParams.get("page"),
+        query: url.searchParams.get("query"),
+        status: url.searchParams.get("status"),
+        type: url.searchParams.get("type"),
+      }));
+    }
+    if (url.pathname === "/api/bot/tickets/export" && req.method === "GET") {
+      if (!requireAdmin(user, res)) return;
+      return sendJson(res, 200, {
+        tickets: await bot.listTicketsForExport({
+          query: url.searchParams.get("query"),
+          status: url.searchParams.get("status"),
+          type: url.searchParams.get("type"),
+        }),
+      });
+    }
+    if (url.pathname === "/api/bot/token-purchases" && req.method === "GET") {
+      if (!requireAdmin(user, res)) return;
+      const [page, summary, balance] = await Promise.all([
+        bot.listTokenPurchasePage({
+          page: url.searchParams.get("page"),
+          query: url.searchParams.get("query"),
+        }),
+        bot.getTokenPurchaseSummary(),
+        bot.getTokenBalance(),
+      ]);
+      return sendJson(res, 200, { ...page, summary, balance });
+    }
+    if (url.pathname === "/api/bot/token-purchases/export" && req.method === "GET") {
+      if (!requireAdmin(user, res)) return;
+      return sendJson(res, 200, {
+        purchases: await bot.listTokenPurchasesForExport({
+          query: url.searchParams.get("query"),
+        }),
+      });
+    }
+    if (url.pathname === "/api/bot/token-balance" && req.method === "PUT") {
+      if (!requireAdmin(user, res)) return;
+      const body = await readJson(req);
+      try {
+        return sendJson(res, 200, { balance: await bot.saveTokenBalance(body.balance) });
+      } catch (error) {
+        return sendJson(res, Number(error.statusCode) || 500, { error: error.message });
+      }
+    }
+    if (url.pathname === "/api/bot/token-balance/topup" && req.method === "POST") {
+      if (!requireAdmin(user, res)) return;
+      const body = await readJson(req);
+      try {
+        return sendJson(res, 200, { balance: await bot.topUpTokenBalance(body.amount) });
+      } catch (error) {
+        return sendJson(res, Number(error.statusCode) || 500, { error: error.message });
+      }
+    }
+    if (url.pathname === "/api/bot/tickets/photo" && req.method === "GET") {
+      if (!requireAdmin(user, res)) return;
+      const photo = await bot.getTicketPhoto(
+        url.searchParams.get("ticket_id") || "",
+        url.searchParams.get("url") || "",
+      );
+      if (!photo) return sendJson(res, 404, { error: "ticket_photo_not_found" });
+      return sendBinary(res, 200, photo.bytes, photo.contentType);
     }
     if (url.pathname.startsWith("/api/bot/tickets/") && req.method === "PATCH") {
       if (!requireAdmin(user, res)) return;
@@ -183,13 +267,69 @@ const server = http.createServer(async (req, res) => {
       const limit = Number(url.searchParams.get("limit") || 200);
       return sendJson(res, 200, { logs: await bot.listLogs(limit) });
     }
+    if (url.pathname === "/api/bot/groups" && req.method === "GET") {
+      if (!requireAdmin(user, res)) return;
+      return sendJson(res, 200, await bot.groupAccess());
+    }
+    if (url.pathname === "/api/bot/groups" && req.method === "PUT") {
+      if (!requireAdmin(user, res)) return;
+      const body = await readJson(req);
+      try {
+        return sendJson(res, 200, await bot.saveAllowedGroups(body.allowed_group_ids));
+      } catch (error) {
+        return sendJson(res, Number(error.statusCode) || 500, { error: error.message });
+      }
+    }
+    if (url.pathname === "/api/bot/schedule-groups" && req.method === "GET") {
+      if (!requireAdmin(user, res)) return;
+      return sendJson(res, 200, { groups: await bot.listAllowedWhatsAppGroups() });
+    }
+    if (url.pathname === "/api/bot/schedules" && req.method === "GET") {
+      if (!requireAdmin(user, res)) return;
+      return sendJson(res, 200, await bot.scheduleReport(100));
+    }
+    if (url.pathname === "/api/bot/schedules" && req.method === "POST") {
+      if (!requireAdmin(user, res)) return;
+      const body = await readJson(req);
+      try {
+        const schedule = await bot.createSchedule(body, user.sub || "admin");
+        return sendJson(res, 201, { schedule });
+      } catch (error) {
+        return sendJson(res, Number(error.statusCode) || 500, { error: error.message });
+      }
+    }
+    if (url.pathname === "/api/bot/schedules/export" && req.method === "GET") {
+      if (!requireAdmin(user, res)) return;
+      return sendJson(res, 200, await bot.scheduleReport(500));
+    }
+    if (url.pathname.startsWith("/api/bot/schedules/") && req.method === "PATCH") {
+      if (!requireAdmin(user, res)) return;
+      const scheduleId = decodeURIComponent(url.pathname.split("/")[4]);
+      const body = await readJson(req);
+      if (typeof body.active !== "boolean") return sendJson(res, 400, { error: "invalid_active_value" });
+      return sendJson(res, 200, { schedule: await bot.setScheduleActive(scheduleId, body.active) });
+    }
+    if (url.pathname.startsWith("/api/bot/schedules/") && req.method === "DELETE") {
+      if (!requireAdmin(user, res)) return;
+      const scheduleId = decodeURIComponent(url.pathname.split("/")[4]);
+      await bot.deleteSchedule(scheduleId);
+      return sendJson(res, 200, { ok: true });
+    }
     if (url.pathname === "/api/bot/settings" && req.method === "GET") {
       return sendJson(res, 200, { settings: await bot.getSettings() });
     }
     if (url.pathname === "/api/bot/settings" && req.method === "PUT") {
       if (!requireAdmin(user, res)) return;
       const body = await readJson(req);
-      return sendJson(res, 200, { settings: await bot.saveSettings(body.settings || body) });
+      const patch = body.settings || body;
+      if (Object.prototype.hasOwnProperty.call(patch, "googleNestIp")) {
+        const ip = String(patch.googleNestIp || "").trim();
+        if (ip && isIP(ip) !== 4) {
+          return sendJson(res, 400, { error: "Alamat Google Nest harus berupa alamat IPv4 yang valid." });
+        }
+        patch.googleNestIp = ip;
+      }
+      return sendJson(res, 200, { settings: await bot.saveSettings(patch) });
     }
     if (url.pathname.match(/^\/api\/bot\/session\/[a-z]+$/) && req.method === "POST") {
       if (!requireAdmin(user, res)) return;
