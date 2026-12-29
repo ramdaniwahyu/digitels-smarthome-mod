@@ -195,7 +195,7 @@ test("edit room memakai ID record PocketBase, bukan local_id", async () => {
     room_id: "1205",
     room_name: "B105",
     room_short: "1205",
-    meter_id: "meter-old",
+    meter_number: "meter-old",
     aes_key: "AABB",
   };
   let updatedId = "";
@@ -224,7 +224,7 @@ test("edit room memakai ID record PocketBase, bukan local_id", async () => {
 
   assert.equal(updatedId, "pocketbase-record-id");
   assert.equal(updatedRecord.room_id, "1206");
-  assert.equal(updatedRecord.meter_id, "meter-new");
+  assert.equal(updatedRecord.meter_number, "meter-new");
   assert.equal(updatedRecord.unit_type, "1BR");
 });
 

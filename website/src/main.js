@@ -10,6 +10,7 @@ import {
 import { renderElectricityPage } from "./features/electricityPage.js";
 import { renderTusDatabasePage } from "./features/tusDatabasePage.js";
 import {
+  matchesBotGroupSearch,
   normalizeBotSearchText,
   renderBotConnectionDetails,
   renderBotConnectionError,
@@ -19,16 +20,23 @@ import {
   renderBotStatusBadge,
 } from "./features/botPage.js";
 import { renderBotInboxPage } from "./features/botInboxPage.js";
+import { mountChecklistPage } from "./features/checklistPage.js";
+import { renderTokenPublicSection } from "./features/tokenPublicPage.js";
+import { renderPublicNav } from "./features/publicNav.js";
 import { sameBotStatus } from "./features/botStatus.js";
-import { botTicketReportPhotos, botTicketReportRows } from "./features/botTicketReport.js";
+import { nextScheduleOccurrence, parseScheduleStart } from "../bot/shared/bot-schedules.js";
+import { botTicketReportPhotos, botTicketReportRows, isTicketVideoUrl } from "./features/botTicketReport.js";
 import { destroyBotDashboardCharts, renderBotDashboardCharts } from "./features/botDashboardCharts.js";
 import { mergeBackendLamps } from "./features/lampState.js";
 import { makeXlsxBlob } from "./features/xlsx.js";
+import { landingImageDataUrl } from "./features/landingImage.js";
+import { bindScheduleZoom, renderScheduleImage } from "./features/scheduleZoom.js";
 import { normalizeProfileId } from "../backend/shared/lamp-catalog.js";
 const STORAGE_KEY = "engineeringTus.state.v1";
 const AUTH_STORAGE_KEY = "engineeringTus.authToken.v1";
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
-const MAX_LANDING_IMAGE_BYTES = 1024 * 1024;
+const MAX_LANDING_TEAM_MEMBERS = 40;
+const MAX_LANDING_JSON_BYTES = 6 * 1024 * 1024;
 // Role merupakan pilihan protokol; katalog lampu aktual dimuat dari backend.
 const roles = ["dimmer", "relay", "lcd"];
 
@@ -56,6 +64,7 @@ const defaultState = {
   logs: [],
   selectedCommandLamp: "",
   selectedMappingLamp: "",
+  dashboardLampFilter: "all",
   mappingDraft: {
     role: "dimmer",
     node: 1,
@@ -102,8 +111,12 @@ const defaultState = {
   },
   electricityQuery: "",
   electricityAdminPage: 1,
+  electricityAdminQuery: "",
   electricityKwhInput: "",
   electricityKwhSorted: false,
+  electricitySearchMode: "room",
+  electricitySearchDrafts: {},
+  electricityKwhValues: {},
   tusTab: "tools",
   tusSheet: "",
   tusQuery: "",
@@ -115,6 +128,7 @@ const defaultState = {
   gateways: [],
   setupRequired: false,
   bot: {
+    tab: "dashboard",
     status: { available: false, state: "UNAVAILABLE", qr: "", phone: "", push_name: "", connected_at: "", last_error: "", last_message_at: "", received_count: 0, module_available: false },
     tickets: [],
     stats: { total: 0, byStatus: {}, byType: {}, byPic: {}, byPriority: {}, todayCreated: 0, todayClosed: 0, open: 0 },
@@ -127,16 +141,38 @@ const defaultState = {
     tokenPurchasePagination: { page: 1, perPage: 10, totalPages: 1, totalItems: 0 },
     tokenPurchaseSummary: { count: 0, totalAmount: 0, monthCount: 0, monthAmount: 0 },
     tokenPurchaseQuery: "",
+    tokenPurchaseDraft: null,
+    tokenPurchaseSaving: false,
+    tokenPurchaseError: "",
+    tokenPurchaseNotice: "",
     tokenBalance: { balance: null, updated_at: "" },
     tokenBalanceDraft: null,
-    tab: "dashboard",
+    tokenAlert: null,
+    tokenAlertLoaded: false,
+    tokenAlertSaving: false,
+    contacts: [],
+    contactsLoaded: false,
+    contactsLoading: false,
+    contactsError: "",
+    contactQuery: "",
+    tokenSenderDraft: null,
+    tokenSenderSaving: false,
     schedules: [],
     scheduleRuns: [],
     scheduleGroups: [],
     scheduleGroupsFetchedAt: 0,
     whatsappGroups: [],
     allowedGroupIds: [],
+    allowedGroupDraft: null,
+    groupQuery: "",
     whatsappGroupsFetchedAt: 0,
+    ticketHistory: null,
+    ticketHistoryError: "",
+    ticketHistoryConfirming: false,
+    ticketHistoryStarting: false,
+    ticketHistoryStartingSlow: false,
+    ticketHistoryDraft: { from: "2026-12-20", to: "2026-12-22" },
+    checklistGroupDraft: null,
     query: "",
     statusFilter: "",
     typeFilter: "",
@@ -153,6 +189,7 @@ const defaultState = {
   botInbox: {
     tickets: [],
     stats: { total: 0, byStatus: {}, byType: {}, open: 0 },
+    pagination: { page: 1, perPage: 50, totalPages: 1, totalItems: 0 },
     type: "",
     status: "",
     query: "",
@@ -160,9 +197,25 @@ const defaultState = {
     error: "",
     updatedAt: "",
   },
+  tokenPublic: {
+    purchases: [],
+    pagination: { page: 1, totalPages: 1, totalItems: 0 },
+    summary: {},
+    balance: {},
+    query: "",
+    page: 1,
+    busy: false,
+    error: "",
+  },
 };
 
 let state = loadState();
+let emailVerificationToken = "";
+if (window.location.hash.startsWith("#verify-email=")) {
+  emailVerificationToken = window.location.hash.slice("#verify-email=".length);
+  window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+  state.view = "login";
+}
 localStorage.removeItem(AUTH_STORAGE_KEY);
 let authToken = sessionStorage.getItem(AUTH_STORAGE_KEY) || "";
 let backendPollTimer = null;
@@ -335,6 +388,7 @@ function normalizeBrokerState(nextState) {
     bot: {
       ...defaultState.bot,
       ...(nextState.bot ?? {}),
+      tab: nextState.bot?.tab || "dashboard",
       ticketPage: Math.max(1, Number(nextState.bot?.ticketPage) || 1),
       tokenPurchasePage: Math.max(1, Number(nextState.bot?.tokenPurchasePage) || 1),
       ticketPagination: {
@@ -362,22 +416,50 @@ function normalizeBrokerState(nextState) {
       ...defaultState.botInbox,
       ...(nextState.botInbox ?? {}),
     },
+    tokenPublic: {
+      ...defaultState.tokenPublic,
+      query: nextState.tokenPublic?.query || "",
+    },
   };
+}
+
+// URL file PocketBase tersimpan dengan host absolut (mis. localhost) sehingga rusak di perangkat lain.
+function relativeAssetUrl(value) {
+  return typeof value === "string" ? value.replace(/^https?:\/\/[^/]+(?=\/pb\/)/, "") : value;
+}
+
+let landingTicketSummary = null;
+let landingSummary = { smarthome: null, token: null };
+
+async function loadTicketSummary() {
+  const previous = JSON.stringify([landingTicketSummary, landingSummary]);
+  try {
+    const result = await apiRequest(`/tickets/summary?t=${Date.now()}`, { auth: false, cache: "no-store" });
+    landingTicketSummary = result.counts || null;
+    landingSummary = { smarthome: result.smarthome || null, token: result.token || null };
+  } catch {
+    landingTicketSummary = null;
+    landingSummary = { smarthome: null, token: null };
+  }
+  if (state.view === "landing" && JSON.stringify([landingTicketSummary, landingSummary]) !== previous) render();
 }
 
 function normalizeLandingContent(content = {}) {
   if (!content || typeof content !== "object") content = {};
-  const slides = Array.isArray(content.slides) ? content.slides : [];
+  const slides = (Array.isArray(content.slides) ? content.slides : [])
+    .map((slide) => ({ ...slide, image: relativeAssetUrl(slide?.image || "") }));
   const handovers = (Array.isArray(content.handovers) ? content.handovers : [])
     .map((item) => ({ time: item?.time || "", title: item?.title || "", text: item?.text || "" }))
     .filter((item) => item.time || item.title || item.text);
-  const team = Array.isArray(content.team) ? content.team : [];
+  const team = (Array.isArray(content.team) ? content.team : [])
+    .map((member) => ({ ...member, image: relativeAssetUrl(member?.image || "") }));
+  const schedule = content.schedule && typeof content.schedule === "object" ? content.schedule : {};
   return {
     ...content,
     slides,
-    schedule: content.schedule && typeof content.schedule === "object" ? content.schedule : {},
+    schedule: { ...schedule, image: relativeAssetUrl(schedule.image || "") },
     handovers,
-    teamImage: content.teamImage || "",
+    teamImage: relativeAssetUrl(content.teamImage || ""),
     team,
   };
 }
@@ -387,8 +469,20 @@ function landingEditorContent(content = null) {
   return {
     ...landing,
     slides: Array.from({ length: 3 }, (_, index) => landing.slides[index] || ({ image: "", title: "", text: "" })),
-    team: Array.from({ length: 3 }, (_, index) => landing.team[index] || ({ role: "", name: "", text: "", image: "", icon: "" })),
   };
+}
+
+function teamAdminCard(member, index) {
+  return `
+    <article class="landing-admin-card" data-team-card>
+      ${member.image ? `<img src="${escapeHtml(member.image)}" alt="${escapeHtml(member.name)}">` : `<div class="landing-admin-empty">${icon(member.icon || "person")}</div>`}
+      <input type="hidden" name="team_${index}_image" value="${escapeHtml(member.image)}">
+      <label class="field-label">Upload Foto<input class="input" type="file" name="team_${index}_image_file" accept="image/*"></label>
+      <label class="field-label">Nama<input class="input" name="team_${index}_name" value="${escapeHtml(member.name)}"></label>
+      <label class="field-label">Jabatan<input class="input" name="team_${index}_role" value="${escapeHtml(member.role)}"></label>
+      <label class="field-label">Keterangan (opsional)<textarea class="input" name="team_${index}_text" rows="2">${escapeHtml(member.text)}</textarea></label>
+      <button class="btn-secondary small" type="button" data-team-remove>${icon("delete")}Hapus kartu</button>
+    </article>`;
 }
 let tusWorkbooks = [];
 let tusLoadError = "";
@@ -470,9 +564,13 @@ function blobToBase64(blob) {
 }
 
 function currentElectricityPlannerItems() {
-  const form = document.querySelector("[data-electricity-kwh-form]");
-  const data = form ? Object.fromEntries(new FormData(form)) : {};
-  state.electricityKwhInput = parseElectricityRoomInput(data.rooms || state.electricityKwhInput || "").join(" ");
+  const form = document.querySelector("[data-electricity-kwh-form]") ||
+    (state.electricitySearchMode === "kwh" ? document.querySelector("[data-electricity-search]") : null);
+  if (form) {
+    const data = new FormData(form);
+    state.electricityKwhInput = parseElectricityRoomInput(data.get("rooms") ?? data.get("query") ?? "").join(" ");
+    state.electricitySearchDrafts.kwh = state.electricityKwhInput;
+  }
   return resolveElectricityKwhDraft();
 }
 
@@ -698,20 +796,34 @@ function isSameLampKey(left, right) {
 function updateLampStatusGrid() {
   const grid = document.querySelector(".status-lamp-grid");
   if (!grid) return;
+  const filter = state.dashboardLampFilter;
+  const boxes = grid.querySelectorAll(".lamp-status-box");
+  let visibleCount = 0;
   state.lamps.forEach((lamp, index) => {
-    const box = grid.querySelectorAll(".lamp-status-box")[index];
+    const box = boxes[index];
     if (!box) return;
     const isActive = lamp.value > 0;
-    // Update active class
-    if (isActive) box.classList.add("active");
-    else box.classList.remove("active");
-    // Update chip text and style
+    box.classList.toggle("active", isActive);
+    box.hidden = filter === "on" ? !isActive : filter === "off" ? isActive : false;
+    if (!box.hidden) visibleCount += 1;
     const chip = box.querySelector(".chip");
     if (chip) {
       chip.textContent = isActive ? "ON" : "OFF";
       chip.className = `chip ${isActive ? "chip-ok" : "chip-neutral"}`;
     }
   });
+  const onCount = state.lamps.filter((lamp) => lamp.value > 0).length;
+  const counts = { all: state.lamps.length, on: onCount, off: state.lamps.length - onCount };
+  const mappingCount = document.querySelector("[data-dashboard-mapping-count]");
+  if (mappingCount) mappingCount.textContent = `${state.lamps.filter((lamp) => lamp.assigned).length} / ${state.lamps.length} terpetakan`;
+  document.querySelectorAll("[data-dashboard-lamp-filter]").forEach((button) => {
+    const key = button.dataset.dashboardLampFilter;
+    button.setAttribute("aria-pressed", String(key === filter));
+    const count = button.querySelector("[data-lamp-filter-count]");
+    if (count) count.textContent = counts[key];
+  });
+  const empty = document.querySelector("[data-dashboard-lamp-empty]");
+  if (empty) empty.hidden = visibleCount > 0;
 }
 
 function applyBackendState(data = {}, options = {}) {
@@ -846,9 +958,10 @@ function isAdmin() {
 
 function humanizeAuthError(message) {
   const text = String(message || "");
-  if (text === "invalid_credentials") return "Email atau password tidak cocok.";
-  if (text === "email_not_verified") return "Email belum diverifikasi. Cek inbox email Anda lalu klik link verifikasi dari engineeringTus.";
-  if (text === "email_verification_sent") return "Email verifikasi sudah dikirim. Cek inbox email Anda lalu klik link verifikasi sebelum login.";
+  if (text === "invalid_credentials") return "Username, email, atau password tidak cocok.";
+  if (text === "email_unverified") return "Email belum diverifikasi. Periksa email atau kirim ulang tautan.";
+  if (text === "email_verification_sent") return "Permintaan verifikasi dikirim. Periksa email Anda sebelum login.";
+  if (text === "account_pending") return "Akun Anda masih menunggu persetujuan admin.";
   if (text === "setup_required") return "Admin pertama belum dibuat. Lengkapi setup terlebih dahulu.";
   if (text === "Failed to fetch") return "Backend API belum terhubung. Jalankan npm run dev:backend lalu coba lagi.";
   if (text.includes("HTTP 404")) return "Endpoint API tidak ditemukan. Pastikan frontend memakai proxy /api ke backend.";
@@ -1376,7 +1489,16 @@ function createBotPageTemplate() {
 
 function updateBotTicketList(current, next) {
   if (!current || !next) return;
-  if (current.contains(document.activeElement)) {
+  const dirtyTicket = [...current.querySelectorAll("[data-bot-ticket-row]")].some((row) => {
+    const status = row.querySelector("[data-bot-ticket-status]");
+    const pic = row.querySelector("[data-bot-ticket-pic]");
+    const note = row.querySelector("[data-bot-ticket-note]");
+    const media = row.querySelector("[data-bot-ticket-media]");
+    return (status && status.value !== row.dataset.botOriginalStatus) ||
+      (pic && pic.value !== pic.defaultValue) || Boolean(note?.value || media?.files?.length) ||
+      Boolean(row.querySelector("[data-bot-ticket-save]:disabled"));
+  });
+  if (current.contains(document.activeElement) || dirtyTicket) {
     botTicketListUpdatePending = true;
     return;
   }
@@ -1458,31 +1580,174 @@ function renderBotPollingFeedback() {
   });
 }
 
+let botInboxRequestId = 0;
+
 async function loadBotInbox(options = {}) {
   const { silent = false } = options;
+  const requestId = ++botInboxRequestId;
   state.botInbox.busy = true;
   if (!silent) render();
   try {
     const params = new URLSearchParams();
     if (state.botInbox.type) params.set("type", state.botInbox.type);
     if (state.botInbox.status) params.set("status", state.botInbox.status);
-    params.set("limit", "500");
+    if (state.botInbox.query) params.set("query", state.botInbox.query);
+    params.set("page", String(state.botInbox.pagination.page));
     params.set("t", String(Date.now()));
     const result = await apiRequest(`/bot/incoming?${params.toString()}`, { auth: false, cache: "no-store" });
-    if (!Array.isArray(result.tickets)) throw new Error("Respons ticket bot dari backend tidak valid.");
+    if (requestId !== botInboxRequestId) return;
+    if (!Array.isArray(result.tickets) || !result.pagination) throw new Error("Respons ticket bot dari backend tidak valid.");
     state.botInbox.tickets = result.tickets;
+    state.botInbox.pagination = result.pagination;
     state.botInbox.stats = result.stats || { total: 0, byStatus: {}, byType: {}, open: 0 };
     state.botInbox.updatedAt = result.updated_at || "";
     state.botInbox.error = "";
   } catch (error) {
+    if (requestId !== botInboxRequestId) return;
     state.botInbox.tickets = [];
     state.botInbox.stats = { total: 0, byStatus: {}, byType: {}, open: 0 };
+    state.botInbox.pagination = { page: 1, perPage: 50, totalPages: 1, totalItems: 0 };
     state.botInbox.updatedAt = "";
     state.botInbox.error = error.message;
   } finally {
-    state.botInbox.busy = false;
-    if (state.view === "bot-inbox") render();
+    if (requestId === botInboxRequestId) {
+      state.botInbox.busy = false;
+      if (state.view === "bot-inbox") render();
+    }
   }
+}
+
+async function loadTokenPublic(options = {}) {
+  const { silent = false } = options;
+  state.tokenPublic.busy = true;
+  if (!silent) render();
+  try {
+    const params = new URLSearchParams({ page: String(state.tokenPublic.page || 1), t: String(Date.now()) });
+    if (state.tokenPublic.query) params.set("query", state.tokenPublic.query);
+    const result = await apiRequest(`/bot/token-public?${params.toString()}`, { auth: false, cache: "no-store" });
+    if (!Array.isArray(result.purchases)) throw new Error("Respons token dari backend tidak valid.");
+    state.tokenPublic.purchases = result.purchases;
+    state.tokenPublic.pagination = result.pagination || { page: 1, totalPages: 1, totalItems: 0 };
+    state.tokenPublic.page = state.tokenPublic.pagination.page || 1;
+    state.tokenPublic.summary = result.summary || {};
+    state.tokenPublic.balance = result.balance || {};
+    state.tokenPublic.error = "";
+  } catch (error) {
+    state.tokenPublic.error = error.message;
+  } finally {
+    state.tokenPublic.busy = false;
+    if (state.view === "electricity") render();
+  }
+}
+
+let ticketHistoryTimer = null;
+let ticketHistoryLoading = false;
+let ticketHistoryFetchSequence = 0;
+
+async function loadTicketHistory({ groups = false } = {}) {
+  if (!isAdmin() || ticketHistoryLoading) return;
+  ticketHistoryLoading = true;
+  const sequence = ++ticketHistoryFetchSequence;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15_000);
+  try {
+    const [history, access] = await Promise.all([
+      apiRequest("/bot/ticket-history", { cache: "no-store", signal: controller.signal }),
+      groups ? apiRequest("/bot/groups", { cache: "no-store", signal: controller.signal }) : Promise.resolve(null),
+    ]);
+    if (sequence !== ticketHistoryFetchSequence) return;
+    if (!history.job || (groups && !Array.isArray(access.groups))) throw new Error("Respons riwayat ticket tidak valid.");
+    state.bot.ticketHistory = history.job;
+    if (access) {
+      state.bot.whatsappGroups = access.groups;
+      state.bot.allowedGroupIds = access.allowed_group_ids || [];
+      state.bot.whatsappGroupsFetchedAt = Date.now();
+    }
+    state.bot.ticketHistoryError = "";
+  } catch (error) {
+    if (sequence === ticketHistoryFetchSequence) {
+      state.bot.ticketHistoryError = error.name === "AbortError"
+        ? "Server belum merespons permintaan status. Muat ulang status sebelum memulai lagi."
+        : error.message;
+    }
+  } finally {
+    clearTimeout(timeout);
+    ticketHistoryLoading = false;
+    if (state.view === "bot" && state.bot.tab === "history") render();
+    if (ticketHistoryTimer) clearTimeout(ticketHistoryTimer);
+    ticketHistoryTimer = null;
+    if (state.view === "bot" && state.bot.tab === "history" && state.bot.ticketHistory?.status === "running") {
+      ticketHistoryTimer = setTimeout(() => loadTicketHistory(), 3000);
+    }
+  }
+}
+
+async function submitTicketHistory(form) {
+  if (!isAdmin() || state.bot.ticketHistoryStarting || state.bot.ticketHistoryConfirming ||
+      state.bot.ticketHistory?.status === "running") return;
+  const values = Object.fromEntries(new FormData(form));
+  state.bot.ticketHistoryDraft = values;
+  state.bot.ticketHistoryError = "";
+  const invalid = form.querySelector(":invalid");
+  if (invalid) {
+    const labels = {
+      from: "tanggal awal", to: "tanggal akhir",
+      source1: "grup sumber 1", source2: "grup sumber 2",
+      source3: "grup sumber 3", report: "grup laporan",
+    };
+    state.bot.ticketHistoryError = `Isi ${labels[invalid.name] || "semua kolom"} dengan benar sebelum melanjutkan.`;
+    render();
+    return;
+  }
+  if (values.from > values.to) {
+    state.bot.ticketHistoryError = "Tanggal awal tidak boleh setelah tanggal akhir.";
+    render();
+    return;
+  }
+  if (new Set([values.source1, values.source2, values.source3, values.report]).size !== 4) {
+    state.bot.ticketHistoryError = "Pilih tiga grup sumber dan satu grup laporan yang berbeda.";
+    render();
+    return;
+  }
+  state.bot.ticketHistoryConfirming = true;
+  render();
+}
+
+async function startTicketHistory() {
+  if (!isAdmin() || !state.bot.ticketHistoryConfirming || state.bot.ticketHistoryStarting) return;
+  const values = state.bot.ticketHistoryDraft;
+  state.bot.ticketHistoryConfirming = false;
+  state.bot.ticketHistoryStarting = true;
+  state.bot.ticketHistoryStartingSlow = false;
+  state.bot.ticketHistoryError = "";
+  ticketHistoryFetchSequence += 1;
+  const slowTimer = setTimeout(() => {
+    if (!state.bot.ticketHistoryStarting) return;
+    state.bot.ticketHistoryStartingSlow = true;
+    if (state.view === "bot" && state.bot.tab === "history") render();
+  }, 15_000);
+  render();
+  try {
+    const result = await apiRequest("/bot/ticket-history", {
+      method: "POST",
+      body: JSON.stringify({
+        from: values.from,
+        to: values.to,
+        source_group_ids: [values.source1, values.source2, values.source3],
+        report_group_id: values.report,
+      }),
+    });
+    if (!result.job) throw new Error("Respons pemulihan ticket tidak valid.");
+    state.bot.ticketHistory = result.job;
+  } catch (error) {
+    state.bot.ticketHistoryError = `${error.message}. Status proses mungkin belum pasti; muat status sebelum mencoba lagi.`;
+  } finally {
+    clearTimeout(slowTimer);
+    state.bot.ticketHistoryStarting = false;
+    state.bot.ticketHistoryStartingSlow = false;
+  }
+  if (state.view === "bot" && state.bot.tab === "history") render();
+  if (state.bot.ticketHistory?.status === "running") loadTicketHistory();
 }
 
 async function loadBotData(options = {}) {
@@ -1516,7 +1781,7 @@ async function loadBotData(options = {}) {
   const loadTokenPurchases = isAdmin() && (state.bot.tab === "tokens" || loadDashboardOverview);
   const loadStats = state.bot.tab === "dashboard";
   const loadSchedules = isAdmin() && (state.bot.tab === "schedules" || loadDashboardOverview);
-  const loadManagedGroups = isAdmin() && (state.bot.tab === "groups" || loadDashboardOverview) &&
+  const loadManagedGroups = isAdmin() && (state.bot.tab === "groups" || state.bot.tab === "tokens" || loadDashboardOverview) &&
     Date.now() - Number(state.bot.whatsappGroupsFetchedAt || 0) > 5 * 60 * 1000;
   const loadScheduleGroups =
     loadSchedules &&
@@ -1675,6 +1940,7 @@ async function loadBotData(options = {}) {
       errors.push("Respons data pembelian token dari backend tidak valid.");
     }
     state.bot.error = errors.join(" · ");
+    loadBotTokenAlert();
   } finally {
     state.bot.busy = false;
     const dataChanged = !silent || previousData !== JSON.stringify({
@@ -1734,6 +2000,18 @@ async function downloadBotTicketsExcel(button) {
     const images = [];
     for (const [index, photo] of reportPhotos.entries()) {
       button.textContent = `Memuat foto ${index + 1}/${reportPhotos.length}...`;
+      if (isTicketVideoUrl(photo.url)) {
+        photoRows.push([
+          photo.ticketId,
+          `${photo.kind} (video)`,
+          photo.note,
+          photo.author,
+          photo.createdAt,
+          new URL(photo.url, window.location.origin).href,
+          "Video - buka link",
+        ]);
+        continue;
+      }
       const bytes = await fetchTicketReportPhoto(photo.ticketId, photo.url);
       const row = photoRows.length + 1;
       photoRows.push([
@@ -1800,28 +2078,63 @@ async function downloadBotTokenPurchasesExcel(button) {
       cache: "no-store",
     });
     if (!Array.isArray(result.purchases)) throw new Error("Respons laporan pembelian token tidak valid.");
+    const purchases = [...result.purchases].sort(
+      (a, b) => new Date(a.created_at || 0) - new Date(b.created_at || 0),
+    );
+    const costOf = (purchase) => (Number(purchase.amount) || 0) + (Number(purchase.admin_fee) || 0);
+    const currentBalance = Number(state.bot.tokenBalance?.balance);
+    // Saldo per transaksi = saldo sekarang + pengeluaran setelahnya; hanya akurat bila semua transaksi diekspor.
+    const canComputeBalance = !query && Number.isFinite(currentBalance);
+    let laterSpending = 0;
+    const balanceAfter = new Array(purchases.length).fill("");
+    if (canComputeBalance) {
+      for (let index = purchases.length - 1; index >= 0; index -= 1) {
+        balanceAfter[index] = currentBalance + laterSpending;
+        laterSpending += costOf(purchases[index]);
+      }
+    }
     const rows = [
-      ["Tanggal", "Ruangan", "Nominal (Rp)", "Nominal dari WhatsApp", "Keperluan", "Foto bukti", "Pengirim", "No. HP", "Grup"],
-      ...result.purchases.map((purchase) => {
-        const date = new Date(purchase.created_at || "");
-        const timestamp = Number.isNaN(date.getTime())
-          ? (purchase.created_at || "")
-          : date.toLocaleString("id-ID", { timeZone: "Asia/Makassar" });
-        return [
-          timestamp,
-          purchase.room_name || "",
-          Number(purchase.amount) || 0,
-          purchase.amount_raw || "",
-          purchase.purpose || "",
-          purchase.photo_url || "",
-          purchase.sender || "",
-          purchase.sender_phone || "",
-          purchase.group_name || "",
-        ];
-      }),
+      ["Tanggal", "Ruangan", "Nominal (Rp)", "Biaya admin (Rp)", "Pengeluaran (Rp)", "Saldo setelah transaksi (Rp)", "Keperluan", "Foto bukti", "Pengirim", "No. HP", "Grup"],
     ];
-    const blob = makeXlsxBlob(rows, [24, 24, 18, 24, 48, 55, 24, 20, 32], {
+    const images = [];
+    for (const [index, purchase] of purchases.entries()) {
+      const date = new Date(purchase.created_at || "");
+      const timestamp = Number.isNaN(date.getTime())
+        ? (purchase.created_at || "")
+        : date.toLocaleString("id-ID", { timeZone: "Asia/Makassar" });
+      rows.push([
+        timestamp,
+        purchase.room_name || "",
+        Number(purchase.amount) || 0,
+        Number(purchase.admin_fee) || 0,
+        costOf(purchase),
+        balanceAfter[index],
+        purchase.purpose || "",
+        purchase.photo_url ? "" : "-",
+        purchase.sender || "",
+        purchase.sender_phone || "",
+        purchase.group_name || "",
+      ]);
+      if (purchase.photo_url) {
+        button.textContent = `Memuat foto ${index + 1}/${purchases.length}...`;
+        const photoParams = new URLSearchParams({ id: purchase.id });
+        const photoResponse = await fetch(`${API_BASE_URL}/api/bot/token-purchases/photo?${photoParams}`, {
+          headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+        });
+        if (!photoResponse.ok) throw new Error(`Foto bukti transaksi ${purchase.room_name || index + 1} gagal dimuat (HTTP ${photoResponse.status}).`);
+        const bytes = await reportImageFromBlob(await photoResponse.blob(), `transaksi ${purchase.room_name || index + 1}`);
+        images.push({ ...bytes, row: rows.length, column: 7, description: `Bukti ${purchase.room_name || ""}` });
+      }
+    }
+    const totalSpending = purchases.reduce((sum, purchase) => sum + costOf(purchase), 0);
+    rows.push(
+      [],
+      ["Total pengeluaran", "", "", "", totalSpending],
+      ["Sisa saldo saat ini", "", "", "", "", Number.isFinite(currentBalance) ? currentBalance : ""],
+    );
+    const blob = makeXlsxBlob(rows, [24, 24, 16, 16, 18, 24, 40, 24, 24, 20, 32], {
       sheetName: "Pembelian Token",
+      images,
     });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -1843,6 +2156,47 @@ async function downloadBotTokenPurchasesExcel(button) {
   }
 }
 
+async function downloadBotTokenPurchasesPdf(button) {
+  if (!button || button.disabled) return;
+  const label = button.innerHTML;
+  button.disabled = true;
+  button.textContent = "Menyiapkan PDF...";
+  try {
+    const params = new URLSearchParams();
+    const query = String(state.bot.tokenPurchaseQuery || "").trim();
+    if (query) params.set("query", query);
+    const result = await apiRequest(`/bot/token-purchases/export${params.toString() ? `?${params}` : ""}`, { cache: "no-store" });
+    if (!Array.isArray(result.purchases)) throw new Error("Respons laporan token tidak valid.");
+    const { createTokenPurchasesPdf } = await import("./features/tokenPdf.js");
+    const bytes = await createTokenPurchasesPdf(result.purchases, async (purchase) => {
+      button.textContent = `Memuat bukti ${purchase.room_name || ""}...`;
+      const photoParams = new URLSearchParams({ id: purchase.id });
+      const response = await fetch(`${API_BASE_URL}/api/bot/token-purchases/photo?${photoParams}`, {
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+      });
+      if (!response.ok) throw new Error(`Foto bukti ${purchase.room_name || purchase.id} gagal dimuat (HTTP ${response.status}).`);
+      return response.blob();
+    });
+    const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `laporan-pembelian-token-${localDateStamp()}.pdf`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    addLog("bot", "PDF pembelian token diekspor", `${result.purchases.length} transaksi`);
+  } catch (error) {
+    addLog("bot-error", "Unduh PDF token gagal", error.message);
+    window.alert(`Unduh PDF token gagal: ${error.message}`);
+  } finally {
+    if (button.isConnected) {
+      button.disabled = false;
+      button.innerHTML = label;
+    }
+  }
+}
+
 async function fetchTicketReportPhoto(ticketId, photoUrl) {
   const params = new URLSearchParams({ ticket_id: ticketId, url: photoUrl });
   const response = await fetch(`${API_BASE_URL}/api/bot/tickets/photo?${params}`, {
@@ -1854,6 +2208,10 @@ async function fetchTicketReportPhoto(ticketId, photoUrl) {
   }
 
   const source = await response.blob();
+  return reportImageFromBlob(source, `ticket ${ticketId}`);
+}
+
+async function reportImageFromBlob(source, label) {
   let bitmap;
   try {
     bitmap = await createImageBitmap(source);
@@ -1884,7 +2242,7 @@ async function fetchTicketReportPhoto(ticketId, photoUrl) {
     };
   } catch (error) {
     if (error instanceof Error && error.message.includes("Foto dokumentasi")) throw error;
-    throw new Error(`Foto dokumentasi tidak dapat diproses untuk ticket ${ticketId}.`, { cause: error });
+    throw new Error(`Foto dokumentasi tidak dapat diproses untuk ${label}.`, { cause: error });
   } finally {
     bitmap?.close();
   }
@@ -2115,36 +2473,66 @@ async function deleteSelectedBotTickets() {
 }
 
 async function saveBotTicket(ticketId) {
-  const statusSelect = document.querySelector(`[data-bot-ticket-status="${CSS.escape(ticketId)}"]`);
-  const picInput = document.querySelector(`[data-bot-ticket-pic="${CSS.escape(ticketId)}"]`);
-  if (!statusSelect && !picInput) return;
-  const nextStatus = statusSelect ? statusSelect.value : "";
-  const nextPic = picInput ? picInput.value : "";
-  state.bot.busy = true;
-  state.bot.error = "";
-  state.bot.notice = "";
-  render();
+  const row = document.querySelector(`[data-bot-ticket-row="${CSS.escape(ticketId)}"]`);
+  const statusSelect = row?.querySelector("[data-bot-ticket-status]");
+  const picInput = row?.querySelector("[data-bot-ticket-pic]");
+  const noteInput = row?.querySelector("[data-bot-ticket-note]");
+  const mediaInput = row?.querySelector("[data-bot-ticket-media]");
+  const button = row?.querySelector("[data-bot-ticket-save]");
+  const message = row?.querySelector("[data-bot-ticket-save-message]");
+  if (!statusSelect || !picInput || !noteInput || !mediaInput || !button || !message || button.disabled) return;
+  const files = [...mediaInput.files];
+  const controls = [statusSelect, picInput, noteInput, mediaInput, button];
+  controls.forEach((control) => { control.disabled = true; });
+  message.textContent = "Menyimpan ticket dan memproses dokumentasi...";
   try {
-    if (statusSelect) {
-      await apiRequest(`/bot/tickets/${encodeURIComponent(ticketId)}`, {
-        method: "PATCH",
-        body: JSON.stringify({ status: nextStatus }),
-      });
+    const extensions = {
+      jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif",
+      mp4: "video/mp4", mov: "video/quicktime", "3gp": "video/3gpp",
+      webm: "video/webm", mkv: "video/x-matroska",
+    };
+    const allowed = new Set(Object.values(extensions));
+    if (files.length > 20 || files.reduce((total, file) => total + file.size, 0) > 64 * 1024 * 1024) {
+      throw new Error("Maksimal 20 lampiran dan total 64 MB per penyimpanan.");
     }
-    if (picInput) {
-      await apiRequest(`/bot/tickets/${encodeURIComponent(ticketId)}`, {
-        method: "PATCH",
-        body: JSON.stringify({ pic: nextPic }),
-      });
+    const media = [];
+    let videos = 0;
+    for (const file of files) {
+      const extension = file.name.split(".").pop().toLowerCase();
+      const type = String(file.type || extensions[extension] || "").toLowerCase();
+      if (!allowed.has(type) || !file.size) throw new Error(`Format lampiran ${file.name} tidak didukung.`);
+      if (type.startsWith("image/") && file.size > 8 * 1024 * 1024) {
+        throw new Error(`Foto ${file.name} melebihi 8 MB.`);
+      }
+      if (type.startsWith("video/") && ++videos > 1) {
+        throw new Error("Maksimal satu video setiap penyimpanan.");
+      }
+      media.push({ type, data: await fileToBase64(file) });
     }
-    state.bot.notice = `Ticket ${ticketId} diperbarui.`;
+    await apiRequest("/bot/tickets/dashboard-update", {
+      method: "POST",
+      body: JSON.stringify({
+        ticketId,
+        status: statusSelect.value,
+        expectedStatus: row.dataset.botOriginalStatus,
+        pic: picInput.value,
+        note: noteInput.value,
+        media,
+      }),
+    });
+    row.dataset.botOriginalStatus = statusSelect.value;
+    picInput.defaultValue = picInput.value;
+    noteInput.value = "";
+    mediaInput.value = "";
+    message.textContent = "Ticket berhasil diperbarui.";
     addLog("bot", "Ticket bot diperbarui", ticketId);
-  } catch (error) {
-    state.bot.error = error.message;
-  } finally {
-    state.bot.busy = false;
-    render();
+    button.blur();
+    controls.forEach((control) => { control.disabled = false; });
     await loadBotData({ silent: true });
+  } catch (error) {
+    message.textContent = `${error.message} Periksa riwayat sebelum mencoba lagi jika hasil penyimpanan belum pasti.`;
+  } finally {
+    controls.forEach((control) => { control.disabled = false; });
   }
 }
 
@@ -2270,6 +2658,100 @@ async function submitBotTokenBalance(endpoint, payload, amount, actionLabel) {
   }
 }
 
+function tokenPurchaseDateInput(value) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  return new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Makassar", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).format(date).replace(" ", "T");
+}
+
+function openBotTokenPurchaseForm(purchase = null) {
+  if (!isAdmin() || state.bot.tokenPurchaseSaving) return;
+  const date = tokenPurchaseDateInput(purchase?.created_at || new Date());
+  state.bot.tokenPurchaseDraft = {
+    id: purchase?.id || "",
+    room_name: purchase?.room_name || "",
+    amount: purchase?.amount ?? "",
+    admin_fee: purchase ? (purchase.admin_fee ?? 0) : (state.bot.tokenBalance?.admin_fee ?? 0),
+    purpose: purchase?.purpose || "",
+    date,
+    originalDate: date,
+    hasPhoto: Boolean(purchase?.photo_url),
+    expected: purchase ? {
+      room_name: String(purchase.room_name || ""),
+      amount: Number(purchase.amount),
+      admin_fee: Number(purchase.admin_fee || 0),
+      purpose: String(purchase.purpose || ""),
+      created_at: String(purchase.created_at || ""),
+      photo: String((Array.isArray(purchase.photo) ? purchase.photo[0] : purchase.photo) || ""),
+    } : null,
+    photo: null,
+  };
+  state.bot.error = "";
+  state.bot.notice = "";
+  state.bot.tokenPurchaseError = "";
+  state.bot.tokenPurchaseNotice = "";
+  render();
+  document.querySelector("[data-bot-token-purchase-form]")?.scrollIntoView({ block: "nearest" });
+}
+
+function readBotTokenPurchaseDraft(form) {
+  const draft = state.bot.tokenPurchaseDraft;
+  if (!draft) return;
+  for (const name of ["room_name", "amount", "admin_fee", "purpose", "date"]) {
+    draft[name] = form.elements.namedItem(name)?.value ?? "";
+  }
+}
+
+async function saveBotTokenPurchaseFromForm(form) {
+  if (!isAdmin() || state.bot.tokenPurchaseSaving || !state.bot.tokenPurchaseDraft) return;
+  readBotTokenPurchaseDraft(form);
+  const draft = state.bot.tokenPurchaseDraft;
+  state.bot.tokenPurchaseSaving = true;
+  state.bot.busy = true;
+  state.bot.error = "";
+  state.bot.notice = "";
+  state.bot.tokenPurchaseError = "";
+  state.bot.tokenPurchaseNotice = "";
+  render();
+  try {
+    const body = {
+      room_name: draft.room_name,
+      amount: draft.amount,
+      admin_fee: draft.admin_fee,
+      purpose: draft.purpose,
+    };
+    if (!draft.id || draft.date !== draft.originalDate) {
+      body.created_at = parseScheduleStart(draft.date, "Asia/Makassar").toISOString();
+    }
+    if (draft.id) body.expected = draft.expected;
+    if (draft.photo) {
+      if (!["image/jpeg", "image/png", "image/webp", "image/gif"].includes(draft.photo.type) ||
+          !draft.photo.size || draft.photo.size > 8 * 1024 * 1024) {
+        throw new Error("Foto harus berupa JPEG, PNG, WebP, atau GIF berukuran maksimal 8 MB.");
+      }
+      body.photo = `data:${draft.photo.type};base64,${await fileToBase64(draft.photo)}`;
+    }
+    const path = draft.id ? `/bot/token-purchases?id=${encodeURIComponent(draft.id)}` : "/bot/token-purchases";
+    const result = await apiRequest(path, { method: draft.id ? "PUT" : "POST", body: JSON.stringify(body) });
+    if (!result.purchase?.id) throw new Error("Respons penyimpanan transaksi tidak valid. Periksa riwayat sebelum mencoba lagi.");
+    botTokenPurchaseFetchSequence += 1;
+    state.bot.tokenPurchaseDraft = null;
+    state.bot.notice = draft.id ? "Transaksi token berhasil diperbarui." : "Transaksi token berhasil ditambahkan.";
+    state.bot.tokenPurchaseNotice = state.bot.notice;
+    await loadBotData({ silent: true });
+  } catch (error) {
+    state.bot.error = draft.id ? error.message : `${error.message} Periksa riwayat sebelum mencoba lagi agar transaksi tidak tercatat ganda.`;
+    state.bot.tokenPurchaseError = state.bot.error;
+  } finally {
+    state.bot.tokenPurchaseSaving = false;
+    state.bot.busy = false;
+    render();
+  }
+}
+
 async function saveBotTokenBalanceFromForm(form) {
   const input = form.querySelector('input[name="balance"]');
   const rawBalance = String(input?.value || "").trim();
@@ -2283,6 +2765,113 @@ async function saveBotTokenBalanceFromForm(form) {
   }
   state.bot.tokenBalanceDraft = rawBalance;
   await submitBotTokenBalance("/bot/token-balance", { balance }, balance, "Saldo awal token");
+}
+
+async function loadBotTokenAlert() {
+  if (state.bot.tokenAlertLoaded || !isAdmin()) return;
+  state.bot.tokenAlertLoaded = true;
+  try {
+    const result = await apiRequest("/bot/token-alert", { cache: "no-store" });
+    state.bot.tokenAlert = result.alert;
+  } catch (error) {
+    state.bot.tokenAlertLoaded = false;
+    state.bot.error = error.message;
+  }
+  if (state.view === "bot" && state.bot.tab === "tokens") render();
+}
+
+async function loadBotContacts() {
+  if (state.bot.contactsLoading) return;
+  state.bot.contactsLoading = true;
+  state.bot.contactsError = "";
+  render();
+  try {
+    const result = await apiRequest("/bot/contacts", { cache: "no-store" });
+    state.bot.contacts = Array.isArray(result.contacts) ? result.contacts : [];
+    state.bot.contactsLoaded = true;
+  } catch (error) {
+    state.bot.contactsError = error.message;
+  } finally {
+    state.bot.contactsLoading = false;
+    render();
+  }
+}
+
+async function saveBotTokenSenders() {
+  if (!isAdmin() || state.bot.tokenSenderSaving) return;
+  const allowedSenderIds = state.bot.tokenSenderDraft
+    ?? (Array.isArray(state.bot.settings.allowedTokenSenderIds) ? state.bot.settings.allowedTokenSenderIds : []);
+  state.bot.tokenSenderSaving = true;
+  state.bot.error = "";
+  state.bot.notice = "";
+  render();
+  try {
+    const result = await apiRequest("/bot/token-senders", {
+      method: "PUT",
+      body: JSON.stringify({ allowed_sender_ids: allowedSenderIds }),
+    });
+    if (!Array.isArray(result.settings?.allowedTokenSenderIds)) {
+      throw new Error("Respons kontak admin token tidak valid.");
+    }
+    state.bot.settings = result.settings;
+    state.bot.tokenSenderDraft = null;
+    state.bot.notice = "Kontak admin pembelian token berhasil disimpan.";
+  } catch (error) {
+    state.bot.error = error.message;
+  } finally {
+    state.bot.tokenSenderSaving = false;
+    render();
+  }
+}
+
+async function saveBotTokenAlertFromForm(form) {
+  const alert = state.bot.tokenAlert;
+  if (!alert || state.bot.tokenAlertSaving) return;
+  const threshold = Number(String(form.querySelector('input[name="threshold"]')?.value || "").trim());
+  if (!Number.isSafeInteger(threshold) || threshold < 0) {
+    state.bot.error = "Batas saldo harus berupa bilangan rupiah bulat yang tidak negatif.";
+    render();
+    return;
+  }
+  const enabled = Boolean(form.querySelector('input[name="enabled"]')?.checked);
+  state.bot.tokenAlertSaving = true;
+  state.bot.error = "";
+  state.bot.notice = "";
+  render();
+  try {
+    const result = await apiRequest("/bot/token-alert", {
+      method: "PUT",
+      body: JSON.stringify({ enabled, threshold, recipients: alert.recipients }),
+    });
+    state.bot.tokenAlert = result.alert;
+    state.bot.notice = "Notifikasi saldo berhasil disimpan.";
+    addLog("bot", "Notifikasi saldo token disimpan", `batas Rp${new Intl.NumberFormat("id-ID").format(threshold)}`);
+  } catch (error) {
+    state.bot.error = error.message;
+  } finally {
+    state.bot.tokenAlertSaving = false;
+    render();
+  }
+}
+
+function readBotTokenAlertDraft(form) {
+  const alert = state.bot.tokenAlert;
+  if (!alert || !form) return;
+  alert.enabled = Boolean(form.querySelector('input[name="enabled"]')?.checked);
+  const threshold = Number(form.querySelector('input[name="threshold"]')?.value);
+  if (Number.isSafeInteger(threshold) && threshold >= 0) alert.threshold = threshold;
+}
+
+async function saveBotTokenAdminFeeFromForm(form) {
+  const rawFee = String(form.querySelector('input[name="admin_fee"]')?.value || "").trim();
+  const fee = Number(rawFee);
+  if (!/^\d+$/.test(rawFee) || !Number.isSafeInteger(fee)) {
+    state.bot.error = "Biaya admin harus berupa bilangan rupiah bulat yang tidak negatif.";
+    state.bot.notice = "";
+    render();
+    return;
+  }
+  await submitBotTokenBalance("/bot/token-admin-fee", { admin_fee: fee }, fee, "Biaya admin token");
 }
 
 async function topUpBotTokenBalanceFromForm(form) {
@@ -2331,12 +2920,43 @@ function updateBotScheduleFormVisibility(form) {
   if (weekdays) weekdays.hidden = !showWeekdays;
   if (monthDay) monthDay.hidden = !showMonthDay;
   if (wrapper) wrapper.hidden = !showWeekdays && !showMonthDay;
+  if (showMonthDay) updateBotSchedulePreview(form, frequency);
+}
+
+function updateBotSchedulePreview(form, frequency) {
+  const preview = form.querySelector("[data-bot-schedule-preview]");
+  const startValue = form.querySelector('[name="start_at"]')?.value || "";
+  const dayInput = form.querySelector('[name="day_of_month"]');
+  if (!preview) return;
+  try {
+    const start = parseScheduleStart(startValue, "Asia/Makassar");
+    if (dayInput) dayInput.value = String(Number(startValue.slice(8, 10)));
+    const schedule = {
+      frequency,
+      start_at: start.toISOString(),
+      day_of_month: Number(startValue.slice(8, 10)),
+      month_end: "last-day",
+    };
+    const dates = [];
+    let cursor = new Date(start.getTime() - 1);
+    for (let index = 0; index < 4; index += 1) {
+      const next = nextScheduleOccurrence(schedule, cursor, "Asia/Makassar");
+      dates.push(new Date(next).toLocaleDateString("id-ID", {
+        timeZone: "Asia/Makassar", day: "numeric", month: "long", year: "numeric",
+      }));
+      cursor = new Date(next);
+    }
+    preview.textContent = dates.join(" → ");
+  } catch {
+    preview.textContent = "Pilih tanggal dan waktu mulai.";
+  }
 }
 
 async function saveBotGroupAllowlist(form) {
-  if (!isAdmin()) return;
+  if (!isAdmin() || state.bot.busy) return;
   const allowedGroupIds = [...form.querySelectorAll('[name="allowed_group_ids"]:checked')]
     .map((input) => input.value);
+  state.bot.allowedGroupDraft = allowedGroupIds;
   state.bot.busy = true;
   state.bot.error = "";
   state.bot.notice = "";
@@ -2351,10 +2971,39 @@ async function saveBotGroupAllowlist(form) {
     }
     state.bot.whatsappGroups = result.groups;
     state.bot.allowedGroupIds = result.allowed_group_ids;
+    state.bot.allowedGroupDraft = null;
     state.bot.whatsappGroupsFetchedAt = Date.now();
     state.bot.scheduleGroups = [];
     state.bot.scheduleGroupsFetchedAt = 0;
     state.bot.notice = "Pilihan grup yang diizinkan berhasil disimpan.";
+  } catch (error) {
+    state.bot.error = error.message;
+  } finally {
+    state.bot.busy = false;
+    render();
+  }
+}
+
+async function saveBotChecklistGroups(form) {
+  if (!isAdmin() || state.bot.busy) return;
+  const groupIds = [...form.querySelectorAll('[name="checklist_group_ids"]:checked')]
+    .map((input) => input.value);
+  state.bot.checklistGroupDraft = groupIds;
+  state.bot.busy = true;
+  state.bot.error = "";
+  state.bot.notice = "";
+  render();
+  try {
+    const result = await apiRequest("/bot/checklist-reminder-groups", {
+      method: "PUT",
+      body: JSON.stringify({ group_ids: groupIds }),
+    });
+    if (!Array.isArray(result.settings?.checklistReminderGroupIds)) {
+      throw new Error("Respons grup pengingat checklist tidak valid.");
+    }
+    state.bot.settings = result.settings;
+    state.bot.checklistGroupDraft = null;
+    state.bot.notice = "Grup pengingat checklist berhasil disimpan.";
   } catch (error) {
     state.bot.error = error.message;
   } finally {
@@ -2486,6 +3135,7 @@ function startBotPolling() {
   stopBotPolling();
   loadBotStatus();
   startBotEventStream();
+  if (state.bot.tab === "history") loadTicketHistory({ groups: true });
   botPollTimer = setInterval(() => {
     if (state.view !== "bot") return;
     loadBotStatus();
@@ -2601,6 +3251,58 @@ async function loadTusDatabase() {
   }
 }
 
+let materials = [];
+let materialLoadError = "";
+let materialQuery = "";
+let materialEdit = "";
+let materialFormError = "";
+
+async function loadMaterials() {
+  try {
+    const result = await apiRequest(`/materials?t=${Date.now()}`, { auth: false, cache: "no-store" });
+    if (!Array.isArray(result.materials)) throw new Error("Respons data material dari backend tidak valid.");
+    materials = result.materials;
+    materialLoadError = "";
+  } catch (error) {
+    materialLoadError = error.message;
+    addLog("material-error", "Gagal memuat data material", error.message);
+  }
+  if (["tus-database", "tus-admin"].includes(state.view) && state.tusTab === "material") render();
+}
+
+async function saveMaterialFromForm(form) {
+  if (!isAdmin()) return;
+  const data = Object.fromEntries(new FormData(form));
+  const itemId = data.item_id;
+  try {
+    await apiRequest(itemId ? `/materials/${encodeURIComponent(itemId)}` : "/materials", {
+      method: itemId ? "PUT" : "POST",
+      body: JSON.stringify({ name: data.name, stock_in: data.stock_in, used: data.used, stock: data.stock }),
+    });
+    addLog("material", itemId ? "Material diperbarui" : "Material ditambahkan", data.name);
+    materialEdit = "";
+    materialFormError = "";
+    await loadMaterials();
+  } catch (error) {
+    materialFormError = error.message;
+  }
+  render();
+}
+
+async function deleteMaterial(itemId) {
+  if (!isAdmin()) return;
+  const item = materials.find((entry) => entry.item_id === itemId);
+  if (!window.confirm(`Hapus material ${itemId}${item ? ` (${item.name})` : ""}?`)) return;
+  try {
+    await apiRequest(`/materials/${encodeURIComponent(itemId)}`, { method: "DELETE" });
+    addLog("material", "Material dihapus", itemId);
+    await loadMaterials();
+  } catch (error) {
+    materialFormError = error.message;
+  }
+  render();
+}
+
 async function saveTusDatabase() {
   if (!isAdmin()) return;
   const result = await apiRequest("/tus-database", {
@@ -2655,53 +3357,63 @@ async function deleteTusRow(rowIndex) {
 
 async function saveLandingContentFromForm(form) {
   if (!isAdmin()) return;
-  const data = Object.fromEntries(new FormData(form));
-  const current = landingEditorContent(state.landingContent);
-  const slides = await Promise.all(current.slides.map(async (slide, index) => {
-    const file = form.elements[`slide_${index}_image_file`]?.files?.[0];
-    return {
-      title: data[`slide_${index}_title`] || slide.title,
-      text: data[`slide_${index}_text`] || slide.text,
-      image: file ? await fileToDataUrl(file) : (data[`slide_${index}_image`] || slide.image),
-    };
-  }));
-  const scheduleFile = form.elements.schedule_image_file?.files?.[0];
-  const teamImageFile = form.elements.team_image_file?.files?.[0];
-  const team = await Promise.all(current.team.map(async (member, index) => {
-    const file = form.elements[`team_${index}_image_file`]?.files?.[0];
-    return {
-      ...member,
-      name: data[`team_${index}_name`] || member.name,
-      text: data[`team_${index}_text`] || member.text,
-      image: file ? await fileToDataUrl(file) : (data[`team_${index}_image`] || member.image),
-    };
-  }));
-  const landing = normalizeLandingContent({
-    slides,
-    schedule: {
-      title: data.schedule_title || current.schedule.title,
-      text: data.schedule_text || current.schedule.text,
-      image: scheduleFile ? await fileToDataUrl(scheduleFile) : (data.schedule_image || current.schedule.image),
-    },
-    handovers: [
-      ...current.handovers.map((item, index) => ({
-      time: data[`handover_${index}_time`] || item.time,
-      title: data[`handover_${index}_title`] || item.title,
-      text: data[`handover_${index}_text`] || item.text,
-      })),
-      {
-        time: data.handover_new_time || "",
-        title: data.handover_new_title || "",
-        text: data.handover_new_text || "",
-      },
-    ].filter((item) => item.time || item.title || item.text),
-    teamImage: teamImageFile ? await fileToDataUrl(teamImageFile) : (data.team_image || current.teamImage),
-    team,
-  });
+  const button = form.querySelector('button[type="submit"]');
+  if (button.disabled) return;
+  const originalLabel = button.innerHTML;
+  button.disabled = true;
+  button.textContent = "Memproses gambar dan menyimpan...";
+  form.inert = true;
   try {
+    const data = Object.fromEntries(new FormData(form));
+    const current = landingEditorContent(state.landingContent);
+    const slides = [];
+    for (const [index, slide] of current.slides.entries()) {
+      const file = form.elements[`slide_${index}_image_file`]?.files?.[0];
+      slides.push({
+        title: data[`slide_${index}_title`] || slide.title,
+        text: data[`slide_${index}_text`] || slide.text,
+        image: file ? await landingImageDataUrl(file, 350 * 1024, 1920) : (data[`slide_${index}_image`] || slide.image),
+      });
+    }
+    const scheduleFile = form.elements.schedule_image_file?.files?.[0];
+    const teamImageFile = form.elements.team_image_file?.files?.[0];
+    const teamIndexes = [...new Set(Array.from(form.elements)
+      .map((el) => /^team_(\d+)_name$/.exec(el.name || "")?.[1])
+      .filter((value) => value !== undefined)
+      .map(Number))].sort((a, b) => a - b);
+    if (teamIndexes.length > MAX_LANDING_TEAM_MEMBERS) {
+      throw new Error(`Maksimal ${MAX_LANDING_TEAM_MEMBERS} kartu Coordination Line.`);
+    }
+    const team = [];
+    for (const index of teamIndexes) {
+      const member = current.team[index] || { role: "", name: "", text: "", image: "", icon: "" };
+      const file = form.elements[`team_${index}_image_file`]?.files?.[0];
+      team.push({
+        ...member,
+        role: data[`team_${index}_role`] ?? member.role,
+        name: data[`team_${index}_name`] ?? member.name,
+        text: data[`team_${index}_text`] ?? member.text,
+        image: file ? await landingImageDataUrl(file, 70 * 1024, 600) : (data[`team_${index}_image`] || member.image),
+      });
+    }
+    const landing = normalizeLandingContent({
+      slides,
+      schedule: {
+        title: data.schedule_title || current.schedule.title,
+        text: data.schedule_text || current.schedule.text,
+        image: scheduleFile ? await landingImageDataUrl(scheduleFile, 350 * 1024, 1920) : (data.schedule_image || current.schedule.image),
+      },
+      handovers: current.handovers,
+      teamImage: teamImageFile ? await landingImageDataUrl(teamImageFile, 350 * 1024, 1920) : (data.team_image || current.teamImage),
+      team,
+    });
+    const body = JSON.stringify(landing);
+    if (new TextEncoder().encode(body).length > MAX_LANDING_JSON_BYTES) {
+      throw new Error("Data terlalu besar untuk disimpan sekaligus. Simpan sebagian gambar terlebih dahulu.");
+    }
     const result = await apiRequest("/landing", {
       method: "POST",
-      body: JSON.stringify(landing),
+      body,
     });
     state.landingContent = normalizeLandingContent(result.landing);
     await loadLandingContent();
@@ -2710,7 +3422,11 @@ async function saveLandingContentFromForm(form) {
     render();
   } catch (error) {
     addLog("landing-error", "Simpan landing gagal", error.message);
-    render();
+    window.alert(`Simpan landing gagal: ${error.message}`);
+  } finally {
+    form.inert = false;
+    button.disabled = false;
+    button.innerHTML = originalLabel;
   }
 }
 
@@ -2886,28 +3602,34 @@ async function saveRoomToPocketBase() {
 }
 
 async function loadRoomsFromPocketBase() {
+  const requestId = ++dbRoomRequestId;
+  dbRoomLoading = true;
+  dbRoomError = "";
+  state.pbStatus = "syncing";
+  if (state.view === "room-database") render();
   try {
-    state.pbStatus = "syncing";
-    dbRoomPage = 1;
-    dbRoomOriginal = [];
-    dbRoomSearchQuery = "";
-
     const dbResult = await apiRequest("/rooms");
     if (!Array.isArray(dbResult.rooms)) throw new Error("Respons database Room dari backend tidak valid.");
+    if (requestId !== dbRoomRequestId) return;
     state.dbRooms = dbResult.rooms.sort((a, b) =>
       String(a.room_name || "").localeCompare(String(b.room_name || ""), undefined, { numeric: true })
     );
     dbRoomLoaded = true;
+    dbRoomPage = Math.min(dbRoomPage, Math.max(1, Math.ceil(filteredDatabaseRooms().length / dbRoomPageSize)));
     state.pbStatus = "synced";
     addLog("backend", `Room database loaded: ${state.dbRooms.length} rooms`);
-    render();
   } catch (error) {
-    state.dbRooms = [];
+    if (requestId !== dbRoomRequestId) return;
     dbRoomLoaded = true;
+    dbRoomError = error.message;
     state.pbStatus = "error";
     state.pbMessage = error.message;
     addLog("error", "Failed to load room database", error.message);
-    render();
+  } finally {
+    if (requestId === dbRoomRequestId) {
+      dbRoomLoading = false;
+      if (state.view === "room-database") render();
+    }
   }
 }
 
@@ -2938,6 +3660,8 @@ function openRoomModal(room = null) {
   const shortInput = document.getElementById("room-short");
   const meterIdInput = document.getElementById("room-meter-id");
   const unitTypeInput = document.getElementById("room-unit-type");
+  const statusInput = document.getElementById("room-smarthome-status");
+  const aesInput = document.getElementById("room-aes-key");
 
   if (room) {
     title.textContent = "Edit Room";
@@ -2946,6 +3670,8 @@ function openRoomModal(room = null) {
     shortInput.value = room.room_short || "";
     meterIdInput.value = room.meter_id || "";
     unitTypeInput.value = String(room.unit_type || "").toUpperCase().replace(/\s+/g, "");
+    statusInput.value = room.smarthome_status || "";
+    aesInput.value = room.aes_key || "";
   } else {
     title.textContent = "Tambah Room";
     originalName.value = "";
@@ -2953,6 +3679,8 @@ function openRoomModal(room = null) {
     shortInput.value = "";
     meterIdInput.value = "";
     unitTypeInput.value = "";
+    statusInput.value = "";
+    aesInput.value = "";
   }
 
   modal.classList.remove("hidden");
@@ -2976,6 +3704,8 @@ async function saveRoomFromModal() {
   const roomShort = document.getElementById("room-short").value.trim();
   const meterId = document.getElementById("room-meter-id").value.trim();
   const unitType = document.getElementById("room-unit-type").value;
+  const smarthomeStatus = document.getElementById("room-smarthome-status").value;
+  const aesKey = document.getElementById("room-aes-key").value.trim();
 
   if (!roomName) {
     addLog("error", "Nama room wajib diisi");
@@ -2983,14 +3713,15 @@ async function saveRoomFromModal() {
     return;
   }
 
-  // For new room, AES is auto-generated
-  // For update, AES key is optional (leave empty to keep existing)
+  // New room: empty AES key is auto-generated. Update: empty AES key keeps the existing one.
   const payload = {
     room_name: roomName,
     room_short: roomShort,
     meter_id: meterId,
     unit_type: unitType,
+    smarthome_status: smarthomeStatus,
   };
+  if (originalName && aesKey) payload.aes_key = aesKey;
 
   try {
     let url = "/rooms";
@@ -3089,6 +3820,8 @@ async function saveElectricityFromForm(form) {
         ats_location: data.ats_location,
         remaining_kwh: data.remaining_kwh,
         condition: data.condition,
+        unit_type: data.unit_type,
+        floor: data.floor,
       }),
     }));
     addLog("electricity", "Data electricity disimpan", `${data.room_name} / ${data.denah_room_name}`);
@@ -3120,6 +3853,7 @@ async function saveElectricityKwhPlanner() {
   }
   try {
     await persistElectricityKwhRows(items, values, new Date());
+    state.electricityKwhValues = {};
     state.electricityKwhSorted = true;
     addLog("electricity", "Pendataan KWH disimpan", `${items.length} room`);
     await loadElectricityRooms();
@@ -3187,6 +3921,7 @@ async function generateElectricityKwhExcel() {
       const items = currentElectricityPlannerItems().filter((item) => item.room);
       await persistElectricityKwhRows(items, values, generatedAt);
       report = await saveKwhReportFile(blob, dateStamp);
+      state.electricityKwhValues = {};
     }
     const link = document.createElement("a");
     link.download = report?.file || `pendataan-kwh-${dateStamp}.xlsx`;
@@ -3209,18 +3944,6 @@ function fileToBase64(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || "").split(",").pop() || "");
-    reader.onerror = () => reject(reader.error || new Error("Gagal membaca file"));
-    reader.readAsDataURL(file);
-  });
-}
-
-function fileToDataUrl(file) {
-  if (file.size > MAX_LANDING_IMAGE_BYTES) {
-    throw new Error("Ukuran gambar landing maksimal 1 MB. Kompres gambar terlebih dahulu.");
-  }
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ""));
     reader.onerror = () => reject(reader.error || new Error("Gagal membaca file"));
     reader.readAsDataURL(file);
   });
@@ -3416,56 +4139,31 @@ function brandLogo(extraClass = "") {
 
 function renderLanding() {
   const landing = normalizeLandingContent(state.landingContent);
-  const visibleHandovers = landing.handovers.slice(0, 4);
-  const hiddenHandoverCount = Math.max(0, landing.handovers.length - visibleHandovers.length);
-  const dashboardButton = `<button class="btn-primary" data-login>${icon("login")}Login</button>`;
+  const slides = landing.slides.filter((slide) => slide.image);
+  const team = landing.team.filter((member) => member.image || member.name || member.role);
+  const counts = landingTicketSummary;
+  const openCount = counts ? counts.BARU + counts.DIKERJAKAN + counts.MENUNGGU : 0;
+  const doneCount = counts ? counts.SELESAI : 0;
+  const handledTotal = openCount + doneCount;
+  const donePercent = handledTotal ? Math.round((doneCount / handledTotal) * 100) : 0;
+  const year = new Date().getFullYear();
   return `
     <main class="landing-page min-h-screen bg-surface text-on-surface font-body">
-      <nav class="fixed top-0 left-0 w-full z-50 transition-colors duration-300 md:bg-white/95 md:backdrop-blur-md md:border-b md:border-outline-variant">
-        <div class="mx-auto flex h-16 max-w-container-max items-center justify-between px-6 lg:px-10">
-          <button class="brand-wordmark text-white md:text-on-surface" data-view="landing">
-            ${brandLogo()}
-            <span class="hidden md:inline font-bold">engineeringTus</span>
-          </button>
-
-          <div class="hidden md:flex items-center gap-6">
-            <div class="landing-nav-links flex items-center gap-6">
-              <a class="nav-link" href="#home">Home</a>
-              <a class="nav-link" href="#schedule">Jadwal</a>
-              <button class="nav-link" data-view="electricity">Electricity</button>
-              <button class="nav-link" data-view="tus-database">Database</button>
-              <button class="nav-link" data-view="bot-inbox">Data Masuk</button>
-            </div>
-            <button class="btn-primary btn-sm" data-login>${icon("login")}Login</button>
-          </div>
-
-          <div class="md:hidden flex items-center gap-3">
-            <button class="btn-primary btn-sm" data-login>${icon("login")}Login</button>
-            <button class="icon-btn text-white bg-black/20 backdrop-blur-md shadow-sm rounded-full w-10 h-10 flex items-center justify-center" onclick="document.getElementById('landing-mobile-menu').classList.toggle('hidden')" aria-label="Menu">${icon("menu")}</button>
-          </div>
-        </div>
-        <div id="landing-mobile-menu" class="hidden absolute top-full left-0 w-full flex-col gap-1 px-6 pt-2 pb-4 bg-white/95 backdrop-blur-md shadow-lg border-b border-outline-variant md:hidden">
-            <a class="side-link" href="#home">Home</a>
-            <a class="side-link" href="#schedule">Jadwal</a>
-            <button class="side-link" data-view="electricity">Electricity</button>
-            <button class="side-link" data-view="tus-database">Database</button>
-            <button class="side-link" data-view="bot-inbox">Data Masuk</button>
-            <div class="mt-4">${dashboardButton}</div>
-        </div>
-      </nav>
+      ${renderPublicNav({ active: "landing", ui: { brandLogo, icon } })}
 
       <!-- Hero Slider Section -->
       <section id="home" class="landing-hero">
         <div class="landing-slider" aria-hidden="true">
-          ${landing.slides.map((slide, index) => `<img class="landing-slide landing-slide-${index + 1}" src="${escapeHtml(slide.image)}" alt="">`).join("")}
+          ${slides.map((slide, index) => `<img class="landing-slide landing-slide-${index + 1}" src="${escapeHtml(slide.image)}" alt="" onerror="this.remove()">`).join("")}
         </div>
         <div class="landing-hero-copy">
+          <p class="landing-hero-kicker">Operasional Engineering</p>
           <h1>engineeringTus</h1>
           <p>Portal kerja untuk tim engineering dalam monitoring dan koordinasi operasional.</p>
           <a class="btn-secondary" href="#schedule">${icon("event_note")}Lihat Jadwal</a>
         </div>
         <div class="landing-slide-dots">
-          ${landing.slides.map((_, index) => `<span class="dot" data-slide="${index}"></span>`).join("")}
+          ${slides.map((_, index) => `<span class="dot" data-slide="${index}"></span>`).join("")}
         </div>
       </section>
       ${state.landingLoadError
@@ -3478,35 +4176,123 @@ function renderLanding() {
       <section id="schedule" class="landing-section landing-schedule">
         <div class="landing-section-head">
           <p class="label">Jadwal Operasional</p>
-          <h2>${escapeHtml(landing.schedule.title)}</h2>
-          <p>${escapeHtml(landing.schedule.text)}</p>
+          <h2>${escapeHtml(landing.schedule.title || "Jadwal Engineering")}</h2>
+          ${landing.schedule.text ? `<p>${escapeHtml(landing.schedule.text)}</p>` : ""}
         </div>
-        ${landing.schedule.image ? `<img class="schedule-image" src="${escapeHtml(landing.schedule.image)}" alt="Jadwal">` : ""}
+        ${renderScheduleImage({ image: landing.schedule.image, title: landing.schedule.title || "Jadwal Engineering", escapeHtml, icon })}
       </section>
 
-      <!-- Overhandle / Handover Section -->
-      <section id="overhandle" class="landing-section landing-overhandle">
+      <!-- Ringkasan: tiket, smarthome, token -->
+      <section id="overhandle" class="landing-section landing-summary">
         <div class="landing-section-head">
-          <p class="label">Overhandle / Handover</p>
-          <h2>Informasi shift dan handover</h2>
+          <p class="label">Overhandle</p>
+          <h2>Ringkasan operasional</h2>
         </div>
-        <div class="handover-list clean">
-          ${visibleHandovers.map(({ time, title, text }) => `
-            <article class="handover-item">
-              <time>${escapeHtml(time)}</time>
-              <div>
-                <h3>${escapeHtml(title)}</h3>
-                <p>${escapeHtml(text)}</p>
+        <div class="summary-grid">
+          <article class="summary-panel">
+            <h3>${icon("confirmation_number")}Tiket</h3>
+            ${counts ? `
+            <div class="summary-stats cols-2">
+              <div class="stat stat-ok"><strong>${openCount}</strong><small>Belum selesai</small></div>
+              <div class="stat"><strong>${doneCount}</strong><small>Selesai</small></div>
+            </div>
+            <div class="recap-bar" role="img" aria-label="${donePercent}% tiket selesai"><span style="width:${donePercent}%"></span></div>
+            <p class="summary-note">${counts.BARU} baru &middot; ${counts.DIKERJAKAN} dikerjakan &middot; ${counts.MENUNGGU} menunggu &middot; ${donePercent}% selesai</p>` : `<p class="summary-note">Data belum tersedia.</p>`}
+          </article>
+          <article class="summary-panel">
+            <h3>${icon("home_iot_device")}Smarthome</h3>
+            ${landingSummary.smarthome ? `
+            <div class="summary-stats">
+              <div class="stat stat-ok"><strong>${landingSummary.smarthome.installed}</strong><small>Terinstall</small></div>
+              <div class="stat"><strong>${landingSummary.smarthome.old}</strong><small>Sistem lama</small></div>
+              <div class="stat"><strong>${landingSummary.smarthome.notInstalled}</strong><small>Belum</small></div>
+            </div>
+            <p class="summary-note">Total ${landingSummary.smarthome.total} room</p>` : `<p class="summary-note">Data belum tersedia.</p>`}
+          </article>
+          <article class="summary-panel">
+            <h3>${icon("bolt")}Token Listrik</h3>
+            ${landingSummary.token ? (() => {
+              const { summary = {}, balance = {} } = landingSummary.token;
+              const rupiah = (value) => `Rp${new Intl.NumberFormat("id-ID", { maximumFractionDigits: 0 }).format(Math.round(Number(value) || 0))}`;
+              const hasBalance = balance.balance !== null && balance.balance !== undefined;
+              return `<div class="summary-stats cols-2">
+                <div class="stat stat-ok"><strong>${hasBalance ? rupiah(balance.balance) : "-"}</strong><small>Sisa saldo</small></div>
+                <div class="stat"><strong>${rupiah(summary.monthAmount)}</strong><small>Keluar bulan ini</small></div>
               </div>
-            </article>
-          `).join("")}
-          ${hiddenHandoverCount ? `<div class="handover-hidden-note">+${hiddenHandoverCount} informasi lain</div>` : ""}
+              <p class="summary-note">${Number(summary.count) || 0} transaksi &middot; <button class="link-btn" type="button" data-view="electricity">Detail listrik</button></p>`;
+            })() : `<p class="summary-note">Data belum tersedia.</p>`}
+          </article>
         </div>
       </section>
+
+      <!-- Kemampuan sistem -->
+      <section id="features" class="landing-section landing-features">
+        <div class="landing-section-head">
+          <p class="label">Kemampuan Sistem</p>
+          <h2>Satu portal untuk operasional engineering</h2>
+          <p>Mengumpulkan pencatatan lapangan, monitoring, dan pelaporan dalam satu tempat.</p>
+        </div>
+        <div class="feature-grid">
+          ${[
+            ["confirmation_number", "Tiket via WhatsApp", "Komplain tamu dicatat lewat #tiket di grup, lengkap dengan foto atau video, nomor tiket, dan status penanganan."],
+            ["fact_check", "Checklist harian", "Pengganti Google Form: isian per shift dengan foto bukti ber-timemark, peringatan otomatis, dan laporan Excel."],
+            ["event_repeat", "Jadwal &amp; pengingat", "Jadwal rutin harian hingga tahunan dengan pengingat WhatsApp dan pelacakan keterlambatan."],
+            ["home_iot_device", "Monitoring smarthome", "Kontrol dan status perangkat smarthome tiap room, termasuk status instalasi sistem baru dan lama."],
+            ["bolt", "Token listrik", "Pencatatan pembelian token, saldo otomatis, peringatan saldo rendah, dan laporan Excel dengan foto bukti."],
+            ["inventory_2", "Material &amp; database", "Stok material, database room, dan data listrik per unit yang bisa dicari dengan cepat."],
+          ].map(([iconName, title, text]) => `
+            <article class="feature-card">
+              <span class="feature-icon">${icon(iconName)}</span>
+              <div><h3>${title}</h3><p>${text}</p></div>
+            </article>`).join("")}
+        </div>
+      </section>
+
+      ${team.length ? `
+      <section id="team" class="landing-section landing-team">
+        <div class="landing-section-head compact-head"><p class="label">Tim</p><h2>Tim Engineering</h2></div>
+        <div class="team-slider">
+          <button class="team-nav prev" type="button" data-team-scroll="-1" aria-label="Sebelumnya">${icon("chevron_left")}</button>
+          <div class="team-rail" data-team-rail>
+            ${team.map((member, index) => `
+              <article class="team-card" ${member.text ? `tabindex="0" aria-describedby="team-detail-${index}"` : ""}>
+                <div class="team-portrait">
+                  ${member.image
+                    ? `<img src="${escapeHtml(member.image)}" alt="${escapeHtml(member.name || "Anggota tim")}" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'team-avatar-empty',textContent:'${escapeHtml((member.name || "?").charAt(0).toUpperCase())}'}))">`
+                    : `<span class="team-avatar-empty">${escapeHtml((member.name || "?").charAt(0).toUpperCase())}</span>`}
+                  ${member.text ? `<span class="team-card-detail" id="team-detail-${index}" role="tooltip">${escapeHtml(member.text)}</span>` : ""}
+                </div>
+                <h3>${escapeHtml(member.name || "-")}</h3>
+                ${member.role ? `<p class="team-role">${escapeHtml(member.role)}</p>` : ""}
+              </article>`).join("")}
+          </div>
+          <button class="team-nav next" type="button" data-team-scroll="1" aria-label="Berikutnya">${icon("chevron_right")}</button>
+        </div>
+      </section>` : ""}
 
       <footer class="landing-footer">
-        <span>engineeringTus</span>
-        <span>Operational visibility for engineering teams.</span>
+        <div class="footer-grid">
+          <div class="footer-brand">
+            <div class="footer-logo">${brandLogo()}<span>engineeringTus</span></div>
+            <p>Portal kerja tim engineering untuk monitoring, pencatatan tiket, checklist, dan koordinasi operasional.</p>
+          </div>
+          <nav class="footer-links" aria-label="Navigasi footer">
+            <h4>Menu</h4>
+            <a href="#home">Beranda</a>
+            <a href="#schedule">Jadwal</a>
+            <a href="#overhandle">Rekap Tiket</a>
+          </nav>
+          <div class="footer-links">
+            <h4>Layanan</h4>
+            <span>Tiket &amp; komplain via WhatsApp</span>
+            <span>Checklist harian</span>
+            <span>Monitoring listrik &amp; token</span>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <span>&copy; ${year} engineeringTus. Seluruh hak dilindungi.</span>
+          <span>Operational visibility for engineering teams.</span>
+        </div>
       </footer>
     </main>
   `;
@@ -3516,11 +4302,118 @@ function renderElectricity() {
   return renderElectricityPage({
     state,
     ui: { brandLogo, chip, escapeHtml, icon },
-    plannerHtml: renderElectricityKwhPlannerV2({ allowSave: false }),
+    plannerHtml: renderElectricityKwhPlannerV2({ allowSave: false, sharedSearch: true }),
   });
 }
 
+function formatMaterialQty(value) {
+  return String(Math.round((Number(value) || 0) * 1000) / 1000);
+}
+
+function renderTusAdminTabs(activeId) {
+  return `
+    <div class="tus-workbook-tabs">
+      ${tusWorkbooks.map((item) => {
+        const count = item.sheets.reduce((sum, sourceSheet) => sum + sourceSheet.rows.length, 0);
+        return `<button class="${activeId === item.id ? "active" : ""}" type="button" data-tus-tab="${item.id}">${icon(item.icon)}<span>${escapeHtml(item.title)}</span><strong>${count}</strong></button>`;
+      }).join("")}
+      <button class="${activeId === "material" ? "active" : ""}" type="button" data-tus-tab="material">${icon("inventory_2")}<span>Material</span><strong>${materials.length}</strong></button>
+    </div>
+  `;
+}
+
+function renderMaterialWorkspace(adminMode = false) {
+  const tokens = materialQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const items = materials.filter((item) => {
+    const text = `${item.item_id} ${item.name}`.toLowerCase();
+    return tokens.every((token) => text.includes(token));
+  });
+  const editing = materialEdit === "new" ? {} : materials.find((item) => item.item_id === materialEdit);
+  const outOfStock = materials.filter((item) => item.stock <= 0).length;
+  return `
+    <section class="tus-workspace">
+      ${adminMode ? renderTusAdminTabs("material") : ""}
+      <form class="tus-search" data-material-search>
+        <label class="field-label">Cari Material
+          <input class="input" name="query" value="${escapeHtml(materialQuery)}" placeholder="Contoh: M012, downlight, kabel, ppr">
+        </label>
+        <button class="btn-primary" type="submit">${icon("search")}Cari</button>
+        <button class="btn-secondary" type="button" data-material-clear>${icon("close")}Reset</button>
+      </form>
+      <div class="tus-section-head">
+        <div>
+          <p class="label">Material Engineering</p>
+          <h2>Stok material &amp; barang</h2>
+        </div>
+        <div class="tus-head-actions">
+          ${chip(`${items.length} dari ${materials.length} item`, items.length ? "ok" : "warn")}
+          ${outOfStock ? chip(`${outOfStock} habis`, "warn") : ""}
+          ${adminMode ? `<button class="btn-secondary" type="button" data-material-edit="new">${icon("add")}Tambah Material</button>` : ""}
+        </div>
+      </div>
+      ${materialLoadError ? `<div class="empty-state">${icon("error")}${escapeHtml(materialLoadError)}</div>` : ""}
+      ${materialFormError ? `<p class="helper-text" style="color:#b3261e">${escapeHtml(materialFormError)}</p>` : ""}
+      ${adminMode && editing ? `
+        <form class="tus-edit-form" data-material-form>
+          <input type="hidden" name="item_id" value="${escapeHtml(editing.item_id || "")}">
+          <div class="tus-edit-grid">
+            <label class="field-label">Nama Material
+              <input class="input" name="name" value="${escapeHtml(editing.name || "")}" required>
+            </label>
+            <label class="field-label">Barang Masuk
+              <input class="input" name="stock_in" inputmode="decimal" value="${editing.item_id ? formatMaterialQty(editing.stock_in) : "0"}">
+            </label>
+            <label class="field-label">Digunakan
+              <input class="input" name="used" inputmode="decimal" value="${editing.item_id ? formatMaterialQty(editing.used) : "0"}">
+            </label>
+            <label class="field-label">Sisa Stok
+              <input class="input" name="stock" inputmode="decimal" value="${editing.item_id ? formatMaterialQty(editing.stock) : ""}" placeholder="Kosong = masuk - digunakan">
+            </label>
+          </div>
+          <p class="helper-text">${editing.item_id ? `ID ${escapeHtml(editing.item_id)}` : "ID dibuat otomatis setelah disimpan."}</p>
+          <div class="form-actions">
+            <button class="btn-primary" type="submit">${icon("save")}Simpan</button>
+            <button class="btn-secondary" type="button" data-material-cancel>${icon("close")}Batal</button>
+          </div>
+        </form>
+      ` : ""}
+      ${items.length ? `
+        <div class="tus-table-wrap">
+          <table class="tus-table">
+            <thead><tr>${adminMode ? "<th>Aksi</th>" : ""}<th>ID</th><th>Nama Material</th><th>Barang Masuk</th><th>Digunakan</th><th>Sisa Stok</th></tr></thead>
+            <tbody>
+              ${items.map((item) => `
+                <tr>
+                  ${adminMode ? `<td class="tus-actions-cell"><button class="icon-btn" type="button" data-material-edit="${escapeHtml(item.item_id)}" aria-label="Edit">${icon("edit")}</button><button class="icon-btn" type="button" data-material-delete="${escapeHtml(item.item_id)}" aria-label="Hapus">${icon("delete")}</button></td>` : ""}
+                  <td>${escapeHtml(item.item_id)}</td>
+                  <td>${escapeHtml(item.name)}</td>
+                  <td>${formatMaterialQty(item.stock_in)}</td>
+                  <td>${formatMaterialQty(item.used)}</td>
+                  <td>${item.stock <= 0 ? chip("Habis", "warn") : `<strong>${formatMaterialQty(item.stock)}</strong>`}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+        <div class="tus-mobile-list">
+          ${items.map((item) => `
+            <article class="tus-mobile-card">
+              ${adminMode ? `<div class="tus-mobile-actions"><button class="btn-secondary" type="button" data-material-edit="${escapeHtml(item.item_id)}">${icon("edit")}Edit</button><button class="btn-secondary" type="button" data-material-delete="${escapeHtml(item.item_id)}">${icon("delete")}Hapus</button></div>` : ""}
+              <div><span>ID</span><strong>${escapeHtml(item.item_id)}</strong></div>
+              <div><span>Nama Material</span><strong>${escapeHtml(item.name)}</strong></div>
+              <div><span>Barang Masuk</span><strong>${formatMaterialQty(item.stock_in)}</strong></div>
+              <div><span>Digunakan</span><strong>${formatMaterialQty(item.used)}</strong></div>
+              <div><span>Sisa Stok</span><strong>${formatMaterialQty(item.stock)}</strong></div>
+            </article>
+          `).join("")}
+        </div>
+      ` : `<div class="empty-state">${icon("search_off")}Material tidak ditemukan.</div>`}
+    </section>
+  `;
+}
+
 function renderTusWorkspace(adminMode = false) {
+  if (state.tusTab === "material") return renderMaterialWorkspace(adminMode);
   const workbook = activeTusWorkbook();
   if (!workbook) {
     return `
@@ -3537,14 +4430,7 @@ function renderTusWorkspace(adminMode = false) {
   const editingRecord = state.tusEditRow === "new" ? {} : (Number.isFinite(editingIndex) ? sheet.rows[editingIndex] : null);
   return `
     <section class="tus-workspace">
-      ${adminMode ? `
-        <div class="tus-workbook-tabs">
-          ${tusWorkbooks.map((item) => {
-            const count = item.sheets.reduce((sum, sourceSheet) => sum + sourceSheet.rows.length, 0);
-            return `<button class="${workbook.id === item.id ? "active" : ""}" type="button" data-tus-tab="${item.id}">${icon(item.icon)}<span>${escapeHtml(item.title)}</span><strong>${count}</strong></button>`;
-          }).join("")}
-        </div>
-      ` : ""}
+      ${adminMode ? renderTusAdminTabs(workbook.id) : ""}
       <form class="tus-search" data-tus-search>
         <label class="field-label">Cari Data
           <input class="input" name="query" value="${escapeHtml(state.tusQuery || "")}" placeholder="Contoh: A101, transformer, kunci, panel">
@@ -3617,7 +4503,9 @@ function renderTusDatabase(options = {}) {
   const adminMode = options.admin === true;
   return renderTusDatabasePage({
     tusWorkbooks,
-    workbook: activeTusWorkbook(),
+    workbook: state.tusTab === "material" ? null : activeTusWorkbook(),
+    materialCount: materials.length,
+    materialActive: state.tusTab === "material",
     renderWorkspace: renderTusWorkspace,
     ui: { brandLogo, escapeHtml, icon },
     adminMode,
@@ -3632,17 +4520,7 @@ function renderTusDatabase(options = {}) {
   const editingRecord = state.tusEditRow === "new" ? {} : (Number.isFinite(editingIndex) ? sheet.rows[editingIndex] : null);
   return `
     <main class="landing-page tus-page min-h-screen bg-surface text-on-surface font-body">
-      <nav class="landing-nav">
-        <div class="mx-auto flex h-16 max-w-container-max items-center justify-between px-6 lg:px-10">
-          <button class="brand-wordmark" data-view="landing">${brandLogo()}<span>engineeringTus</span></button>
-          <div class="landing-nav-links compact-links">
-            <button class="nav-link" data-view="landing">Home</button>
-            <button class="nav-link" data-view="electricity">Electricity</button>
-            <button class="nav-link active" data-view="tus-database">Database TUS</button>
-          </div>
-          <button class="btn-primary" data-login>${icon("login")}Admin Login</button>
-        </div>
-      </nav>
+      ${renderPublicNav({ active: "tus-database", ui: { brandLogo, icon } })}
       <section class="tus-hero">
         <div>
           <p class="label">Technical Unit Support</p>
@@ -3755,20 +4633,23 @@ function renderBotAdmin() {
 
 function renderLogin() {
   return `
-    <main class="grid min-h-screen place-items-center bg-surface px-6 font-body">
-      <section class="w-full max-w-md rounded-lg border border-outline-variant bg-surface-container-lowest p-8">
+    <main class="auth-screen grid min-h-screen place-items-center bg-surface px-6 font-body">
+      <section class="auth-card w-full max-w-md rounded-lg border border-outline-variant bg-surface-container-lowest p-8">
+        <button class="auth-back" type="button" data-view="landing">${icon("arrow_back")}Kembali ke Beranda</button>
         <div class="mb-8">
           ${brandLogo("auth-logo")}
-          <p class="label">Account Access</p>
+          <p class="label">Akses akun</p>
           <h1 class="mt-2 font-display text-3xl font-bold">engineeringTus</h1>
         </div>
         <form data-login-form class="space-y-4">
-          <label class="field-label">Email<input name="email" type="email" class="input" autocomplete="username"></label>
+          <label class="field-label">Username atau email<input name="email" type="text" class="input" autocomplete="username" required></label>
           <label class="field-label">Password<input name="password" type="password" class="input" autocomplete="current-password"></label>
           ${state.authNotice ? `<p class="auth-notice">${escapeHtml(state.authNotice)}</p>` : ""}
           ${state.authError ? `<p class="auth-error">${escapeHtml(state.authError)}</p>` : ""}
           <button class="btn-primary w-full py-3" type="submit">Masuk Dashboard</button>
+          <button class="auth-switch" type="button" data-resend-verification>Kirim ulang email verifikasi</button>
         </form>
+        ${emailVerificationToken ? `<button class="btn-primary w-full py-3" type="button" data-confirm-verification>Verifikasi email</button>` : ""}
         <button class="auth-switch" type="button" data-register-link>Buat akun user baru</button>
       </section>
     </main>
@@ -3777,11 +4658,11 @@ function renderLogin() {
 
 function renderSetup() {
   return `
-    <main class="grid min-h-screen place-items-center bg-surface px-6 font-body">
-      <section class="w-full max-w-md rounded-lg border border-outline-variant bg-surface-container-lowest p-8">
+    <main class="auth-screen grid min-h-screen place-items-center bg-surface px-6 font-body">
+      <section class="auth-card w-full max-w-md rounded-lg border border-outline-variant bg-surface-container-lowest p-8">
         <div class="mb-8">
           ${brandLogo("auth-logo")}
-          <p class="label">First Setup</p>
+          <p class="label">Pengaturan awal</p>
           <h1 class="mt-2 font-display text-3xl font-bold">Buat Admin Pertama</h1>
           <p class="helper-text mt-3">Tidak ada akun bawaan. Buat admin pertama untuk mengelola room, gateway, dan akun user.</p>
         </div>
@@ -3799,17 +4680,19 @@ function renderSetup() {
 
 function renderRegister() {
   return `
-    <main class="grid min-h-screen place-items-center bg-surface px-6 font-body">
-      <section class="w-full max-w-md rounded-lg border border-outline-variant bg-surface-container-lowest p-8">
+    <main class="auth-screen grid min-h-screen place-items-center bg-surface px-6 font-body">
+      <section class="auth-card w-full max-w-md rounded-lg border border-outline-variant bg-surface-container-lowest p-8">
+        <button class="auth-back" type="button" data-view="landing">${icon("arrow_back")}Kembali ke Beranda</button>
         <div class="mb-8">
           ${brandLogo("auth-logo")}
-          <p class="label">User Registration</p>
+          <p class="label">Pendaftaran pengguna</p>
           <h1 class="mt-2 font-display text-3xl font-bold">engineeringTus</h1>
         </div>
         <form data-register-form class="space-y-4">
-          <label class="field-label">Nama<input name="name" type="text" class="input" placeholder="Nama lengkap"></label>
-          <label class="field-label">Email<input name="email" type="email" class="input" placeholder="user@engineeringtus.local"></label>
-          <label class="field-label">Password<input name="password" type="password" class="input" placeholder="Minimal 4 karakter"></label>
+          <label class="field-label">Nama<input name="name" type="text" class="input" placeholder="Nama lengkap" minlength="2" maxlength="100" required></label>
+          <label class="field-label">Username<input name="username" type="text" class="input" placeholder="3–30 huruf, angka, titik, _ atau -" minlength="3" maxlength="30" autocomplete="username" required></label>
+          <label class="field-label">Email<input name="email" type="email" class="input" placeholder="nama@contoh.com" autocomplete="email" required></label>
+          <label class="field-label">Password<input name="password" type="password" class="input" placeholder="Minimal 8 karakter" minlength="8" maxlength="256" autocomplete="new-password" required></label>
           ${state.authNotice ? `<p class="auth-notice">${escapeHtml(state.authNotice)}</p>` : ""}
           ${state.authError ? `<p class="auth-error">${escapeHtml(state.authError)}</p>` : ""}
           <button class="btn-primary w-full py-3" type="submit">Daftar sebagai User</button>
@@ -3825,8 +4708,8 @@ function renderUserForm(user = null) {
   return `
     <form class="account-form" data-user-form="${id}">
       <input type="hidden" name="id" value="${user?.id || ""}">
-      <label class="field-label">Nama<input class="input" name="name" value="${user?.name || ""}" placeholder="Nama akun"></label>
-      <label class="field-label">Email<input class="input" name="email" type="email" value="${user?.email || ""}" placeholder="user@engineeringtus.local"></label>
+      <label class="field-label">Nama<input class="input" name="name" value="${escapeHtml(user?.name || "")}" placeholder="Nama akun"></label>
+      <label class="field-label">Email<input class="input" name="email" type="email" value="${escapeHtml(user?.email || "")}" placeholder="user@engineeringtus.local"></label>
       <label class="field-label">Role
         <select class="input" name="role">
           <option value="user" ${user?.role === "user" ? "selected" : ""}>User biasa</option>
@@ -3873,11 +4756,12 @@ function renderAccounts() {
 }
 
 function renderUserCard(user) {
+  const pending = ["pending", "pending_verification"].includes(user.approval_status);
   return `
     <details class="account-card">
       <summary>
-        <span><strong>${user.name || user.email}</strong><small>${user.email}</small></span>
-        <span class="flex gap-2">${chip(user.role, user.role === "admin" ? "ok" : "neutral")}${chip(user.active === false ? "inactive" : "active", user.active === false ? "warn" : "ok")}</span>
+        <span><strong>${escapeHtml(user.name || user.email)}</strong><small>${escapeHtml(user.email)}</small></span>
+        <span class="flex gap-2">${chip(user.role, user.role === "admin" ? "ok" : "neutral")}${pending ? chip("menunggu verifikasi email", "warn") : chip(user.active === false ? "inactive" : "active", user.active === false ? "warn" : "ok")}</span>
       </summary>
       ${renderUserForm(user)}
     </details>
@@ -3891,6 +4775,8 @@ function renderElectricityAdminForm(item = null) {
       <input type="hidden" name="id" value="${escapeHtml(item ? room.id : "")}">
       <label class="field-label">Nama Room<input class="input" name="room_name" value="${escapeHtml(item ? room.room_name : "")}" placeholder="D107"></label>
       <label class="field-label">Nama Room Denah<input class="input" name="denah_room_name" value="${escapeHtml(item ? room.denah_room_name : "")}" placeholder="1509"></label>
+      <label class="field-label">Tipe Unit<input class="input" name="unit_type" value="${escapeHtml(item ? room.unit_type : "")}" placeholder="1 BR"></label>
+      <label class="field-label">Lantai<input class="input" name="floor" value="${escapeHtml(item ? room.floor : "")}" placeholder="GF"></label>
       <label class="field-label">Nomor Meter<input class="input" name="meter_number" value="${escapeHtml(item ? room.meter_number : "")}" placeholder="86261269285"></label>
       <label class="field-label">Lokasi KWH<input class="input" name="kwh_location" value="${escapeHtml(item ? room.kwh_location : "")}" placeholder="DEPAN 4 ATAS"></label>
       <label class="field-label">Lokasi Panel ATS<input class="input" name="ats_location" value="${escapeHtml(item ? room.ats_location : "")}" placeholder="DEPAN 4 (3)"></label>
@@ -3956,6 +4842,7 @@ function renderElectricityKwhPlanner() {
 
 function renderElectricityKwhPlannerV2(options = {}) {
   const allowSave = options.allowSave === true;
+  const sharedSearch = options.sharedSearch === true;
   const items = resolveElectricityKwhDraft();
   const matched = items.filter((item) => item.room).length;
   return `
@@ -3966,17 +4853,18 @@ function renderElectricityKwhPlannerV2(options = {}) {
           <h2>Urutan Posisi Meter</h2>
         </div>
         <div class="flex flex-wrap justify-end gap-2">
-          <button class="btn-secondary" type="button" data-electricity-kwh-generate>${icon("view_list")}Generate</button>
+          ${sharedSearch ? "" : `<button class="btn-secondary" type="button" data-electricity-kwh-generate>${icon("view_list")}Generate</button>`}
           <button class="btn-primary" type="button" data-electricity-kwh-sort>${icon("sort")}Urutkan</button>
+          <button class="btn-secondary" type="button" data-electricity-kwh-reset>${icon("restart_alt")}Reset draft</button>
         </div>
       </div>
-      <form class="electricity-planner-form" data-electricity-kwh-form>
+      ${sharedSearch ? "" : `<form class="electricity-planner-form" data-electricity-kwh-form>
         <label class="field-label">
           Nama room
           <textarea class="input" name="rooms" rows="4" placeholder="Contoh: A101 A102, B201 D107">${escapeHtml(state.electricityKwhInput || "")}</textarea>
         </label>
         <p class="helper-text">Pisahkan room dengan spasi atau koma. Bisa memakai nama room utama seperti D107 atau nama denah seperti 1509.</p>
-      </form>
+      </form>`}
       <div class="electricity-planner-summary">
         ${chip(`${matched}/${items.length} cocok`, matched === items.length && items.length ? "ok" : "warn")}
         ${chip(state.electricityKwhSorted ? "sudah diurutkan" : "urutan input", "neutral")}
@@ -3991,7 +4879,7 @@ function renderElectricityKwhPlannerV2(options = {}) {
             </div>
             <label class="field-label electricity-kwh-inline">
               Isi KWH
-              <input class="input" data-electricity-kwh-value="${escapeHtml(item.room.id)}" value="${escapeHtml(item.room.remaining_kwh || "")}" placeholder="0.00">
+              <input class="input" data-electricity-kwh-value="${escapeHtml(item.room.id)}" value="${escapeHtml(state.electricityKwhValues[item.room.id] ?? item.room.remaining_kwh ?? "")}" placeholder="0.00">
             </label>
           </article>
         ` : `
@@ -4021,9 +4909,14 @@ function renderElectricityAdmin() {
       "Kelola data electricity room.",
     );
   }
+  const adminQuery = String(state.electricityAdminQuery || "").trim().toLowerCase();
   const rooms = normalizeElectricityRooms(state.electricityRooms)
-    .sort(compareElectricityRooms);
-  const pageSize = 5;
+    .sort(compareElectricityRooms)
+    .filter((room) => !adminQuery || [
+      room.room_name, room.denah_room_name, room.unit_type, room.floor,
+      room.meter_number, room.kwh_location, room.ats_location,
+    ].some((value) => String(value || "").toLowerCase().includes(adminQuery)));
+  const pageSize = 20;
   const totalPages = Math.max(1, Math.ceil(rooms.length / pageSize));
   const currentPage = Math.min(Math.max(Number(state.electricityAdminPage || 1), 1), totalPages);
   state.electricityAdminPage = currentPage;
@@ -4037,6 +4930,11 @@ function renderElectricityAdmin() {
         </div>
         <section class="panel xl:col-span-8">
           <div class="panel-head"><div><p class="label">PocketBase</p><h2>Database Electricity</h2></div><button class="btn-secondary" type="button" data-load-electricity>${icon("refresh")}Refresh</button></div>
+          <form class="flex flex-wrap gap-2 mb-3" data-electricity-admin-search>
+            <input class="input" style="flex:1;min-width:180px" name="query" value="${escapeHtml(state.electricityAdminQuery || "")}" placeholder="Cari room, denah, meter, lokasi KWH...">
+            <button class="btn-primary" type="submit">${icon("search")}Cari</button>
+            ${adminQuery ? `<button class="btn-secondary" type="button" data-electricity-admin-clear>${icon("close")}Reset</button>` : ""}
+          </form>
           <div class="pagination-bar">
             <span>${rooms.length} room · halaman ${currentPage} dari ${totalPages}</span>
             <div class="flex flex-wrap gap-2">
@@ -4050,7 +4948,7 @@ function renderElectricityAdmin() {
                 <summary class="room-db-card-head">
                   <div>
                     <h3>${escapeHtml(room.room_name || "-")}</h3>
-                    <p>Nama room denah: ${escapeHtml(room.denah_room_name || "-")}</p>
+                    <p>Denah: ${escapeHtml(room.denah_room_name || "-")} · ${escapeHtml([room.unit_type, room.floor].filter(Boolean).join(" · ") || "-")} · ${escapeHtml(room.kwh_location || "-")}</p>
                   </div>
                   <div class="flex flex-wrap justify-end gap-2">
                     ${chip(room.remaining_kwh || "-", "ok")}
@@ -4078,62 +4976,18 @@ function renderElectricityAdmin() {
 // Room database pagination state
 let dbRoomPage = 1;
 const dbRoomPageSize = 25;
-let dbRoomOriginal = []; // Store original rooms for search
 let dbRoomSearchQuery = "";
 let dbRoomLoaded = false;
+let dbRoomLoading = false;
+let dbRoomError = "";
+let dbRoomRequestId = 0;
 
-function updateRoomTable() {
-  const admin = isAdmin();
-  const totalPages = Math.ceil(state.dbRooms.length / dbRoomPageSize);
-  const startIdx = (dbRoomPage - 1) * dbRoomPageSize;
-  const paginatedRooms = state.dbRooms.slice(startIdx, startIdx + dbRoomPageSize);
-
-  // Update counter
-  const counter = document.querySelector(".panel-subtle");
-  if (counter) {
-    counter.textContent = `${state.dbRooms.length} rooms (${startIdx + 1}-${Math.min(startIdx + dbRoomPageSize, state.dbRooms.length)})`;
-  }
-
-  // Update table body
-  const tbody = document.querySelector(".room-table tbody");
-  if (tbody) {
-    if (paginatedRooms.length) {
-      tbody.innerHTML = paginatedRooms.map((room, idx) => `
-        <tr>
-          <td>${startIdx + idx + 1}</td>
-          <td class="room-name-cell"><strong>${room.room_name}</strong></td>
-          <td><code>${room.room_short || "-"}</code></td>
-          <td>${renderUnitTypeBadge(room)}</td>
-          <td><code>${room.meter_id || "-"}</code></td>
-          <td><code class="aes-display">${room.aes_key || "-"}</code></td>
-          <td class="action-cell">
-            <button class="icon-btn small" type="button" data-action="copy-aes" data-aes="${room.aes_key || ""}" title="Copy AES">${icon("content_copy")}</button>
-            <button class="icon-btn small" type="button" data-action="regenerate-aes" data-room-name="${room.room_name}" title="Regen AES">${icon("refresh")}</button>
-            ${admin ? `<button class="icon-btn small" type="button" data-action="edit-room" data-room-name="${room.room_name}" data-room-short="${room.room_short || ""}" data-meter-id="${room.meter_id || ""}" data-unit-type="${room.unit_type || ""}" data-aes-key="${room.aes_key || ""}" title="Edit">${icon("edit")}</button>` : ""}
-            ${admin ? `<button class="icon-btn small danger" type="button" data-action="delete-room" data-room-name="${room.room_name}" title="Hapus">${icon("delete")}</button>` : ""}
-          </td>
-        </tr>
-      `).join("");
-    } else {
-      tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">Tidak ada room.</td></tr>`;
-    }
-  }
-
-  // Update pagination
-  const pagination = document.querySelector(".pagination-bar");
-  if (pagination) {
-    if (totalPages > 1) {
-      pagination.innerHTML = `
-        <button class="btn-secondary small" type="button" data-action="dbroom-first" ${dbRoomPage <= 1 ? 'disabled' : ''}>${icon("first_page")}</button>
-        <button class="btn-secondary small" type="button" data-action="dbroom-prev" ${dbRoomPage <= 1 ? 'disabled' : ''}>${icon("chevron_left")}</button>
-        <span class="pagination-text">${dbRoomPage} / ${totalPages}</span>
-        <button class="btn-secondary small" type="button" data-action="dbroom-next" ${dbRoomPage >= totalPages ? 'disabled' : ''}>${icon("chevron_right")}</button>
-        <button class="btn-secondary small" type="button" data-action="dbroom-last" ${dbRoomPage >= totalPages ? 'disabled' : ''}>${icon("last_page")}</button>
-      `;
-    } else {
-      pagination.innerHTML = "";
-    }
-  }
+function filteredDatabaseRooms() {
+  const query = dbRoomSearchQuery.trim().toLowerCase();
+  return state.dbRooms.filter((room) => [
+    room.room_name, room.room_short, room.meter_id, room.unit_type,
+    SMARTHOME_STATUS[room.smarthome_status]?.label,
+  ].some((value) => String(value || "").toLowerCase().includes(query)));
 }
 
 // Badge metadata katalog yang memang tersimpan pada record room.
@@ -4146,11 +5000,35 @@ function renderUnitTypeBadge(room = {}) {
   return `<span class="chip ${tone}" title="${lampCount} lampu / ${groupCount} grup">${escapeHtml(label)}</span>`;
 }
 
+const SMARTHOME_STATUS = {
+  updated: { label: "Sudah Update", tone: "chip-ok" },
+  old: { label: "Sistem Lama", tone: "chip-warn" },
+  none: { label: "Tanpa Smarthome", tone: "chip-neutral" },
+};
+
+function renderSmarthomeStatusBadge(room = {}) {
+  const meta = SMARTHOME_STATUS[room.smarthome_status];
+  return meta ? `<span class="chip ${meta.tone}">${meta.label}</span>` : "-";
+}
+
+function renderSmarthomeStatusSummary(rooms = []) {
+  const count = (status) => rooms.filter((room) => room.smarthome_status === status).length;
+  const unset = rooms.filter((room) => !SMARTHOME_STATUS[room.smarthome_status]).length;
+  return `
+    <div class="flex flex-wrap gap-2 mb-3">
+      ${Object.entries(SMARTHOME_STATUS).map(([status, meta]) => `<span class="chip ${meta.tone}">${meta.label}: ${count(status)}</span>`).join("")}
+      ${unset ? `<span class="chip chip-neutral">Belum diatur: ${unset}</span>` : ""}
+      <span class="chip chip-neutral">Total: ${rooms.length}</span>
+    </div>
+  `;
+}
+
 function renderRoomDatabase() {
   const admin = isAdmin();
-  const totalPages = Math.ceil(state.dbRooms.length / dbRoomPageSize);
+  const filteredRooms = filteredDatabaseRooms();
+  const totalPages = Math.ceil(filteredRooms.length / dbRoomPageSize);
   const startIdx = (dbRoomPage - 1) * dbRoomPageSize;
-  const paginatedRooms = state.dbRooms.slice(startIdx, startIdx + dbRoomPageSize);
+  const paginatedRooms = filteredRooms.slice(startIdx, startIdx + dbRoomPageSize);
 
   // Show loading state if not loaded
   if (!dbRoomLoaded && state.dbRooms.length === 0) {
@@ -4162,15 +5040,15 @@ function renderRoomDatabase() {
             <p class="label">Database</p>
             <h2>Daftar Room</h2>
           </div>
-          <button class="btn-secondary" type="button" data-action="load-rooms">${icon("sync")}Muat Data</button>
+          <button class="btn-secondary" type="button" data-action="load-rooms" ${dbRoomLoading ? "disabled" : ""}>${icon("sync")}Muat Data</button>
         </div>
         <p class="text-muted" style="padding:2rem;text-align:center;">
-          Tekan tombol "Muat Data" untuk memuat database room.
+          Memuat database room...
         </p>
       </section>
       `,
       "Database Room",
-      "Database semua ruangan dengan meter ID dan AES key.",
+      "Database semua ruangan dengan nomor meter dan AES key.",
     );
   }
 
@@ -4181,16 +5059,18 @@ function renderRoomDatabase() {
           <div>
             <p class="label">Database</p>
             <h2>Daftar Room</h2>
-            <p class="panel-subtle">${state.dbRooms.length} rooms (${startIdx + 1}-${Math.min(startIdx + dbRoomPageSize, state.dbRooms.length)})</p>
+            <p class="panel-subtle">${filteredRooms.length} rooms (${filteredRooms.length ? startIdx + 1 : 0}-${Math.min(startIdx + dbRoomPageSize, filteredRooms.length)})</p>
           </div>
           <div class="flex gap-2">
-            ${admin ? `<button class="btn-primary" type="button" data-action="add-room">${icon("add")}Tambah</button>` : ""}
-            <button class="btn-secondary" type="button" data-action="load-rooms">${icon("sync")}Refresh</button>
+            ${admin ? `<button class="btn-primary" type="button" data-action="add-room" ${dbRoomLoading ? "disabled" : ""}>${icon("add")}Tambah</button>` : ""}
+            <button class="btn-secondary" type="button" data-action="load-rooms" ${dbRoomLoading ? "disabled" : ""}>${icon("sync")}${dbRoomLoading ? "Memuat..." : "Refresh"}</button>
           </div>
         </div>
 
+        ${dbRoomError ? `<p role="alert" class="text-red-600">Gagal memuat database room: ${escapeHtml(dbRoomError)}</p>` : ""}
+        ${renderSmarthomeStatusSummary(state.dbRooms)}
         <div class="room-list-toolbar">
-          <input class="input" type="text" id="room-search" placeholder="Cari room..." data-action="room-search" value="${dbRoomSearchQuery}">
+          <input class="input" type="text" id="room-search" placeholder="Cari room..." data-action="room-search" value="${escapeHtml(dbRoomSearchQuery)}">
         </div>
 
         <div class="room-table-container">
@@ -4201,7 +5081,8 @@ function renderRoomDatabase() {
                 <th>Room</th>
                 <th>Room Short</th>
                 <th>Tipe Unit</th>
-                <th>Meter ID</th>
+                <th>Status Smarthome</th>
+                <th>Nomor Meter</th>
                 <th>AES Key</th>
                 <th>Aksi</th>
               </tr>
@@ -4212,20 +5093,21 @@ function renderRoomDatabase() {
                   ? paginatedRooms.map((room, idx) => `
                     <tr>
                       <td>${startIdx + idx + 1}</td>
-                      <td class="room-name-cell"><strong>${room.room_name}</strong></td>
-                      <td><code>${room.room_short || "-"}</code></td>
+                      <td class="room-name-cell"><strong>${escapeHtml(room.room_name)}</strong></td>
+                      <td><code>${escapeHtml(room.room_short || "-")}</code></td>
                       <td>${renderUnitTypeBadge(room)}</td>
-                      <td><code>${room.meter_id || "-"}</code></td>
-                      <td><code class="aes-display">${room.aes_key || "-"}</code></td>
+                      <td>${renderSmarthomeStatusBadge(room)}</td>
+                      <td><code>${escapeHtml(room.meter_id || "-")}</code></td>
+                      <td><code class="aes-display">${escapeHtml(room.aes_key || "-")}</code></td>
                       <td class="action-cell">
-                        <button class="icon-btn small" type="button" data-action="copy-aes" data-aes="${room.aes_key || ""}" title="Copy AES">${icon("content_copy")}</button>
-                        <button class="icon-btn small" type="button" data-action="regenerate-aes" data-room-name="${room.room_name}" title="Regen AES">${icon("refresh")}</button>
-                        ${admin ? `<button class="icon-btn small" type="button" data-action="edit-room" data-room-name="${room.room_name}" data-room-short="${room.room_short || ""}" data-meter-id="${room.meter_id || ""}" data-unit-type="${room.unit_type || ""}" data-aes-key="${room.aes_key || ""}" title="Edit">${icon("edit")}</button>` : ""}
-                        ${admin ? `<button class="icon-btn small danger" type="button" data-action="delete-room" data-room-name="${room.room_name}" title="Hapus">${icon("delete")}</button>` : ""}
+                        <button class="icon-btn small" type="button" data-action="copy-aes" data-aes="${escapeHtml(room.aes_key || "")}" title="Copy AES">${icon("content_copy")}</button>
+                        <button class="icon-btn small" type="button" data-action="regenerate-aes" data-room-name="${escapeHtml(room.room_name)}" title="Regen AES" ${dbRoomLoading ? "disabled" : ""}>${icon("refresh")}</button>
+                        ${admin ? `<button class="icon-btn small" type="button" data-action="edit-room" data-room-name="${escapeHtml(room.room_name)}" data-room-short="${escapeHtml(room.room_short || "")}" data-meter-id="${escapeHtml(room.meter_id || "")}" data-unit-type="${escapeHtml(room.unit_type || "")}" data-smarthome-status="${escapeHtml(room.smarthome_status || "")}" data-aes-key="${escapeHtml(room.aes_key || "")}" title="Edit" ${dbRoomLoading ? "disabled" : ""}>${icon("edit")}</button>` : ""}
+                        ${admin ? `<button class="icon-btn small danger" type="button" data-action="delete-room" data-room-name="${escapeHtml(room.room_name)}" title="Hapus" ${dbRoomLoading ? "disabled" : ""}>${icon("delete")}</button>` : ""}
                       </td>
                     </tr>
                   `).join("")
-                  : `<tr><td colspan="7" class="empty-cell">Tidak ada room.</td></tr>`
+                  : `<tr><td colspan="8" class="empty-cell">Tidak ada room.</td></tr>`
               }
             </tbody>
           </table>
@@ -4258,7 +5140,7 @@ function renderRoomDatabase() {
             <label class="field-label">Room Short
               <input class="input" type="text" id="room-short" placeholder="Contoh: 1101">
             </label>
-            <label class="field-label">Meter ID
+            <label class="field-label">Nomor Meter
               <input class="input" type="text" id="room-meter-id" placeholder="Contoh: 86271241761">
             </label>
             <label class="field-label">Tipe Unit
@@ -4267,7 +5149,19 @@ function renderRoomDatabase() {
                 ${["1BR", "2BR", "PENTHOUSE"].map((unitType) => `<option value="${unitType}">${unitType}</option>`).join("")}
               </select>
             </label>
-            <p class="helper-text">AES Key akan di-generate otomatis (32 karakter hex)</p>
+            <label class="field-label">Status Instalasi Smarthome
+              <select class="input" id="room-smarthome-status">
+                <option value="">Belum diatur</option>
+                ${Object.entries(SMARTHOME_STATUS).map(([value, meta]) => `<option value="${value}">${meta.label}</option>`).join("")}
+              </select>
+            </label>
+            <label class="field-label">AES Key
+              <div class="flex gap-2">
+                <input class="input" type="text" id="room-aes-key" maxlength="32" placeholder="32 karakter hex (kosong = otomatis/tetap)" style="flex:1;font-family:monospace">
+                <button class="btn-secondary" type="button" data-action="generate-aes-input">${icon("refresh")}Generate</button>
+              </div>
+            </label>
+            <p class="helper-text">Kosongkan AES Key untuk room baru agar di-generate otomatis, atau untuk edit agar kunci lama tetap dipakai.</p>
             <div class="modal-actions">
               <button class="btn-secondary" type="button" data-action="close-modal">Batal</button>
               <button class="btn-primary" type="submit">Simpan</button>
@@ -4295,7 +5189,7 @@ function renderRoomDatabase() {
       </div>
     `,
     "Database Room",
-    "Database semua ruangan dengan meter ID dan AES key.",
+    "Database semua ruangan dengan nomor meter dan AES key.",
   );
 }
 
@@ -5115,9 +6009,7 @@ function renderOtaUpdate() {
         <div class="panel">
           <div class="panel-head">
             <div class="flex items-center gap-3">
-              <div class="w-10 h-10 rounded-lg bg-amber-100 flex items-center justify-center">
-                <span class="text-xl">⚡</span>
-              </div>
+              <span class="ota-section-icon">${icon("memory")}</span>
               <div>
                 <p class="label">ESP32</p>
                 <h2 class="text-lg">Firmware Update</h2>
@@ -5127,10 +6019,9 @@ function renderOtaUpdate() {
 
           <div class="space-y-4">
             <!-- Gateway LCD Upload -->
-            <div class="bg-gradient-to-br from-amber-50 to-orange-50 rounded-xl p-4 border border-amber-200">
+            <div class="ota-upload-card">
               <div class="flex items-center justify-between mb-3">
                 <div class="flex items-center gap-2">
-                  <span class="w-8 h-8 rounded-full bg-amber-200 flex items-center justify-center text-sm">G</span>
                   <span class="font-semibold text-gray-800">Gateway LCD</span>
                 </div>
                 ${gatewayFw ? `<span class="chip chip-ok">v${gatewayFw.version || '1.0'}</span>` : `<span class="chip chip-neutral text-xs">Belum upload</span>`}
@@ -5156,10 +6047,9 @@ function renderOtaUpdate() {
             </div>
 
             <!-- LCD Pure Upload -->
-            <div class="bg-gradient-to-br from-blue-50 to-indigo-50 rounded-xl p-4 border border-blue-200">
+            <div class="ota-upload-card">
               <div class="flex items-center justify-between mb-3">
                 <div class="flex items-center gap-2">
-                  <span class="w-8 h-8 rounded-full bg-blue-200 flex items-center justify-center text-sm">L</span>
                   <span class="font-semibold text-gray-800">LCD (Pure)</span>
                 </div>
                 ${lcdFw ? `<span class="chip chip-ok">v${lcdFw.version || '1.0'}</span>` : `<span class="chip chip-neutral text-xs">Belum upload</span>`}
@@ -5212,9 +6102,7 @@ function renderOtaUpdate() {
         <div class="panel">
           <div class="panel-head">
             <div class="flex items-center gap-3">
-              <div class="w-10 h-10 rounded-lg bg-purple-100 flex items-center justify-center">
-                <span class="text-xl">📺</span>
-              </div>
+              <span class="ota-section-icon">${icon("monitor")}</span>
               <div>
                 <p class="label">Nextion Display</p>
                 <h2 class="text-lg">TFT Update</h2>
@@ -5224,11 +6112,10 @@ function renderOtaUpdate() {
 
           <div class="space-y-4">
             <!-- Nextion Gateway LCD Upload -->
-            <div class="bg-gradient-to-br from-amber-50 to-orange-50 rounded-xl p-4 border border-amber-200">
+            <div class="ota-upload-card">
               <div class="flex items-center justify-between mb-3">
                 <div class="flex items-center gap-2">
-                  <span class="w-8 h-8 rounded-full bg-amber-200 flex items-center justify-center text-sm">G</span>
-                  <span class="font-semibold text-gray-800">📺 Gateway LCD</span>
+                  <span class="font-semibold text-gray-800">Gateway LCD</span>
                 </div>
                 ${uploadedFirmwares.nextion_gateway ? `<span class="chip chip-ok">v${uploadedFirmwares.nextion_gateway.version || '1.0'}</span>` : `<span class="chip chip-neutral text-xs">Belum upload</span>`}
               </div>
@@ -5255,11 +6142,10 @@ function renderOtaUpdate() {
             </div>
 
             <!-- Nextion Pure LCD Upload -->
-            <div class="bg-gradient-to-br from-blue-50 to-indigo-50 rounded-xl p-4 border border-blue-200">
+            <div class="ota-upload-card">
               <div class="flex items-center justify-between mb-3">
                 <div class="flex items-center gap-2">
-                  <span class="w-8 h-8 rounded-full bg-blue-200 flex items-center justify-center text-sm">P</span>
-                  <span class="font-semibold text-gray-800">📺 Pure LCD</span>
+                  <span class="font-semibold text-gray-800">Pure LCD</span>
                 </div>
                 ${uploadedFirmwares.nextion_pure ? `<span class="chip chip-ok">v${uploadedFirmwares.nextion_pure.version || '1.0'}</span>` : `<span class="chip chip-neutral text-xs">Belum upload</span>`}
               </div>
@@ -5317,40 +6203,31 @@ function renderOtaUpdate() {
       </div>
 
       <!-- Info Section -->
-      <div class="mt-6 grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div class="panel bg-blue-50 border-blue-100 p-4">
-          <div class="flex items-center gap-2 mb-2">
-            <span class="w-6 h-6 rounded-full bg-blue-200 flex items-center justify-center text-xs">⚡</span>
-            <h3 class="font-semibold text-sm text-blue-800">ESP32 OTA</h3>
-          </div>
-          <ul class="text-xs text-blue-700 space-y-1">
+      <section class="panel ota-reference mt-6" aria-label="Informasi firmware">
+        <div>
+          <h3>ESP32 OTA</h3>
+          <ul>
             <li>• File: .bin</li>
             <li>• Target: Gateway LCD / LCD Pure</li>
             <li>• Device harus akses URL firmware</li>
           </ul>
         </div>
-        <div class="panel bg-purple-50 border-purple-100 p-4">
-          <div class="flex items-center gap-2 mb-2">
-            <span class="w-6 h-6 rounded-full bg-purple-200 flex items-center justify-center text-xs">📺</span>
-            <h3 class="font-semibold text-sm text-purple-800">Nextion TFT</h3>
-          </div>
-          <ul class="text-xs text-purple-700 space-y-1">
+        <div>
+          <h3>Nextion TFT</h3>
+          <ul>
             <li>• File: .tft</li>
             <li>• 2 slot: Gateway & Pure</li>
             <li>• Upload via LCD Pure ESP32</li>
           </ul>
         </div>
-        <div class="panel bg-green-50 border-green-100 p-4">
-          <div class="flex items-center gap-2 mb-2">
-            <span class="w-6 h-6 rounded-full bg-green-200 flex items-center justify-center text-xs">💾</span>
-            <h3 class="font-semibold text-sm text-green-800">Storage</h3>
-          </div>
-          <ul class="text-xs text-green-700 space-y-1">
+        <div>
+          <h3>Storage</h3>
+          <ul>
             <li>• Firmware di PocketBase</li>
             <li>• Auto-generate download URL</li>
             <li>• Gunakan IP server (bukan localhost)</li>
           </ul>
-        </div>
+        </section>
       </div>
     `,
     "OTA Update",
@@ -5377,10 +6254,11 @@ function renderShell(content, title, subtitle) {
     ["landing", "home", "Home"],
     ["dashboard", "home_max_dots", "Smart Home"],
     ["room-database", "database", "Database Room"],
-    ["electricity-admin", "bolt", "Electricity DB"],
+    ["checklist", "fact_check", "Checklist Harian"],
+    ...(isAdmin() ? [["electricity-admin", "bolt", "Electricity DB"]] : []),
     ...(isAdmin() ? [["tus-admin", "edit_note", "Edit Database TUS"]] : []),
     ["ota", "system_update_alt", "OTA Update"],
-    ["bot", "smart_toy", "Bot Engineering"],
+    ...(isAdmin() ? [["bot", "smart_toy", "Bot Engineering"]] : []),
     ...(isAdmin() ? [["accounts", "manage_accounts", "Accounts"], ["landing-content", "web_asset", "Landing Content"]] : []),
     ["logs", "receipt_long", "Logs"],
   ];
@@ -5406,7 +6284,7 @@ function renderShell(content, title, subtitle) {
           ${nav
             .map(
               ([view, iconName, label]) => `
-              <button class="side-link ${state.view === view ? "active" : ""}" data-view="${view}">
+              <button class="side-link ${state.view === view ? "active" : ""}" data-view="${view}" ${state.view === view ? 'aria-current="page"' : ""}>
                 ${icon(iconName, state.view === view)}<span>${label}</span>
               </button>`,
             )
@@ -5435,7 +6313,7 @@ function renderShell(content, title, subtitle) {
             </span>
           </button>
           <div class="flex items-center gap-1">
-            <button class="icon-btn" onclick="document.getElementById('mobile-menu').classList.toggle('hidden')" aria-label="Menu">${icon("menu")}</button>
+            <button class="icon-btn" type="button" data-admin-menu-toggle aria-label="Menu navigasi" aria-controls="mobile-menu" aria-expanded="false">${icon("menu")}</button>
             <button class="icon-btn text-error" data-logout aria-label="Logout">${icon("logout")}</button>
           </div>
         </div>
@@ -5443,7 +6321,7 @@ function renderShell(content, title, subtitle) {
           ${nav
             .map(
               ([view, iconName, label]) => `
-              <button class="side-link ${state.view === view ? "active" : ""}" data-view="${view}">
+              <button class="side-link ${state.view === view ? "active" : ""}" data-view="${view}" ${state.view === view ? 'aria-current="page"' : ""}>
                 ${icon(iconName, state.view === view)}<span>${label}</span>
               </button>`,
             )
@@ -5489,59 +6367,60 @@ function getPageTopBar(view, { online, assigned, room, title }) {
 
   switch(view) {
     case "dashboard":
-      // Smart Home page - search input, room name large, uniform buttons, clean heartbeat
       const searchResults = state.rooms.map(r => `
-        <div class="room-search-item px-3 py-2 cursor-pointer hover:bg-gray-100 text-sm ${r.id === room?.id ? 'bg-blue-50' : ''}" data-room-id="${r.id}">
-          <span class="font-medium">${r.room_name}</span>
-          <span class="text-gray-400 text-xs ml-2">${r.room_short || r.room_id || r.room_slug}</span>
-        </div>
+        <button type="button" class="room-search-item px-3 py-2 hover:bg-gray-100 text-sm ${r.id === room?.id ? 'bg-blue-50' : ''}" data-room-id="${escapeHtml(r.id)}">
+          <span class="font-medium">${escapeHtml(r.room_name)}</span>
+          <span class="text-gray-400 text-xs ml-2">${escapeHtml(r.room_short || r.room_id || r.room_slug || "")}</span>
+        </button>
       `).join('');
 
       return `
-        <div class="flex flex-col gap-1 sm:gap-2 lg:gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div class="flex items-center gap-1 sm:gap-2 flex-wrap">
-            <span class="text-base sm:text-lg lg:text-xl font-bold text-gray-800" id="selected-room-name">
-              ${room?.room_short ? `${room.room_short} - ` : ""}${room?.room_name || "Pilih Ruangan"}
-            </span>
-            <div class="relative">
-              <div class="flex items-center gap-1 sm:gap-2 bg-white border border-gray-200 rounded px-2 py-1 sm:px-3 sm:py-1.5">
-                <span class="text-gray-400 text-xs sm:text-sm">${icon("search")}</span>
+        <div class="dashboard-topbar">
+          <div class="dashboard-topbar-room">
+            <div class="dashboard-room-heading">
+              <span class="label">Room aktif</span>
+              <strong id="selected-room-name">${escapeHtml(room?.room_short ? `${room.room_short} - ` : "")}${escapeHtml(room?.room_name || "Pilih Ruangan")}</strong>
+            </div>
+            <div class="relative dashboard-room-search">
+              <div class="dashboard-search-field">
+                <span class="text-gray-400">${icon("search")}</span>
                 <input
                   type="text"
                   id="room-search-input"
-                  class="border-none outline-none bg-transparent w-16 sm:w-24 lg:w-40 text-xs sm:text-sm"
-                  placeholder="Cari..."
+                  aria-label="Cari room"
+                  placeholder="Cari room..."
+                  autocomplete="off"
                 >
               </div>
               <div id="room-search-dropdown" class="absolute top-full left-0 right-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-lg max-h-48 overflow-y-auto z-50 hidden">
                 ${searchResults}
               </div>
             </div>
-            <div class="flex items-center gap-1">
-              <button class="btn-action btn-xs" data-sync>${icon("sync")}<span class="hidden sm:inline">Sync</span></button>
-              ${room ? `<button class="btn-action btn-xs" data-view="settings">${icon("settings")}<span class="hidden sm:inline">Settings</span></button>` : ""}
+            <div class="dashboard-topbar-actions">
+              <button class="btn-action btn-xs" data-sync>${icon("sync")}<span>Sync</span></button>
+              ${room ? `<button class="btn-action btn-xs" data-view="settings">${icon("settings")}<span>Settings</span></button>` : ""}
             </div>
           </div>
-          <div class="flex items-center gap-1 sm:gap-2 text-xs sm:text-sm">
-            <div class="hidden lg:flex items-center gap-1">
-              <span>📡</span>
+          <div class="dashboard-topbar-status">
+            <div class="flex items-center gap-1">
+              ${icon("sensors")}
               <span>Broker</span>
               ${badgeDot}
             </div>
             <div class="hidden xl:flex items-center gap-2">
               <div class="flex items-center gap-1">
-                <span>💡</span>
+                ${icon("lightbulb")}
                 <span class="font-semibold">${online}/${state.lamps.length}</span>
               </div>
               <div class="flex items-center gap-1">
-                <span>🔗</span>
+                ${icon("link")}
                 <span class="font-semibold">${assigned}/${state.lamps.length}</span>
               </div>
             </div>
             ${heartbeatIcon}
             ${room?.aes_key ? `
               <div class="aes-key-display flex items-center gap-1" title="AES Key">
-                <span>🔐</span>
+                ${icon("lock")}
                 <span class="font-mono text-xs text-gray-600 lg:hidden">${escapeHtml(room.aes_key.substring(0, 8))}...</span>
                 <span class="font-mono text-xs text-gray-600 hidden lg:inline">${escapeHtml(room.aes_key)}</span>
               </div>
@@ -5556,7 +6435,7 @@ function getPageTopBar(view, { online, assigned, room, title }) {
         <div class="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
           <div class="flex items-center gap-3">
             <button class="btn-action" data-view="dashboard">${icon("arrow_back")}<span>Back</span></button>
-            <span class="text-xl">⚙️</span>
+            ${icon("settings")}
             <div>
               <h1 class="text-lg font-bold lg:text-xl">Room Settings</h1>
               <p class="text-xs text-gray-500 hidden lg:block">Konfigurasi ${room?.room_name || "room"}</p>
@@ -5577,7 +6456,7 @@ function getPageTopBar(view, { online, assigned, room, title }) {
       return `
         <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div class="flex items-center gap-3">
-            <span class="text-xl">🗄️</span>
+            ${icon("database")}
             <div>
               <h1 class="text-lg font-bold lg:text-xl">Database Room</h1>
               <p class="text-xs text-gray-500 hidden lg:block">${state.dbRooms.length} rooms terdaftar</p>
@@ -5598,7 +6477,7 @@ function getPageTopBar(view, { online, assigned, room, title }) {
       return `
         <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div class="flex items-center gap-3">
-            <span class="text-xl">📦</span>
+            ${icon("system_update_alt")}
             <div>
               <h1 class="text-lg font-bold lg:text-xl">OTA Update</h1>
               <p class="text-xs text-gray-500 hidden lg:block">Update firmware over-the-air</p>
@@ -5616,7 +6495,7 @@ function getPageTopBar(view, { online, assigned, room, title }) {
       return `
         <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div class="flex items-center gap-3">
-            <span class="text-xl">📋</span>
+            ${icon("receipt_long")}
             <div>
               <h1 class="text-lg font-bold lg:text-xl">System Logs</h1>
               <p class="text-xs text-gray-500 hidden lg:block">${state.logs.length} events</p>
@@ -5631,7 +6510,7 @@ function getPageTopBar(view, { online, assigned, room, title }) {
       return `
         <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div class="flex items-center gap-3">
-            <span class="text-xl">⚡</span>
+            ${icon("bolt")}
             <div>
               <h1 class="text-lg font-bold lg:text-xl">Electricity DB</h1>
               <p class="text-xs text-gray-500 hidden lg:block">Kelola data electricity room</p>
@@ -5649,7 +6528,7 @@ function getPageTopBar(view, { online, assigned, room, title }) {
       return `
         <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div class="flex items-center gap-3">
-            <span class="text-xl">👥</span>
+            ${icon("manage_accounts")}
             <div>
               <h1 class="text-lg font-bold lg:text-xl">Accounts</h1>
               <p class="text-xs text-gray-500 hidden lg:block">${state.users.length} users</p>
@@ -5664,7 +6543,7 @@ function getPageTopBar(view, { online, assigned, room, title }) {
       return `
         <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div class="flex items-center gap-3">
-            <span class="text-xl">🌐</span>
+            ${icon("web_asset")}
             <div>
               <h1 class="text-lg font-bold lg:text-xl">Landing Content</h1>
               <p class="text-xs text-gray-500 hidden lg:block">Edit halaman publik</p>
@@ -5679,7 +6558,7 @@ function getPageTopBar(view, { online, assigned, room, title }) {
       return `
         <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div class="flex items-center gap-3">
-            <span class="text-xl">📝</span>
+            ${icon("edit_note")}
             <div>
               <h1 class="text-lg font-bold lg:text-xl">Edit Database TUS</h1>
               <p class="text-xs text-gray-500 hidden lg:block">Kelola data TUS</p>
@@ -5694,7 +6573,7 @@ function getPageTopBar(view, { online, assigned, room, title }) {
       return `
         <div class="flex items-center justify-between">
           <div class="flex items-center gap-3">
-            <span class="text-xl">📱</span>
+            ${icon("dashboard")}
             <span class="text-lg font-bold">${title || "Dashboard"}</span>
           </div>
           <div class="flex items-center gap-3">
@@ -5711,6 +6590,7 @@ function renderDashboard() {
   if (!room) return renderNoRoomState("Smart Home");
   const online = state.lamps.filter((lamp) => lamp.value > 0).length;
   const assigned = state.lamps.filter((lamp) => lamp.assigned).length;
+  const lampFilter = state.dashboardLampFilter;
   const latestAck = Object.values(state.commandAcks ?? {}).sort((a, b) => (b.at ?? 0) - (a.at ?? 0))[0];
   const roomOptions = state.rooms
     .map((item) => `<option value="${item.id}" ${item.id === room.id ? "selected" : ""}>${item.room_name}</option>`)
@@ -5721,17 +6601,14 @@ function renderDashboard() {
 
   return renderShell(
     `
-      <section class="panel mb-4 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <p class="label">WhatsApp</p>
-          <h2>Bot Engineering</h2>
-          <p class="text-sm text-on-surface-variant">Kelola koneksi WhatsApp, pairing QR, dan tiket.</p>
-        </div>
-        <button class="btn-primary btn-sm" data-view="bot">${icon("smart_toy")}Buka Bot Engineering</button>
-      </section>
-      <section class="grid grid-cols-1 gap-4 xl:grid-cols-4">
+      <div class="smart-home-workspace">
+      <section class="smart-home-layout">
         <!-- Live Lamp State + Quick Command in one box -->
-        <div class="panel xl:col-span-3">
+        <div class="panel smart-home-lamps">
+          <div class="panel-head smart-home-section-head">
+            <div><p class="label">Kontrol room</p><h2>Live Lamp State</h2><p class="panel-subtle">Pantau status lampu dan kirim perintah ke room aktif.</p></div>
+            <span class="smart-home-summary" data-dashboard-mapping-count>${assigned} / ${state.lamps.length} terpetakan</span>
+          </div>
           <!-- Quick Command at top -->
           <div class="quick-command-bar">
             <span class="quick-command-label">Quick Command</span>
@@ -5744,46 +6621,53 @@ function renderDashboard() {
                 <input class="range" name="value" type="range" min="0" max="255" value="255">
               </label>
               <div class="quick-buttons">
-                <button class="btn-primary btn-sm" type="button" data-command-lamp-on>${icon("toggle_on")}ON</button>
-                <button class="btn-secondary btn-sm" type="button" data-command-lamp-off>${icon("toggle_off")}OFF</button>
-                <button class="btn-secondary btn-sm" type="button" data-command-lamp-dim>${icon("tune")}Dim</button>
+                <button class="btn-primary btn-sm" type="button" data-command-lamp-on ${state.lamps.length ? "" : "disabled"}>${icon("toggle_on")}ON</button>
+                <button class="btn-secondary btn-sm" type="button" data-command-lamp-off ${state.lamps.length ? "" : "disabled"}>${icon("toggle_off")}OFF</button>
+                <button class="btn-secondary btn-sm" type="button" data-command-lamp-dim ${state.lamps.length ? "" : "disabled"}>${icon("tune")}Dim</button>
               </div>
               ${latestAck ? `<span class="ack-inline">${latestAck.stage} ${latestAck.ok === false ? "✗" : "✓"}</span>` : ""}
             </form>
           </div>
-          <!-- Live Lamp State below -->
-          <div class="panel-head"><div><p class="label">Status Lampu</p><h2>Live Lamp State</h2></div></div>
+          <div class="dashboard-lamp-toolbar">
+            <div><strong>Status lampu</strong><p>Filter berdasarkan kondisi saat ini</p></div>
+            <div class="dashboard-lamp-filters" role="group" aria-label="Filter status lampu">
+              ${[["all", "Semua", state.lamps.length], ["on", "ON", online], ["off", "OFF", state.lamps.length - online]].map(([key, label, count]) => `
+                <button type="button" data-dashboard-lamp-filter="${key}" aria-pressed="${key === lampFilter}">${label} <span data-lamp-filter-count>${count}</span></button>
+              `).join("")}
+            </div>
+          </div>
           <div class="status-lamp-grid">
             ${state.lamps
               .map(
                 (lamp) => `
-                <article class="lamp-status-box ${lamp.value > 0 ? "active" : ""}" title="${lamp.name}">
+                <article class="lamp-status-box ${lamp.value > 0 ? "active" : ""}" title="${escapeHtml(lamp.name)}" ${(lampFilter === "on" && !(lamp.value > 0)) || (lampFilter === "off" && lamp.value > 0) ? "hidden" : ""}>
                   <span class="lamp-dot"></span>
                   <div>
-                    <h3>${lamp.name}</h3>
-                    <p>${groupLabel(lamp.group)}</p>
+                    <h3>${escapeHtml(lamp.name)}</h3>
+                    <p>${escapeHtml(groupLabel(lamp.group))}</p>
                   </div>
                   ${chip(lamp.value > 0 ? "ON" : "OFF", lamp.value > 0 ? "ok" : "neutral")}
                 </article>`,
               )
               .join("")}
           </div>
+          <p class="dashboard-lamp-empty" data-dashboard-lamp-empty hidden>Tidak ada lampu untuk filter ini.</p>
         </div>
 
         <!-- Right column -->
         <div class="right-column-stack">
           <!-- Group Zones -->
           <div class="panel">
-            <div class="panel-head"><div><p class="label">Group Zones</p><h2>Room Zones</h2></div></div>
+            <div class="panel-head"><div><p class="label">Kontrol grup</p><h2>Room Zones</h2><p class="panel-subtle">Nyalakan atau matikan lampu per zona.</p></div></div>
             <div class="space-y-2 text-sm">
               ${activeGroups()
                 .map(
                   (group, id) => `
                   <div class="group-row">
-                    <div><strong>${group}</strong><span class="text-muted text-xs ml-2">${state.lamps.filter((lamp) => lamp.group === id).length}</span></div>
+                    <div><strong>${escapeHtml(group)}</strong><span class="text-muted text-xs ml-2">${state.lamps.filter((lamp) => lamp.group === id).length} lampu</span></div>
                     <div class="flex gap-1">
-                      <button class="icon-btn" data-group-off="${id}">${icon("toggle_off")}</button>
-                      <button class="icon-btn primary" data-group-on="${id}">${icon("toggle_on")}</button>
+                      <button class="icon-btn" data-group-off="${id}" aria-label="Matikan ${escapeHtml(group)}">${icon("toggle_off")}</button>
+                      <button class="icon-btn primary" data-group-on="${id}" aria-label="Nyalakan ${escapeHtml(group)}">${icon("toggle_on")}</button>
                     </div>
                   </div>`,
                 )
@@ -5854,6 +6738,7 @@ function renderDashboard() {
             ${renderMappingSummaryTable(state.lampMappings, state.rooms)}
           </div>
         </section>
+      </div>
       </div>
     `,
     "Smart Home",
@@ -5975,24 +6860,7 @@ function renderLandingContentAdmin() {
         </section>
 
         <section class="panel">
-          <div class="panel-head"><div><p class="label">Overhandle</p><h2>Tambah satu serah terima lapangan</h2><p class="panel-subtle">Landing menampilkan maksimal 8 overhandle pertama; sisanya disembunyikan dari tampilan ringkas.</p></div></div>
-          ${landing.handovers.map((item, index) => `
-            <input type="hidden" name="handover_${index}_time" value="${escapeHtml(item.time)}">
-            <input type="hidden" name="handover_${index}_title" value="${escapeHtml(item.title)}">
-            <input type="hidden" name="handover_${index}_text" value="${escapeHtml(item.text)}">
-          `).join("")}
-          <div class="landing-admin-overhandle">
-            <label class="field-label">Jam<input class="input" name="handover_new_time" placeholder="Contoh: 08:00"></label>
-            <label class="field-label">Judul<input class="input" name="handover_new_title" placeholder="Contoh: Panel D Tower"></label>
-            <label class="field-label">Catatan<textarea class="input" name="handover_new_text" rows="3" placeholder="Catatan overhandle terbaru"></textarea></label>
-          </div>
-          <div class="handover-admin-preview">
-            ${landing.handovers.length ? landing.handovers.map((item) => `<div><strong>${escapeHtml(item.time)} · ${escapeHtml(item.title)}</strong><span>${escapeHtml(item.text)}</span></div>`).join("") : `<p class="helper-text">Belum ada overhandle.</p>`}
-          </div>
-        </section>
-
-        <section class="panel">
-          <div class="panel-head"><div><p class="label">Coordination Line</p><h2>Gambar dan keterangan tiap line</h2><p class="panel-subtle">Setiap kartu di landing memakai gambar, nama, dan keterangan dari input di bawah.</p></div></div>
+          <div class="panel-head"><div><p class="label">Coordination Line</p><h2>Gambar dan keterangan tiap line</h2><p class="panel-subtle">Maksimal 40 kartu. Gambar besar dikompres otomatis saat disimpan.</p></div></div>
           <div class="landing-admin-split mb-6 coordination-section-image-admin">
             <img src="${escapeHtml(landing.teamImage)}" alt="Team engineering">
             <div class="control-form">
@@ -6001,17 +6869,10 @@ function renderLandingContentAdmin() {
               <p class="helper-text">Gambar untuk section ini; kartu memakai gambar line masing-masing bila tersedia.</p>
             </div>
           </div>
-          <div class="landing-admin-grid">
-            ${landing.team.map((member, index) => `
-              <article class="landing-admin-card">
-                ${member.image ? `<img src="${escapeHtml(member.image)}" alt="${escapeHtml(member.name)}">` : `<div class="landing-admin-empty">${icon(member.icon)}</div>`}
-                <input type="hidden" name="team_${index}_image" value="${escapeHtml(member.image)}">
-                <label class="field-label">Upload Gambar Line ${escapeHtml(member.role)}<input class="input" type="file" name="team_${index}_image_file" accept="image/*"></label>
-                <label class="field-label">Nama Line<input class="input" name="team_${index}_name" value="${escapeHtml(member.name)}"></label>
-                <label class="field-label">Keterangan Line<textarea class="input" name="team_${index}_text" rows="4">${escapeHtml(member.text)}</textarea></label>
-              </article>
-            `).join("")}
+          <div class="landing-admin-grid" data-team-grid data-team-next="${landing.team.length}">
+            ${landing.team.map((member, index) => teamAdminCard(member, index)).join("")}
           </div>
+          <p><button class="btn-secondary" type="button" data-team-add>${icon("add")}Tambah kartu</button></p>
         </section>
 
         <section class="panel">
@@ -6023,7 +6884,7 @@ function renderLandingContentAdmin() {
       </form>
     `,
     "Landing Content",
-    "Input gambar jadwal, overhandle, building management, supervisor, dan staff engineering.",
+    "Kelola gambar jadwal dan tim engineering.",
   );
 }
 
@@ -6044,13 +6905,13 @@ function lampStepper(scope, selectedKey) {
   const selectedIndex = Math.max(0, state.lamps.findIndex((lamp) => lamp.id === selectedLamp?.id));
   return `
     <div class="lamp-stepper" data-lamp-stepper="${scope}" data-index="${selectedIndex}">
-      <button class="icon-btn" type="button" data-lamp-step-minus="${scope}">${icon("remove")}</button>
+      <button class="icon-btn" type="button" data-lamp-step-minus="${scope}" aria-label="Lampu sebelumnya" ${selectedLamp ? "" : "disabled"}>${icon("remove")}</button>
       <div class="lamp-stepper-display">
-        <strong>${selectedLamp?.name ?? "No Lamp"}</strong>
-        <span>${groupLabel(selectedLamp?.group)}</span>
+        <strong>${escapeHtml(selectedLamp?.name ?? "No Lamp")}</strong>
+        <span>${selectedLamp ? escapeHtml(groupLabel(selectedLamp.group)) : "-"}</span>
       </div>
-      <button class="icon-btn primary" type="button" data-lamp-step-plus="${scope}">${icon("add")}</button>
-      <input type="hidden" name="lamp" value="${selectedLamp?.alias || selectedLamp?.name || ""}">
+      <button class="icon-btn primary" type="button" data-lamp-step-plus="${scope}" aria-label="Lampu berikutnya" ${selectedLamp ? "" : "disabled"}>${icon("add")}</button>
+      <input type="hidden" name="lamp" value="${escapeHtml(selectedLamp?.alias || selectedLamp?.name || "")}">
     </div>
   `;
 }
@@ -6225,9 +7086,11 @@ function render() {
   const preserveTicketSearch =
     state.view === "bot" &&
     activeElement?.matches?.('[data-bot-search-form] input[name="query"]');
+  const preserveGroupSearch = state.view === "bot" && activeElement?.matches?.("[data-bot-group-search]");
+  const preserveRoomSearch = state.view === "room-database" && activeElement?.matches?.("[data-action='room-search']");
   const ticketSearchValue = preserveTicketSearch ? activeElement.value : state.bot.query;
   if (preserveTicketSearch) state.bot.query = ticketSearchValue;
-  const searchSelection = preserveTicketSearch
+  const searchSelection = preserveTicketSearch || preserveGroupSearch || preserveRoomSearch
     ? {
         start: activeElement.selectionStart,
         end: activeElement.selectionEnd,
@@ -6243,17 +7106,22 @@ function render() {
   else if (state.view === "bot-inbox") app.innerHTML = renderBotInboxPage({ state, ui: { brandLogo, escapeHtml, icon, chip } });
   else if (!state.loggedIn) app.innerHTML = renderLogin();
   else if (state.view === "tus-admin") app.innerHTML = renderTusAdmin();
-  else if (state.view === "bot") app.innerHTML = renderBotAdmin();
+  else if (state.view === "bot") app.innerHTML = isAdmin() ? renderBotAdmin() : renderDashboard();
   else if (state.view === "room-database") {
     app.innerHTML = renderRoomDatabase();
   }
   else if (state.view === "electricity-admin") app.innerHTML = renderElectricityAdmin();
+  else if (state.view === "checklist") {
+    app.innerHTML = renderShell(`<div data-checklist-root></div>`, "Checklist Harian", "Isi checklist harian dan per shift beserta foto bukti.");
+  }
   else if (state.view === "settings") app.innerHTML = renderSettings();
   else if (state.view === "ota") app.innerHTML = renderOtaUpdate();
   else if (state.view === "accounts") app.innerHTML = renderAccounts();
   else if (state.view === "landing-content") app.innerHTML = renderLandingContentAdmin();
   else if (state.view === "logs") app.innerHTML = renderLogsPage();
   else app.innerHTML = renderDashboard();
+
+  if (state.view !== "landing") document.querySelector("[data-schedule-zoom-dialog]")?.close();
 
   // Update heartbeat display after render
   updateHeartbeatDisplay();
@@ -6264,6 +7132,14 @@ function render() {
   }
 
   bindEvents();
+  updateLampStatusGrid();
+  if (state.view === "checklist" && state.loggedIn) {
+    mountChecklistPage(document.querySelector("[data-checklist-root]"), {
+      apiRequest,
+      isAdmin: isAdmin(),
+      userName: state.currentUser?.name || state.currentUser?.email || "",
+    });
+  }
   renderBotDashboardCharts(
     document.querySelector("[data-bot-dashboard-content]"),
     state.bot.stats,
@@ -6273,6 +7149,20 @@ function render() {
   if (preserveTicketSearch) {
     const searchInput = app.querySelector('[data-bot-search-form] input[name="query"]');
     if (searchInput) searchInput.value = ticketSearchValue || "";
+    searchInput?.focus({ preventScroll: true });
+    if (searchInput && searchSelection?.start != null && searchSelection.end != null) {
+      searchInput.setSelectionRange(searchSelection.start, searchSelection.end, searchSelection.direction);
+    }
+  }
+  if (preserveGroupSearch) {
+    const searchInput = app.querySelector("[data-bot-group-search]");
+    searchInput?.focus({ preventScroll: true });
+    if (searchInput && searchSelection?.start != null && searchSelection.end != null) {
+      searchInput.setSelectionRange(searchSelection.start, searchSelection.end, searchSelection.direction);
+    }
+  }
+  if (preserveRoomSearch) {
+    const searchInput = app.querySelector("[data-action='room-search']");
     searchInput?.focus({ preventScroll: true });
     if (searchInput && searchSelection?.start != null && searchSelection.end != null) {
       searchInput.setSelectionRange(searchSelection.start, searchSelection.end, searchSelection.direction);
@@ -6300,7 +7190,31 @@ function updateSlideDots() {
   });
 }
 
+document.addEventListener("click", (event) => {
+  if (!event.target.closest("#room-search-input") && !event.target.closest("#room-search-dropdown")) {
+    document.getElementById("room-search-dropdown")?.classList.add("hidden");
+  }
+  document.querySelectorAll("[data-searchable-select].open").forEach((container) => {
+    container.classList.remove("open");
+    const dropdown = container.querySelector("[data-dropdown]");
+    if (dropdown) dropdown.hidden = true;
+  });
+});
+
 function bindEvents() {
+  bindScheduleZoom(document);
+  document.querySelector("[data-admin-menu-toggle]")?.addEventListener("click", (event) => {
+    const menu = document.getElementById("mobile-menu");
+    if (!menu) return;
+    const expanded = menu.classList.toggle("hidden") === false;
+    event.currentTarget.setAttribute("aria-expanded", String(expanded));
+  });
+  document.querySelectorAll("[data-dashboard-lamp-filter]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.dashboardLampFilter = button.dataset.dashboardLampFilter;
+      updateLampStatusGrid();
+    });
+  });
   document.querySelectorAll("[data-view]").forEach((button) => {
     button.addEventListener("click", () => {
       const nextView = button.dataset.view;
@@ -6309,8 +7223,14 @@ function bindEvents() {
         navigateTo(state.setupRequired ? "setup" : "login");
       } else {
         navigateTo(nextView);
+        const scrollTarget = button.dataset.scroll;
+        if (scrollTarget) document.getElementById(scrollTarget)?.scrollIntoView({ behavior: "smooth" });
       }
     });
+  });
+  document.querySelector("[data-public-nav-toggle]")?.addEventListener("click", () => {
+    const menu = document.querySelector("[data-public-nav-menu]");
+    if (menu) menu.hidden = !menu.hidden;
   });
   document.querySelectorAll("[data-login]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -6321,6 +7241,22 @@ function bindEvents() {
       navigateTo(state.setupRequired ? "setup" : "login");
     });
   });
+  const teamGrid = document.querySelector("[data-team-grid]");
+  if (teamGrid) {
+    document.querySelector("[data-team-add]")?.addEventListener("click", () => {
+      if (teamGrid.querySelectorAll("[data-team-card]").length >= MAX_LANDING_TEAM_MEMBERS) {
+        window.alert(`Maksimal ${MAX_LANDING_TEAM_MEMBERS} kartu Coordination Line.`);
+        return;
+      }
+      const index = Number(teamGrid.dataset.teamNext || 0);
+      teamGrid.dataset.teamNext = String(index + 1);
+      teamGrid.insertAdjacentHTML("beforeend", teamAdminCard({ role: "", name: "", text: "", image: "", icon: "person" }, index));
+    });
+    teamGrid.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-team-remove]");
+      if (button && window.confirm("Hapus kartu ini? Perubahan tersimpan setelah klik Simpan.")) button.closest("[data-team-card]")?.remove();
+    });
+  }
   document.querySelectorAll("[data-team-scroll]").forEach((button) => {
     button.addEventListener("click", () => {
       const rail = document.querySelector("[data-team-rail]");
@@ -6390,6 +7326,38 @@ function bindEvents() {
       render();
     }
   });
+  document.querySelector("[data-confirm-verification]")?.addEventListener("click", async () => {
+    try {
+      await apiRequest("/auth/verify-email", {
+        method: "POST",
+        auth: false,
+        body: JSON.stringify({ token: emailVerificationToken }),
+      });
+      emailVerificationToken = "";
+      state.authError = "";
+      state.authNotice = "Email berhasil diverifikasi. Silakan login.";
+    } catch (error) {
+      state.authError = `Verifikasi gagal: ${error.message}`;
+    }
+    render();
+  });
+  document.querySelector("[data-resend-verification]")?.addEventListener("click", async () => {
+    const form = document.querySelector("[data-login-form]");
+    const data = Object.fromEntries(new FormData(form));
+    try {
+      await apiRequest("/auth/resend-verification", {
+        method: "POST",
+        auth: false,
+        body: JSON.stringify({ identity: data.email, password: data.password }),
+      });
+      state.authError = "";
+      state.authNotice = "Permintaan verifikasi dikirim. Periksa inbox dan spam.";
+    } catch (error) {
+      state.authNotice = "";
+      state.authError = humanizeAuthError(error.message);
+    }
+    render();
+  });
   document.querySelector("[data-register-form]")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.currentTarget));
@@ -6398,16 +7366,17 @@ function bindEvents() {
     try {
       const result = await apiRequest("/auth/register", {
         method: "POST",
-        body: JSON.stringify({ name: data.name, email: data.email, password: data.password }),
+        body: JSON.stringify({ name: data.name, username: data.username, email: data.email, password: data.password }),
       });
       state.authError = "";
-      state.authNotice = result.verification_required
-        ? `Registrasi berhasil. Link verifikasi sudah dikirim ke ${result.user.email}. Verifikasi email terlebih dahulu sebelum login.`
-        : "Registrasi berhasil. Anda bisa login sekarang.";
       state.currentUser = null;
       state.loggedIn = false;
-      addLog("auth", "User registered, verification email sent", result.user.email);
+      addLog("auth", "User registered", result.user.email);
       navigateTo("login");
+      state.authNotice = result.verificationRequested
+        ? "Registrasi berhasil. Periksa email untuk memverifikasi akun sebelum login."
+        : "Akun dibuat, tetapi permintaan email gagal. Gunakan tombol kirim ulang.";
+      render();
     } catch (error) {
       state.authError = humanizeAuthError(error.message);
       if (error.message === "setup_required") state.view = "setup";
@@ -6417,11 +7386,24 @@ function bindEvents() {
   });
   document.querySelector("[data-landing-content-form]")?.addEventListener("submit", async (event) => {
     event.preventDefault();
-    saveLandingContentFromForm(event.currentTarget);
+    await saveLandingContentFromForm(event.currentTarget);
   });
   document.querySelector("[data-electricity-search]")?.addEventListener("submit", (event) => {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.currentTarget));
+    if (state.electricitySearchMode === "token") {
+      state.tokenPublic.query = String(data.query || "").trim();
+      state.tokenPublic.page = 1;
+      loadTokenPublic();
+      return;
+    }
+    if (state.electricitySearchMode === "kwh") {
+      currentElectricityPlannerItems();
+      state.electricityKwhSorted = false;
+      saveState();
+      render();
+      return;
+    }
     state.electricityQuery = String(data.query || "").trim();
     saveState();
     render();
@@ -6429,8 +7411,16 @@ function bindEvents() {
   });
   document.querySelector("[data-electricity-clear]")?.addEventListener("click", () => {
     state.electricityQuery = "";
+    state.electricitySearchDrafts.room = "";
     saveState();
     render();
+  });
+  document.querySelector("[data-electricity-search-type]")?.addEventListener("change", (event) => {
+    state.electricitySearchMode = event.currentTarget.value;
+    render();
+  });
+  document.querySelector("[data-electricity-search] [name=query]")?.addEventListener("input", (event) => {
+    state.electricitySearchDrafts[state.electricitySearchMode] = event.currentTarget.value;
   });
   document.querySelectorAll("[data-electricity-copy-meter]").forEach((button) => {
     button.addEventListener("click", async () => {
@@ -6455,7 +7445,25 @@ function bindEvents() {
       saveState();
       render();
       loadBotData({ silent: true });
+      if (state.bot.tab === "history") loadTicketHistory({ groups: true });
     });
+  });
+  document.querySelector("[data-bot-history-refresh]")?.addEventListener("click", () => loadTicketHistory({ groups: true }));
+  const ticketHistoryForm = document.querySelector("[data-bot-history-form]");
+  ticketHistoryForm?.addEventListener("input", () => {
+    state.bot.ticketHistoryDraft = Object.fromEntries(new FormData(ticketHistoryForm));
+  });
+  ticketHistoryForm?.addEventListener("change", () => {
+    state.bot.ticketHistoryDraft = Object.fromEntries(new FormData(ticketHistoryForm));
+  });
+  ticketHistoryForm?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    submitTicketHistory(ticketHistoryForm);
+  });
+  document.querySelector("[data-bot-history-confirm]")?.addEventListener("click", startTicketHistory);
+  document.querySelector("[data-bot-history-cancel]")?.addEventListener("click", () => {
+    state.bot.ticketHistoryConfirming = false;
+    render();
   });
   document.querySelectorAll("[data-bot-action]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -6561,6 +7569,30 @@ function bindEvents() {
     saveState();
     loadBotData({ silent: true });
   });
+  document.querySelector("[data-bot-token-purchase-new]")?.addEventListener("click", () => openBotTokenPurchaseForm());
+  document.querySelectorAll("[data-bot-token-purchase-edit]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const purchase = state.bot.tokenPurchases.find((item) => item.id === button.dataset.botTokenPurchaseEdit);
+      if (purchase) openBotTokenPurchaseForm(purchase);
+    });
+  });
+  const tokenPurchaseForm = document.querySelector("[data-bot-token-purchase-form]");
+  tokenPurchaseForm?.addEventListener("input", () => readBotTokenPurchaseDraft(tokenPurchaseForm));
+  tokenPurchaseForm?.querySelector('[name="photo"]')?.addEventListener("change", (event) => {
+    if (state.bot.tokenPurchaseDraft) {
+      state.bot.tokenPurchaseDraft.photo = event.currentTarget.files?.[0] || null;
+      render();
+    }
+  });
+  tokenPurchaseForm?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveBotTokenPurchaseFromForm(event.currentTarget);
+  });
+  document.querySelector("[data-bot-token-purchase-cancel]")?.addEventListener("click", () => {
+    if (state.bot.tokenPurchaseSaving) return;
+    state.bot.tokenPurchaseDraft = null;
+    render();
+  });
   const tokenBalanceForm = document.querySelector("[data-bot-token-balance-form]");
   tokenBalanceForm?.querySelector('input[name="balance"]')?.addEventListener("input", (event) => {
     state.bot.tokenBalanceDraft = event.currentTarget.value;
@@ -6568,6 +7600,74 @@ function bindEvents() {
   tokenBalanceForm?.addEventListener("submit", (event) => {
     event.preventDefault();
     saveBotTokenBalanceFromForm(event.currentTarget);
+  });
+  const alertForm = document.querySelector("[data-bot-token-alert-form]");
+  document.querySelector("[data-bot-token-groups-form]")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button[type="submit"]');
+    const tokenSourceGroupId = form.elements.source.value;
+    const tokenSaveGroupId = form.elements.target.value;
+    button.disabled = true;
+    try {
+      const result = await apiRequest("/bot/settings", {
+        method: "PUT",
+        body: JSON.stringify({ settings: { tokenSourceGroupId, tokenSaveGroupId } }),
+      });
+      state.bot.settings = result.settings;
+      state.bot.error = "";
+      state.bot.notice = "Pengaturan grup token berhasil disimpan.";
+      render();
+    } catch (error) {
+      window.alert(`Pengaturan grup token gagal disimpan: ${error.message}`);
+      button.disabled = false;
+    }
+  });
+  const tokenSendersForm = document.querySelector("[data-bot-token-senders-form]");
+  tokenSendersForm?.addEventListener("change", () => {
+    state.bot.tokenSenderDraft = [...tokenSendersForm.querySelectorAll('[name="token_sender_ids"]:checked')]
+      .map((input) => input.value);
+  });
+  tokenSendersForm?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveBotTokenSenders();
+  });
+  document.querySelector("[data-bot-token-senders-load]")?.addEventListener("click", () => loadBotContacts());
+  alertForm?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveBotTokenAlertFromForm(event.currentTarget);
+  });
+  alertForm?.addEventListener("click", (event) => {
+    const addButton = event.target?.closest?.("[data-bot-token-alert-add]");
+    const removeButton = event.target?.closest?.("[data-bot-token-alert-remove]");
+    const loadButton = event.target?.closest?.("[data-bot-token-alert-load-contacts]");
+    if (!addButton && !removeButton && !loadButton) return;
+    readBotTokenAlertDraft(alertForm);
+    const alert = state.bot.tokenAlert;
+    if (addButton && alert) {
+      alert.recipients = [
+        ...alert.recipients,
+        { id: addButton.dataset.botTokenAlertAdd, name: addButton.dataset.name || "" },
+      ];
+      render();
+    } else if (removeButton && alert) {
+      alert.recipients = alert.recipients.filter((item) => item.id !== removeButton.dataset.botTokenAlertRemove);
+      render();
+    } else if (loadButton) {
+      loadBotContacts();
+    }
+  });
+  alertForm?.querySelector("[data-bot-token-alert-contact-search]")?.addEventListener("input", (event) => {
+    readBotTokenAlertDraft(alertForm);
+    state.bot.contactQuery = event.currentTarget.value;
+    render();
+    const input = document.querySelector("[data-bot-token-alert-contact-search]");
+    input?.focus();
+    input?.setSelectionRange(input.value.length, input.value.length);
+  });
+  document.querySelector("[data-bot-token-admin-fee-form]")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveBotTokenAdminFeeFromForm(event.currentTarget);
   });
   document.querySelector("[data-bot-token-balance-topup-form]")?.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -6582,6 +7682,9 @@ function bindEvents() {
   });
   document.querySelector("[data-bot-token-purchase-export]")?.addEventListener("click", (event) => {
     downloadBotTokenPurchasesExcel(event.currentTarget);
+  });
+  document.querySelector("[data-bot-token-purchase-pdf]")?.addEventListener("click", (event) => {
+    downloadBotTokenPurchasesPdf(event.currentTarget);
   });
   botTicketList?.addEventListener("click", (event) => {
     const button = event.target?.closest?.("[data-bot-ticket-save]");
@@ -6607,9 +7710,34 @@ function bindEvents() {
     event.preventDefault();
     sendBotMessageFromForm(event.currentTarget);
   });
-  document.querySelector("[data-bot-groups-form]")?.addEventListener("submit", (event) => {
+  document.querySelector("[data-bot-group-search]")?.addEventListener("input", (event) => {
+    state.bot.groupQuery = event.currentTarget.value;
+    document.querySelectorAll("[data-bot-group-list]").forEach((list) => {
+      const rows = [...list.querySelectorAll("[data-bot-group-row]")];
+      rows.forEach((row) => {
+        row.hidden = !matchesBotGroupSearch(row.querySelector("[data-bot-group-search-text]")?.dataset.botGroupSearchText, state.bot.groupQuery);
+      });
+      const empty = list.querySelector("[data-bot-group-empty]");
+      if (empty) empty.hidden = !rows.length || rows.some((row) => !row.hidden);
+    });
+  });
+  const botGroupsForm = document.querySelector("[data-bot-groups-form]");
+  botGroupsForm?.addEventListener("change", () => {
+    state.bot.allowedGroupDraft = [...botGroupsForm.querySelectorAll('[name="allowed_group_ids"]:checked')]
+      .map((input) => input.value);
+  });
+  botGroupsForm?.addEventListener("submit", (event) => {
     event.preventDefault();
     saveBotGroupAllowlist(event.currentTarget);
+  });
+  const checklistGroupsForm = document.querySelector("[data-bot-checklist-groups-form]");
+  checklistGroupsForm?.addEventListener("change", () => {
+    state.bot.checklistGroupDraft = [...checklistGroupsForm.querySelectorAll('[name="checklist_group_ids"]:checked')]
+      .map((input) => input.value);
+  });
+  checklistGroupsForm?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveBotChecklistGroups(event.currentTarget);
   });
   document.querySelector("[data-bot-groups-refresh]")?.addEventListener("click", () => {
     state.bot.whatsappGroupsFetchedAt = 0;
@@ -6622,11 +7750,7 @@ function bindEvents() {
     updateBotScheduleFormVisibility(botScheduleForm);
     botScheduleForm.addEventListener("change", (event) => {
       if (event.target?.name === "frequency") updateBotScheduleFormVisibility(botScheduleForm);
-      if (event.target?.name === "start_at") {
-        const monthDay = botScheduleForm.querySelector('[name="day_of_month"]');
-        const selectedDay = Number(event.target.value.slice(8, 10));
-        if (monthDay && selectedDay >= 1 && selectedDay <= 31) monthDay.value = String(selectedDay);
-      }
+      if (event.target?.name === "start_at") updateBotScheduleFormVisibility(botScheduleForm);
     });
     botScheduleForm.addEventListener("submit", (event) => {
       event.preventDefault();
@@ -6656,6 +7780,7 @@ function bindEvents() {
   document.querySelectorAll("[data-bot-inbox-type]").forEach((button) => {
     button.addEventListener("click", () => {
       state.botInbox.type = button.dataset.botInboxType || "";
+      state.botInbox.pagination.page = 1;
       saveState();
       loadBotInbox();
     });
@@ -6663,17 +7788,51 @@ function bindEvents() {
   document.querySelectorAll("[data-bot-inbox-status]").forEach((button) => {
     button.addEventListener("click", () => {
       state.botInbox.status = button.dataset.botInboxStatus || "";
+      state.botInbox.pagination.page = 1;
       saveState();
       loadBotInbox();
     });
   });
   document.querySelector("[data-bot-inbox-refresh]")?.addEventListener("click", () => loadBotInbox());
+  document.querySelector("[data-bot-inbox-type-select]")?.addEventListener("change", (event) => {
+    state.botInbox.type = event.currentTarget.value;
+    state.botInbox.pagination.page = 1;
+    saveState();
+    loadBotInbox();
+  });
+  document.querySelector("[data-bot-inbox-status-select]")?.addEventListener("change", (event) => {
+    state.botInbox.status = event.currentTarget.value;
+    state.botInbox.pagination.page = 1;
+    saveState();
+    loadBotInbox();
+  });
+  document.querySelector("[data-token-public-search-form]")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    state.tokenPublic.query = String(new FormData(event.currentTarget).get("query") || "").trim();
+    state.tokenPublic.page = 1;
+    saveState();
+    loadTokenPublic();
+  });
+  document.querySelector("[data-token-public-refresh]")?.addEventListener("click", () => loadTokenPublic());
+  document.querySelectorAll("[data-token-public-page]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.tokenPublic.page = Math.max(1, Number(button.dataset.tokenPublicPage) || 1);
+      loadTokenPublic();
+    });
+  });
   document.querySelector("[data-bot-inbox-search-form]")?.addEventListener("submit", (event) => {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.currentTarget));
     state.botInbox.query = String(data.query || "").trim();
+    state.botInbox.pagination.page = 1;
     saveState();
-    render();
+    loadBotInbox();
+  });
+  document.querySelectorAll("[data-bot-inbox-page]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.botInbox.pagination.page = Math.max(1, Number(button.dataset.botInboxPage) || 1);
+      loadBotInbox();
+    });
   });
   document.querySelector("[data-tus-search]")?.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -6692,6 +7851,9 @@ function bindEvents() {
       state.tusTab = button.dataset.tusTab || "tools";
       state.tusSheet = "";
       state.tusEditRow = "";
+      materialEdit = "";
+      materialFormError = "";
+      if (state.tusTab === "material") loadMaterials();
       saveState();
       render();
     });
@@ -6729,6 +7891,45 @@ function bindEvents() {
     event.preventDefault();
     saveTusRowFromForm(event.currentTarget);
   });
+  document.querySelector("[data-material-search]")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    materialQuery = String(new FormData(event.currentTarget).get("query") || "").trim();
+    render();
+  });
+  document.querySelector("[data-material-clear]")?.addEventListener("click", () => {
+    materialQuery = "";
+    render();
+  });
+  document.querySelectorAll("[data-material-edit]").forEach((button) => {
+    button.addEventListener("click", () => {
+      materialEdit = button.dataset.materialEdit;
+      materialFormError = "";
+      render();
+    });
+  });
+  document.querySelectorAll("[data-material-delete]").forEach((button) => {
+    button.addEventListener("click", () => deleteMaterial(button.dataset.materialDelete));
+  });
+  document.querySelector("[data-material-cancel]")?.addEventListener("click", () => {
+    materialEdit = "";
+    materialFormError = "";
+    render();
+  });
+  document.querySelector("[data-material-form]")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveMaterialFromForm(event.currentTarget);
+  });
+  document.querySelector("[data-electricity-admin-search]")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    state.electricityAdminQuery = String(new FormData(event.currentTarget).get("query") || "").trim();
+    state.electricityAdminPage = 1;
+    render();
+  });
+  document.querySelector("[data-electricity-admin-clear]")?.addEventListener("click", () => {
+    state.electricityAdminQuery = "";
+    state.electricityAdminPage = 1;
+    render();
+  });
   document.querySelectorAll("[data-electricity-page]").forEach((button) => {
     button.addEventListener("click", () => {
       const nextPage = Number(button.dataset.electricityPage || 1);
@@ -6742,20 +7943,30 @@ function bindEvents() {
     event.preventDefault();
   });
   document.querySelector("[data-electricity-kwh-sort]")?.addEventListener("click", () => {
-    const form = document.querySelector("[data-electricity-kwh-form]");
-    const data = form ? Object.fromEntries(new FormData(form)) : {};
-    state.electricityKwhInput = parseElectricityRoomInput(data.rooms || "").join(" ");
+    currentElectricityPlannerItems();
     state.electricityKwhSorted = true;
     saveState();
     render();
   });
   document.querySelector("[data-electricity-kwh-generate]")?.addEventListener("click", () => {
-    const form = document.querySelector("[data-electricity-kwh-form]");
-    const data = form ? Object.fromEntries(new FormData(form)) : {};
-    state.electricityKwhInput = parseElectricityRoomInput(data.rooms || "").join(" ");
+    currentElectricityPlannerItems();
     state.electricityKwhSorted = false;
     saveState();
     render();
+  });
+  document.querySelector("[data-electricity-kwh-reset]")?.addEventListener("click", () => {
+    if (!window.confirm("Kosongkan daftar dan isian KWH yang sedang dikerjakan? Data yang sudah tersimpan tidak akan dihapus.")) return;
+    state.electricityKwhInput = "";
+    state.electricityKwhSorted = false;
+    state.electricityKwhValues = {};
+    state.electricitySearchDrafts.kwh = "";
+    saveState();
+    render();
+  });
+  document.querySelectorAll("[data-electricity-kwh-value]").forEach((input) => {
+    input.addEventListener("input", () => {
+      state.electricityKwhValues[input.dataset.electricityKwhValue] = input.value;
+    });
   });
   document.querySelector("[data-electricity-kwh-save]")?.addEventListener("click", saveElectricityKwhPlanner);
   document.querySelector("[data-electricity-kwh-excel]")?.addEventListener("click", generateElectricityKwhExcel);
@@ -6834,15 +8045,6 @@ function bindEvents() {
     });
   });
 
-  // Close dropdowns when clicking outside
-  document.addEventListener("click", () => {
-    document.querySelectorAll("[data-searchable-select].open").forEach((container) => {
-      container.classList.remove("open");
-      const dropdown = container.querySelector("[data-dropdown]");
-      if (dropdown) dropdown.hidden = true;
-    });
-  });
-
   document.querySelector("[data-mapping-room-select]")?.addEventListener("change", (event) => {
     selectProvisioningRoom(event.currentTarget.value);
   });
@@ -6891,9 +8093,15 @@ function bindEvents() {
         room_short: button.dataset.roomShort,
         meter_id: button.dataset.meterId,
         unit_type: button.dataset.unitType,
+        smarthome_status: button.dataset.smarthomeStatus,
         aes_key: button.dataset.aesKey,
       });
     });
+  });
+
+  document.querySelector("[data-action='generate-aes-input']")?.addEventListener("click", () => {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    document.getElementById("room-aes-key").value = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("").toUpperCase();
   });
 
   document.querySelectorAll("[data-action='delete-room']").forEach((button) => {
@@ -6907,38 +8115,10 @@ function bindEvents() {
     });
   });
 
-  // Room database search - filter directly without render
-  let roomSearchTimeout;
-  document.addEventListener("input", (e) => {
-    if (!e.target.matches("[data-action='room-search']")) return;
-    e.preventDefault();
-    e.stopPropagation();
-
-    clearTimeout(roomSearchTimeout);
-    roomSearchTimeout = setTimeout(() => {
-      const query = e.target.value.toLowerCase();
-      dbRoomPage = 1;
-      dbRoomSearchQuery = query;
-
-      if (query && dbRoomOriginal.length === 0) {
-        dbRoomOriginal = [...state.dbRooms];
-      }
-
-      if (query) {
-        state.dbRooms = dbRoomOriginal.filter(r =>
-          (r.room_name || "").toLowerCase().includes(query) ||
-          (r.room_short || "").toLowerCase().includes(query) ||
-          (r.meter_id || "").toLowerCase().includes(query) ||
-          (r.unit_type || "").toLowerCase().includes(query)
-        );
-      } else {
-        state.dbRooms = dbRoomOriginal;
-        dbRoomOriginal = [];
-      }
-
-      // Update table directly without full render
-      updateRoomTable();
-    }, 300);
+  document.querySelector("[data-action='room-search']")?.addEventListener("input", (event) => {
+    dbRoomSearchQuery = event.currentTarget.value;
+    dbRoomPage = 1;
+    render();
   });
 
   // Room pagination
@@ -6950,11 +8130,11 @@ function bindEvents() {
     if (dbRoomPage > 1) { dbRoomPage--; render(); }
   });
   document.querySelector("[data-action='dbroom-next']")?.addEventListener("click", () => {
-    const totalPages = Math.ceil(state.dbRooms.length / dbRoomPageSize);
+    const totalPages = Math.ceil(filteredDatabaseRooms().length / dbRoomPageSize);
     if (dbRoomPage < totalPages) { dbRoomPage++; render(); }
   });
   document.querySelector("[data-action='dbroom-last']")?.addEventListener("click", () => {
-    dbRoomPage = Math.ceil(state.dbRooms.length / dbRoomPageSize);
+    dbRoomPage = Math.ceil(filteredDatabaseRooms().length / dbRoomPageSize);
     render();
   });
 
@@ -7071,13 +8251,6 @@ function bindEvents() {
         item.style.display = matches ? "block" : "none";
       });
       roomSearchDropdown.classList.remove("hidden");
-    });
-
-    // Hide dropdown when clicking outside
-    document.addEventListener("click", (e) => {
-      if (!e.target.closest("#room-search-input") && !e.target.closest("#room-search-dropdown")) {
-        roomSearchDropdown.classList.add("hidden");
-      }
     });
 
     // Handle dropdown item click
@@ -7493,9 +8666,18 @@ function bindEvents() {
 
 render();
 loadLandingContent();
+loadTicketSummary();
+setInterval(() => {
+  if (state.view === "landing" && !document.hidden) loadTicketSummary();
+}, 60 * 1000);
 loadElectricityRooms();
 loadTusDatabase();
+loadMaterials();
 loadFirmwares();
+
+if (import.meta.env.PROD && "serviceWorker" in navigator) {
+  window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
+}
 
 // Initialize browser history for back button navigation
 if (!window.history.state) {
@@ -7514,12 +8696,13 @@ window.addEventListener("popstate", (event) => {
     }
     saveState();
     render();
-    if (state.view === "bot") {
+    if (state.view === "bot" && isAdmin()) {
       loadBotData();
       startBotPolling();
     } else {
       stopBotPolling();
     }
+    if (state.view === "room-database" && authToken && state.loggedIn) loadRoomsFromPocketBase();
   }
 });
 
@@ -7535,27 +8718,34 @@ function navigateTo(view, replace = false) {
     window.history.pushState({ view }, "", window.location.href);
   }
   render();
-  if (view === "bot") {
+  if (view === "bot" && isAdmin()) {
     loadBotData();
     startBotPolling();
   } else {
     stopBotPolling();
   }
   if (view === "bot-inbox") loadBotInbox();
+  if (view === "electricity") loadTokenPublic({ silent: true });
+  if (view === "room-database" && authToken && state.loggedIn) loadRoomsFromPocketBase();
 }
 
 if (authToken) {
   loadCurrentUser().then(() => {
-    if (isAdmin()) loadUsers();
+    if (state.view === "room-database" && authToken && state.loggedIn) loadRoomsFromPocketBase();
+    if (isAdmin()) {
+      loadUsers();
+      if (state.view === "bot") {
+        loadBotData();
+        startBotPolling();
+        if (state.bot.tab === "history") loadTicketHistory({ groups: true });
+      }
+    }
   });
   syncStateFromBackend({ background: false });
   startBackendPolling();
-  if (state.view === "bot") {
-    loadBotData();
-    startBotPolling();
-  }
 } else {
   checkAuthStatus();
 }
 
 if (state.view === "bot-inbox") loadBotInbox();
+if (state.view === "electricity") loadTokenPublic({ silent: true });

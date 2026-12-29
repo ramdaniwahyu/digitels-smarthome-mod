@@ -8,6 +8,8 @@ export function normalizeElectricityRoom(item = {}) {
     ats_location: item.ats_location ?? item.atsLocation ?? "",
     remaining_kwh: item.remaining_kwh ?? item.remainingKwh ?? "",
     condition: item.condition ?? "",
+    unit_type: item.unit_type ?? "",
+    floor: item.floor ?? "",
   };
 }
 
@@ -45,7 +47,19 @@ export function uniqueElectricityRoomsByRoomNumber(items = []) {
   });
 }
 
+const KWH_ZONE_ORDER = { DEPAN: 0, TENGAH: 1, BELAKANG: 2 };
+
+// Urutan: zona (depan, tengah, belakang) -> nomor -> atas sebelum bawah; lokasi kosong/tidak dikenal di akhir.
+export function electricityKwhLocationRank(location = "") {
+  const match = String(location || "").trim().toUpperCase().match(/^(DEPAN|TENGAH|BELAKANG)\s*(\d+)?\s*(ATAS|BAWAH)?/);
+  if (!match) return Number.MAX_SAFE_INTEGER;
+  const [, zone, number, level] = match;
+  return KWH_ZONE_ORDER[zone] * 10_000 + (Number(number) || 0) * 10 + (level === "BAWAH" ? 1 : 0);
+}
+
 export function compareElectricityRooms(a = {}, b = {}) {
+  const byLocation = electricityKwhLocationRank(a.kwh_location) - electricityKwhLocationRank(b.kwh_location);
+  if (byLocation) return byLocation;
   const aName = a.room_name || a.denah_room_name || a.meter_number || a.id || "";
   const bName = b.room_name || b.denah_room_name || b.meter_number || b.id || "";
   return String(aName).localeCompare(String(bName), undefined, { numeric: true, sensitivity: "base" });
@@ -118,16 +132,42 @@ function electricitySearchRank(room = {}, query = "", fallbackIndex = 0) {
   return 4_000 + fallbackIndex;
 }
 
+function electricityQueryTokens(query = "") {
+  const tokens = String(query || "")
+    .split(/[\s,;]+/)
+    .map((token) => token.trim())
+    .filter((token) => electricityCompactToken(token) && token.toUpperCase() !== "ROOM");
+  return [...new Set(tokens.map((token) => token.toUpperCase()))];
+}
+
 export function filterElectricityRooms(rooms = [], query = "") {
   const needle = String(query || "").trim().toLowerCase();
   const source = uniqueElectricityRoomsByRoomNumber(rooms);
   if (!needle) return [...source].sort(compareElectricityRooms);
 
-  return source
+  const rankedMatches = (term) => source
     .map((item, index) => ({ item, index }))
-    .filter(({ item }) => electricityRoomSearchMatch(item, needle).matched)
-    .sort((a, b) => electricitySearchRank(a.item, needle, a.index) - electricitySearchRank(b.item, needle, b.index))
+    .filter(({ item }) => electricityRoomSearchMatch(item, term).matched)
+    .sort((a, b) => electricitySearchRank(a.item, term, a.index) - electricitySearchRank(b.item, term, b.index))
     .map(({ item }) => item);
+
+  const tokens = electricityQueryTokens(needle);
+  if (tokens.length <= 1) return rankedMatches(needle);
+
+  const seen = new Set();
+  const results = [];
+  for (const item of rankedMatches(needle)) {
+    seen.add(item);
+    results.push(item);
+  }
+  for (const token of tokens) {
+    for (const item of rankedMatches(token)) {
+      if (seen.has(item)) continue;
+      seen.add(item);
+      results.push(item);
+    }
+  }
+  return results;
 }
 
 export function resolveElectricityKwhDraftItems({ rooms = [], input = "", sorted = false } = {}) {

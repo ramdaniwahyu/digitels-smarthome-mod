@@ -21,6 +21,9 @@ export const BOT_CONFIG = {
     list: { alias: ["list", "daftar"], type: null },
     ringkasan: { alias: ["ringkasan", "summary", "rekap"], type: null },
     bantuan: { alias: ["bantuan", "help", "menu"], type: null },
+    material: { alias: ["material", "stok"], type: null },
+    usematerial: { alias: ["usematerial", "pakaimaterial"], type: null },
+    addmaterial: { alias: ["addmaterial", "tambahmaterial"], type: null },
   },
 
   TICKET_ID_PREFIX: "tkt",
@@ -45,6 +48,9 @@ export const BOT_CONFIG = {
     enabled: true,
     groupOnly: true,
     allowedGroupIds: [],
+    allowedTokenSenderIds: [],
+    tokenSourceGroupId: "",
+    tokenSaveGroupId: "",
     prefix: "#",
     mentionSender: true,
     reportGroupId: "",
@@ -253,8 +259,11 @@ export function helpText() {
     "#selesai              - alias #done",
     "#batal <ID> [alasan]  - batalkan ticket",
     "Balas pesan bot berisi satu ID ticket untuk #status, #update, #pic, #done, atau #batal tanpa mengetik ulang ID.",
-    "#list [status]        - daftar semua ticket terbuka, atau filter status",
+    "#list [status]        - daftar ticket aktif (BARU, DIKERJAKAN, MENUNGGU)",
     "#ringkasan            - rekap pekerjaan",
+    "#material [kata kunci] - daftar material (ID, nama, sisa stok)",
+    "#usematerial <ID> <jumlah> [<ID> <jumlah> ...] <room/lokasi> - kurangi stok material yang dipakai",
+    "#addmaterial <nama> <jumlah> - tambah material baru (ID dibuat otomatis)",
     "#<ruangan> <nominal> <keperluan> - catat pembelian token (contoh: #Kamar 203 20k isi token AC)",
     "#help                 - tampilkan pesan ini (alias: #bantuan)",
     "",
@@ -358,6 +367,19 @@ async function createTicket(ctx, type, rawContent, repo) {
     };
   }
 
+  const duplicate = await repo.findDuplicateTicket({
+    messageId: ctx.messageId,
+    chatId: ctx.chatId,
+    senderId: ctx.sourceSenderId,
+    rawMessage: ctx.sourceMessage,
+  });
+  if (duplicate) {
+    return {
+      replyText: `ℹ️ Pesan ini sudah tercatat sebagai ticket *${duplicate.ticket_id}*.${ctx.photo ? `\nLampiran tidak ditambahkan. Kirim dengan caption #update ${duplicate.ticket_id} foto tambahan.` : ""}`,
+      result: { ok: true, duplicate: true, ticketId: duplicate.ticket_id, status: "DUPLIKAT" },
+    };
+  }
+
   const ticketId = await repo.nextTicketId(type, new Date(), ctx.timezone);
   const stamp = nowLocal(ctx.timezone);
 
@@ -380,11 +402,15 @@ async function createTicket(ctx, type, rawContent, repo) {
     closed_at: "",
     updated_by: ctx.sender,
     message_id: ctx.messageId || "",
+    source_sender_id: ctx.sourceSenderId || "",
+    source_message: ctx.sourceMessage || "",
+    source_recorded_at: new Date().toISOString(),
     updates: "",
     ...(ctx.photo ? { photos: [ctx.photo] } : {}),
   };
 
-  await repo.createTicket(ticket);
+  const created = await repo.createTicket(ticket);
+  if (!created) throw new Error("Ticket tidak tersimpan.");
 
   const lines = [];
   lines.push(`✅ *Ticket tercatat*`);
@@ -604,12 +630,18 @@ async function addTicketUpdate(ctx, ticketId, rawNote, repo) {
 }
 
 async function listTickets(ctx, statusFilter, repo) {
+  const activeStatuses = ["BARU", "DIKERJAKAN", "MENUNGGU"];
+  if (statusFilter && !activeStatuses.includes(statusFilter)) {
+    return {
+      replyText: "#list hanya menampilkan ticket aktif: BARU, DIKERJAKAN, atau MENUNGGU.",
+      result: { ok: false },
+    };
+  }
   const all = await repo.listTickets();
-  const filtered = statusFilter
-    ? all.filter((ticket) => (normalizeStatus(ticket.status) || String(ticket.status || "").toUpperCase()) === statusFilter)
-    : all.filter((ticket) => ["BARU", "DIKERJAKAN", "MENUNGGU"].includes(
-      normalizeStatus(ticket.status) || String(ticket.status || "").toUpperCase(),
-    ));
+  const filtered = all.filter((ticket) => {
+    const status = normalizeStatus(ticket.status) || String(ticket.status || "").toUpperCase();
+    return activeStatuses.includes(status) && (!statusFilter || status === statusFilter);
+  });
 
   if (!filtered.length) {
     return {
@@ -630,13 +662,156 @@ async function listTickets(ctx, statusFilter, repo) {
   for (const ticket of recent) {
     const status = normalizeStatus(ticket.status) || ticket.status;
     lines.push(
-      `${ticket.ticket_id} [${status}] ${shortText(ticket.content, 45)}${
-        ticket.pic ? ` @ ${ticket.pic}` : ""
-      }`,
+      "",
+      `🎫 *${ticket.ticket_id}*`,
+      `Isi: ${ticket.content || "-"}`,
+      `Status: ${status} · Prioritas: ${ticket.priority || "NORMAL"}`,
+      `PIC: ${ticket.pic || "Belum ditentukan"}`,
+      `Dibuat: ${ticket.created_at || "-"}`,
     );
   }
 
   return { replyText: lines.join("\n"), result: { ok: true } };
+}
+
+/* ------------------------------------------------------------------ *
+ * Material
+ * ------------------------------------------------------------------ */
+
+export function formatMaterialId(number) {
+  return `M${String(number).padStart(3, "0")}`;
+}
+
+/** "m5", "M005" atau "5" -> "M005"; selain itu string kosong. */
+export function normalizeMaterialId(value) {
+  const match = String(value || "").trim().match(/^m?(\d+)$/i);
+  return match ? formatMaterialId(Number(match[1])) : "";
+}
+
+export function nextMaterialId(materials) {
+  const highest = materials.reduce((max, item) => {
+    const match = String(item.item_id || "").match(/^M(\d+)$/i);
+    return match ? Math.max(max, Number(match[1])) : max;
+  }, 0);
+  return formatMaterialId(highest + 1);
+}
+
+function parseMaterialQuantity(value) {
+  if (!/^\d+(?:[.,]\d+)?$/.test(String(value || ""))) return null;
+  return Number(String(value).replace(",", "."));
+}
+
+export function formatQuantity(value) {
+  return String(Math.round((Number(value) || 0) * 1000) / 1000);
+}
+
+function materialLine(item) {
+  return `${item.item_id} | ${item.name} | ${formatQuantity(item.stock)}`;
+}
+
+async function showMaterials(content, repo) {
+  const query = String(content || "").trim().toLowerCase();
+  const all = (await repo.listMaterials())
+    .slice()
+    .sort((left, right) => String(left.item_id).localeCompare(String(right.item_id), "en", { numeric: true }));
+  const items = query
+    ? all.filter((item) => `${item.item_id} ${item.name}`.toLowerCase().includes(query))
+    : all;
+  if (!items.length) {
+    return {
+      replyText: query ? `Material "${query}" tidak ditemukan.` : "Belum ada data material.",
+      result: { ok: true },
+    };
+  }
+  return {
+    replyText: [
+      `*📦 Material${query ? ` "${query}"` : ""} (${items.length})*`,
+      "ID | Nama | Sisa",
+      ...items.map(materialLine),
+      "",
+      "Pakai: #usematerial <ID> <jumlah> <room/lokasi>",
+    ].join("\n"),
+    result: { ok: true },
+  };
+}
+
+async function useMaterials(content, repo) {
+  const usage =
+    "Format: #usematerial <ID> <jumlah> [<ID> <jumlah> ...] <lokasi/room>\n" +
+    "Contoh: #usematerial M001 2 M005 1 kamar 203";
+  const parts = String(content || "").split(/\s+/).filter(Boolean);
+
+  const requests = [];
+  let index = 0;
+  while (index + 1 < parts.length) {
+    const itemId = normalizeMaterialId(parts[index]);
+    const quantity = parseMaterialQuantity(parts[index + 1]);
+    if (!itemId || !quantity) break;
+    requests.push({ itemId, quantity });
+    index += 2;
+  }
+  const location = cleanText(parts.slice(index).join(" "), 120);
+  if (!requests.length) return { replyText: usage, result: { ok: false } };
+  if (!location) {
+    return { replyText: `❌ Lokasi/room penggunaan wajib diisi di akhir perintah.\n${usage}`, result: { ok: false } };
+  }
+  const byId = new Map((await repo.listMaterials()).map((item) => [item.item_id, { ...item }]));
+  for (const { itemId, quantity } of requests) {
+    const item = byId.get(itemId);
+    if (!item) return { replyText: `❌ Material ${itemId} tidak ditemukan. Cek ID dengan #material.`, result: { ok: false } };
+    if (quantity > Number(item.stock || 0)) {
+      return {
+        replyText: `❌ Stok ${item.item_id} ${item.name} tidak cukup (sisa ${formatQuantity(item.stock)}, diminta ${formatQuantity(quantity)}). Tidak ada stok yang diubah.`,
+        result: { ok: false },
+      };
+    }
+    item.stock = Number(item.stock || 0) - quantity;
+    item.used = Number(item.used || 0) + quantity;
+    item.usedNow = (item.usedNow || 0) + quantity;
+  }
+
+  const lines = [];
+  for (const item of byId.values()) {
+    if (!item.usedNow) continue;
+    await repo.updateMaterial(item.item_id, {
+      used: item.used,
+      stock: item.stock,
+      updated_at: new Date().toISOString(),
+    });
+    lines.push(`${item.item_id} ${item.name}: dipakai ${formatQuantity(item.usedNow)}, sisa ${formatQuantity(item.stock)}`);
+  }
+  return { replyText: `✅ Stok material diperbarui.\nLokasi: ${location}\n${lines.join("\n")}`, result: { ok: true } };
+}
+
+async function addMaterial(content, repo) {
+  const usage = "Format: #addmaterial <nama material> <jumlah>\nContoh: #addmaterial lampu led 12 watt 20";
+  const parts = String(content || "").split(/\s+/).filter(Boolean);
+  const quantity = parseMaterialQuantity(parts.pop());
+  const name = cleanText(parts.join(" "), 120);
+  if (!name || quantity === null) return { replyText: usage, result: { ok: false } };
+
+  const materials = await repo.listMaterials();
+  const duplicate = materials.find((item) => String(item.name).trim().toLowerCase() === name.toLowerCase());
+  if (duplicate) {
+    return {
+      replyText: `❌ Material "${duplicate.name}" sudah ada dengan ID ${duplicate.item_id}. Pakai #usematerial atau ubah stok lewat website.`,
+      result: { ok: false },
+    };
+  }
+
+  const itemId = nextMaterialId(materials);
+  await repo.createMaterial({
+    item_id: itemId,
+    name,
+    stock_in: quantity,
+    used: 0,
+    stock: quantity,
+    updated_at: new Date().toISOString(),
+  });
+  return {
+    replyText: `✅ Material baru tercatat.\nID: ${itemId}\nNama: ${name}\nJumlah: ${formatQuantity(quantity)}`,
+    result: { ok: true },
+  };
 }
 
 /**
@@ -671,7 +846,7 @@ export async function dispatchCommand(ctx, command, def, content, repo) {
 
       if (statusArg) {
         const res = await changeStatus(ctx, ticketId, statusArg, "", repo);
-        return { ...res, result: { ...res.result, status: res.result?.status || statusArg } };
+        return { ...res, result: { ...res.result, status: res.result?.status || statusArg, recorded: true } };
       }
 
       return showTicket(ctx, ticketId, repo);
@@ -748,6 +923,12 @@ export async function dispatchCommand(ctx, command, def, content, repo) {
 
     case "list": {
       const statusArg = normalizeStatus(content);
+      if (content.trim() && !statusArg) {
+        return {
+          replyText: "Status tidak dikenal. Gunakan #list, #list BARU, #list DIKERJAKAN, atau #list MENUNGGU.",
+          result: { ok: false },
+        };
+      }
       return listTickets(ctx, statusArg, repo);
     }
 
@@ -758,6 +939,15 @@ export async function dispatchCommand(ctx, command, def, content, repo) {
         result: { ok: true },
       };
     }
+
+    case "material":
+      return showMaterials(content, repo);
+
+    case "usematerial":
+      return useMaterials(content, repo);
+
+    case "addmaterial":
+      return addMaterial(content, repo);
 
     case "bantuan":
       return { replyText: helpText(), result: { ok: true } };

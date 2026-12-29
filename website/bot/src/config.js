@@ -51,6 +51,7 @@ export const config = {
   ticketsCollection: process.env.POCKETBASE_BOT_TICKETS_COLLECTION || "bot_tickets",
   logsCollection: process.env.POCKETBASE_BOT_LOGS_COLLECTION || "bot_logs",
   settingsCollection: process.env.POCKETBASE_BOT_SETTINGS_COLLECTION || "bot_settings",
+  roomsCollection: process.env.POCKETBASE_ROOMS_COLLECTION || "rooms",
 
   sessionDir: process.env.WHATSAPP_SESSION_DIR || path.join(ROOT, "data", "session"),
   sessionName: process.env.WHATSAPP_SESSION_NAME || "engineeringtus",
@@ -60,6 +61,7 @@ export const config = {
   // Auto start session saat service boot
   autoStart: process.env.BOT_AUTO_START !== "false",
 
+  siteUrl: normalizeUrl(process.env.BOT_SITE_URL || ""),
   timezone: process.env.BOT_TIMEZONE || "Asia/Makassar",
   googleNestIp: String(process.env.GOOGLE_NEST_IP || "").trim(),
   googleNestDiscoveryDir: String(process.env.GOOGLE_NEST_DISCOVERY_DIR || "").trim(),

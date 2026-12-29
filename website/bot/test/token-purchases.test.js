@@ -33,3 +33,40 @@ test("requires room, amount, and purpose and ignores non-hash messages", () => {
 test("formats normalized token values as rupiah", () => {
   assert.equal(formatTokenAmount(1_000_000), "Rp1.000.000");
 });
+
+test("accepts only exact database room names followed immediately by an amount", () => {
+  const rooms = ["D107", "Kamar 203", "1509", "D107 A"];
+  assert.deepEqual(parseTokenPurchaseMessage("#d107 20000 isi token 50k", rooms), {
+    room_name: "D107", amount: 20_000, amount_raw: "20000", purpose: "isi token 50k",
+  });
+  assert.equal(parseTokenPurchaseMessage("#1509 20k listrik", rooms)?.room_name, "1509");
+  assert.equal(parseTokenPurchaseMessage("#D107 A 20k listrik", rooms)?.room_name, "D107 A");
+  assert.equal(parseTokenPurchaseMessage("#D107X 20k listrik", rooms), null);
+  assert.equal(parseTokenPurchaseMessage("# D107 20k listrik", rooms), null);
+  assert.equal(parseTokenPurchaseMessage("#D107 salah 20k listrik", rooms), null);
+  assert.equal(parseTokenPurchaseMessage("#bebas 20k listrik", rooms), null);
+  assert.match(parseTokenPurchaseMessage("#D107 20k", rooms)?.error || "", /Keperluan/);
+});
+
+test("accepts a room short name and stores its canonical full name", () => {
+  const rooms = [
+    { name: "G218", room_name: "G218" },
+    { name: "BG18", room_name: "G218" },
+    { name: "BG18 A", room_name: "G218 A" },
+  ];
+  assert.equal(parseTokenPurchaseMessage("#bg18 50k topup", rooms)?.room_name, "G218");
+  assert.equal(parseTokenPurchaseMessage("#G218 50k topup", rooms)?.room_name, "G218");
+  assert.equal(parseTokenPurchaseMessage("#BG18 A 50k topup", rooms)?.room_name, "G218 A");
+  assert.equal(parseTokenPurchaseMessage("#BG18X 50k topup", rooms), null);
+  assert.equal(parseTokenPurchaseMessage("#BG18 topup 50k", rooms), null);
+  assert.match(parseTokenPurchaseMessage("#BG18 50k", rooms)?.error || "", /Keperluan/);
+});
+
+test("rejects ambiguous short names instead of choosing a room by order", () => {
+  const rooms = [
+    { name: "BG18", room_name: "G218" },
+    { name: "bg18", room_name: "G219" },
+  ];
+  assert.match(parseTokenPurchaseMessage("#BG18 50k topup", rooms)?.error || "", /beberapa room/);
+  assert.match(parseTokenPurchaseMessage("#BG18 50k topup", rooms.reverse())?.error || "", /beberapa room/);
+});

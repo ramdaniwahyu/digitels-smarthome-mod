@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { renderBotPage } from "../src/features/botPage.js";
+import { matchesBotGroupSearch, renderBotPage } from "../src/features/botPage.js";
 import { renderBotInboxPage } from "../src/features/botInboxPage.js";
+import { renderPublicNav } from "../src/features/publicNav.js";
 import { botTicketReportPhotos, botTicketReportRows } from "../src/features/botTicketReport.js";
 
 const ui = {
@@ -44,6 +45,46 @@ function render(status, busy = false, tickets = [], tab = "dashboard", query = "
     ui,
   });
 }
+
+test("pemulihan riwayat hanya tersedia untuk admin dan menampilkan laporan konflik", () => {
+  const html = renderBotPage({
+    state: {
+      currentUser: { role: "admin" },
+      bot: {
+        tab: "history",
+        whatsappGroups: [{ id: "g@g.us", name: "<Grup>" }],
+        ticketHistory: { status: "failed", error: "<gagal>", groups: [], results: [], issues: [{ kind: "ticket_conflict", ticket_id: "tkt123" }] },
+      },
+    },
+    ui,
+  });
+  assert.match(html, /data-bot-history-form/);
+  assert.match(html, /nomor ticket berbenturan/);
+  assert.match(html, /&lt;gagal&gt;/);
+  assert.match(html, /&lt;Grup&gt;/);
+  const nonAdmin = render({}, false, [], "history");
+  assert.doesNotMatch(nonAdmin, /data-bot-history-form/);
+  assert.doesNotMatch(nonAdmin, /data-bot-tab="history"/);
+});
+
+test("konfirmasi dan status pengiriman pemulihan terlihat tanpa dialog browser", () => {
+  const groups = [{ id: "1@g.us", name: "Grup" }];
+  const state = { currentUser: { role: "admin" }, bot: {
+    tab: "history", whatsappGroups: groups,
+    ticketHistoryConfirming: true,
+  } };
+  const confirmHtml = renderBotPage({ state, ui });
+  assert.match(confirmHtml, /data-bot-history-form novalidate/);
+  assert.match(confirmHtml, /data-bot-history-confirm/);
+  assert.match(confirmHtml, /data-bot-history-cancel/);
+  state.bot.ticketHistoryConfirming = false;
+  state.bot.ticketHistoryStarting = true;
+  state.bot.ticketHistoryStartingSlow = true;
+  const waitingHtml = renderBotPage({ state, ui });
+  assert.match(waitingHtml, /Status: memulai/);
+  assert.match(waitingHtml, /Server belum merespons/);
+  assert.match(waitingHtml, /type="submit" disabled/);
+});
 
 test("pengaturan menampilkan QR saat pairing dan mengunci aksi mulai", () => {
   const html = render({
@@ -162,6 +203,16 @@ test("halaman bot menyediakan target DOM terpisah untuk pembaruan polling", () =
   assert.match(logs, /data-bot-logs-content/);
 });
 
+test("header bot menampilkan status koneksi dan tab yang sedang dipilih", () => {
+  const ready = render({ state: "READY" }, false, [], "dashboard", "", "admin");
+  const disconnected = render({ state: "DISCONNECTED" }, false, [], "tickets", "", "admin");
+
+  assert.match(ready, /data-bot-status-badge><span>Terhubung<\/span>/);
+  assert.match(ready, /data-bot-tab="dashboard" aria-current="page"/);
+  assert.match(disconnected, /data-bot-status-badge><span>Terputus<\/span>/);
+  assert.match(disconnected, /data-bot-tab="tickets" aria-current="page"/);
+});
+
 test("dashboard menampilkan ringkasan fitur dan grafik operasional", () => {
   const html = renderBotPage({
     state: {
@@ -256,6 +307,11 @@ test("daftar ticket ringkas dan detail menampilkan isi serta riwayat progress", 
   assert.match(html, /Dokumentasi penyelesaian \(1\)/);
   assert.match(html, /src="https:\/\/example\.test\/api\/files\/bot_tickets\/record\/completion-1\.jpg"/);
   assert.match(html, /class="bot-ticket-thumbnail" src="https:\/\/example\.test\/api\/files\/bot_tickets\/record\/photo-1\.jpg"/);
+  assert.match(html, /data-bot-ticket-note="tkt1220261"/);
+  assert.match(html, /data-bot-ticket-media="tkt1220261"/);
+  assert.match(html, /data-bot-ticket-media="tkt1220261" aria-describedby="bot-ticket-media-hint-tkt1220261"/);
+  assert.match(html, /id="bot-ticket-media-hint-tkt1220261"/);
+  assert.match(html, /video\/quicktime/);
   assert.match(html, /Dokumentasi \(2\)/);
   assert.match(html, /href="https:\/\/example\.test\/api\/files\/bot_tickets\/record\/photo-1\.jpg"/);
   assert.match(html, /href="https:\/\/example\.test\/api\/files\/bot_tickets\/record\/photo-2\.jpg"/);
@@ -405,13 +461,6 @@ test("inbox ticket menampilkan foto serta nama WhatsApp dan grup", () => {
               "https://example.test/api/files/bot_tickets/record/photo-2.jpg",
             ],
           },
-          {
-            ticket_id: "tkt1220262",
-            type: "COMPLAIN",
-            status: "BARU",
-            content: "Lampu mati",
-            reporter: "Budi",
-          },
         ],
       },
     },
@@ -420,11 +469,53 @@ test("inbox ticket menampilkan foto serta nama WhatsApp dan grup", () => {
 
   assert.match(html, /Dewi Putri/);
   assert.match(html, /WRART Guest Services/);
-  assert.match(html, /class="bot-inbox-photo-grid"/);
+  assert.match(html, /class="ticket-card-photos"/);
   assert.match(html, /alt="Dokumentasi 2 ticket tkt1220261"/);
   assert.match(html, /src="https:\/\/example\.test\/api\/files\/bot_tickets\/record\/photo-1\.jpg"/);
   assert.match(html, /src="https:\/\/example\.test\/api\/files\/bot_tickets\/record\/photo-2\.jpg"/);
   assert.doesNotMatch(html, /tkt1220262/);
+});
+
+test("inbox ticket menampilkan pagination hasil server dan error secara jelas", () => {
+  const html = renderBotInboxPage({
+    state: { botInbox: {
+      tickets: [{ ticket_id: "ticket-51", content: "AC bocor" }],
+      pagination: { page: 2, perPage: 50, totalPages: 3, totalItems: 101 },
+      stats: { total: 130, byType: { COMPLAIN: 12 } },
+    } },
+    ui,
+  });
+  assert.match(html, /51-51 dari 101 ticket/);
+  assert.match(html, /Halaman 2 dari 3/);
+  assert.match(html, /data-bot-inbox-page="1"/);
+  assert.match(html, /data-bot-inbox-page="3"/);
+  assert.match(html, /<strong>12<\/strong><span>Komplain/);
+  const errorHtml = renderBotInboxPage({ state: { botInbox: { error: "Koneksi gagal" } }, ui });
+  assert.match(errorHtml, /Gagal memuat ticket: Koneksi gagal/);
+});
+
+test("bagian token publik menampilkan saldo, penggunaan, dan daftar", async () => {
+  const { renderTokenPublicSection } = await import("../src/features/tokenPublicPage.js");
+  const html = renderTokenPublicSection({
+    state: {
+      tokenPublic: {
+        balance: { balance: 1_500_000, low_balance_threshold: 2_000_000 },
+        summary: { count: 2, totalAmount: 120000, monthCount: 1, monthAmount: 20000, byMonth: { "2026-12": { count: 1, amount: 20000 } } },
+        purchases: [{ created_at: "2026-12-01T01:00:00Z", room_name: "D107", amount: 20000, purpose: "Listrik", sender: "Budi", photo_url: "/proof.jpg" }],
+        pagination: { page: 1, totalPages: 1, totalItems: 1 },
+      },
+    },
+    ui,
+  });
+
+  assert.match(html, /Rp1\.500\.000/);
+  assert.match(html, /token-balance-hero low/);
+  assert.match(html, /D107/);
+  assert.match(html, /src="\/proof\.jpg"/);
+  for (const label of ["Home", "Jadwal", "Electricity", "Database", "Ticket"]) {
+    assert.match(renderPublicNav({ active: "", ui }), new RegExp(`>${label}</button>`));
+  }
+  assert.doesNotMatch(renderPublicNav({ active: "", ui }), />Token</);
 });
 
 test("tab jadwal admin menampilkan form, grup, riwayat, dan kontrol pause", () => {
@@ -499,6 +590,63 @@ test("tab grup admin menampilkan allowlist dan tidak tersedia untuk non-admin", 
   assert.doesNotMatch(userHtml, /data-bot-groups-form/);
 });
 
+test("pencarian grup mencocokkan nama dan ID tanpa kehilangan pilihan tersembunyi", () => {
+  assert.equal(matchesBotGroupSearch("Enginéering 120363@g.us", "120363 ENGINEERING"), true);
+  assert.equal(matchesBotGroupSearch("Engineering 120363@g.us", "tamu"), false);
+  const html = renderBotPage({
+    state: {
+      currentUser: { role: "admin" },
+      bot: {
+        tab: "groups",
+        whatsappGroups: [{ id: "1@g.us", name: "Engineering" }, { id: "2@g.us", name: "Tamu" }],
+        allowedGroupIds: ["1@g.us"],
+        allowedGroupDraft: ["1@g.us", "2@g.us"],
+        groupQuery: "engineering",
+      },
+    },
+    ui,
+  });
+  assert.match(html, /data-bot-group-search value="engineering"/);
+  assert.match(html, /data-bot-group-row hidden>\s*<input type="checkbox" name="allowed_group_ids" value="2@g\.us" checked>/);
+  assert.match(html, /name="allowed_group_ids" value="1@g\.us" checked/);
+});
+
+test("draft grup yang tidak tersedia tetap dapat dilihat dan dihapus", () => {
+  const html = renderBotPage({
+    state: { currentUser: { role: "admin" }, bot: {
+      tab: "groups",
+      whatsappGroups: [{ id: "1@g.us", name: "Engineering" }],
+      allowedGroupDraft: ["missing@g.us"],
+    } },
+    ui,
+  });
+  assert.match(html, /name="allowed_group_ids" value="missing@g\.us" checked/);
+  assert.match(html, /tidak tersedia atau tidak diizinkan/);
+});
+
+test("pilihan pengingat checklist hanya menampilkan grup diizinkan dan mempertahankan pilihan tersimpan", () => {
+  const html = renderBotPage({
+    state: {
+      currentUser: { role: "admin" },
+      bot: {
+        tab: "groups",
+        settings: { checklistReminderGroupIds: ["120363@g.us", "old@g.us"] },
+        whatsappGroups: [
+          { id: "120363@g.us", name: "Engineering" },
+          { id: "120364@g.us", name: "Lainnya" },
+        ],
+        allowedGroupIds: ["120363@g.us"],
+      },
+    },
+    ui,
+  });
+  assert.match(html, /data-bot-checklist-groups-form/);
+  assert.match(html, /name="checklist_group_ids" value="120363@g\.us" checked/);
+  assert.doesNotMatch(html, /name="checklist_group_ids" value="120364@g\.us"/);
+  assert.match(html, /name="checklist_group_ids" value="old@g\.us" checked/);
+  assert.match(html, /tidak tersedia atau tidak diizinkan/);
+});
+
 test("tab token menampilkan ringkasan, daftar transaksi, pencarian, dan ekspor hanya untuk admin", () => {
   const adminHtml = renderBotPage({
     state: {
@@ -507,6 +655,7 @@ test("tab token menampilkan ringkasan, daftar transaksi, pencarian, dan ekspor h
         status: { state: "READY", module_available: true },
         tab: "tokens",
         tokenPurchases: [{
+          id: "purchase1",
           room_name: "Kamar 203",
           amount: 20_000,
           purpose: "Isi token AC",
@@ -534,6 +683,8 @@ test("tab token menampilkan ringkasan, daftar transaksi, pencarian, dan ekspor h
 
   assert.match(adminHtml, /data-bot-tab="tokens"/);
   assert.match(adminHtml, /data-bot-token-purchase-export/);
+  assert.match(adminHtml, /data-bot-token-purchase-pdf/);
+  assert.match(adminHtml, /data-bot-token-groups-form/);
   assert.match(adminHtml, /Rp220\.000/);
   assert.match(adminHtml, /Rp40\.000/);
   assert.match(adminHtml, /class="metric-card token-balance-card"/);
@@ -546,9 +697,62 @@ test("tab token menampilkan ringkasan, daftar transaksi, pencarian, dan ekspor h
   assert.match(adminHtml, /Foto bukti Kamar 203/);
   assert.match(adminHtml, /src="\/pb\/api\/files\/bot_token_purchases\/purchase-1\/receipt\.jpg"/);
   assert.match(adminHtml, /data-bot-token-purchase-pagination/);
+  assert.match(adminHtml, /data-bot-token-purchase-new/);
+  assert.match(adminHtml, /data-bot-token-purchase-edit="purchase1"/);
   assert.match(adminHtml, /value="Kamar"/);
+  assert.ok(adminHtml.indexOf("Ringkasan Pengeluaran Token") < adminHtml.indexOf("<h2>Pembelian Token</h2>"));
+  assert.ok(adminHtml.indexOf("<h2>Pembelian Token</h2>") < adminHtml.indexOf("Grup Pendataan dan Save"));
+  assert.ok(adminHtml.indexOf("<h2>Pembelian Token</h2>") < adminHtml.indexOf("Kirim Rekap Saat Saldo Menipis"));
   assert.doesNotMatch(userHtml, /data-bot-tab="tokens"/);
   assert.doesNotMatch(userHtml, /data-bot-token-purchase-export/);
+  assert.doesNotMatch(userHtml, /data-bot-token-purchase-pdf/);
+  assert.doesNotMatch(userHtml, /data-bot-token-purchase-new/);
+});
+
+test("pilihan grup token hanya memuat grup yang diizinkan dan mempertahankan pilihan", () => {
+  const html = renderBotPage({
+    state: {
+      currentUser: { role: "admin" },
+      bot: {
+        status: { state: "READY" },
+        tab: "tokens",
+        settings: { tokenSourceGroupId: "source@g.us", tokenSaveGroupId: "save@g.us" },
+        allowedGroupIds: ["source@g.us", "save@g.us"],
+        whatsappGroups: [
+          { id: "source@g.us", name: "Pendataan" },
+          { id: "save@g.us", name: "Save" },
+          { id: "other@g.us", name: "Tidak Diizinkan" },
+        ],
+      },
+    },
+    ui,
+  });
+  assert.match(html, /value="source@g\.us" selected>Pendataan/);
+  assert.match(html, /value="save@g\.us" selected>Save/);
+  assert.doesNotMatch(html, /value="other@g\.us"/);
+});
+
+test("form manual token mempertahankan draft dan foto lama saat mengedit", () => {
+  const html = renderBotPage({
+    state: {
+      currentUser: { role: "admin" },
+      bot: {
+        tab: "tokens",
+        tokenPurchaseDraft: {
+          id: "purchase1", room_name: "Kamar 203", amount: "20000", admin_fee: "500",
+          purpose: "Isi listrik", date: "2026-03-10T10:00", hasPhoto: true,
+        },
+        tokenPurchaseError: "Transaksi telah berubah.",
+      },
+    },
+    ui,
+  });
+  assert.match(html, /data-bot-token-purchase-form/);
+  assert.match(html, /Edit Transaksi Token/);
+  assert.match(html, /value="2026-03-10T10:00"/);
+  assert.match(html, /Foto lama tetap disimpan/);
+  assert.match(html, /role="alert"[^>]*>Transaksi telah berubah\./);
+  assert.match(html, /name="photo" accept="image\/jpeg,image\/png,image\/webp,image\/gif"/);
 });
 
 test("tab token menampilkan form saldo awal sebelum saldo diatur", () => {
@@ -568,6 +772,25 @@ test("tab token menampilkan form saldo awal sebelum saldo diatur", () => {
   assert.match(html, /Saldo awal \(Rp\)/);
   assert.match(html, /placeholder="Contoh: 10000000"/);
   assert.doesNotMatch(html, /data-bot-token-balance-topup-form/);
+});
+
+test("admin memilih beberapa kontak untuk pencatatan token tanpa kehilangan kontak yang belum dimuat", () => {
+  const html = renderBotPage({
+    state: {
+      currentUser: { role: "admin" },
+      bot: {
+        tab: "tokens",
+        settings: { allowedTokenSenderIds: ["628111@c.us", "628222@c.us"] },
+        contacts: [{ id: "628111@c.us", name: "Admin Satu", number: "628111" }],
+        contactsLoaded: true,
+      },
+    },
+    ui,
+  });
+  assert.match(html, /data-bot-token-senders-form/);
+  assert.match(html, /name="token_sender_ids" value="628111@c\.us" checked/);
+  assert.match(html, /name="token_sender_ids" value="628222@c\.us" checked/);
+  assert.match(html, /kontak belum dimuat atau tidak tersedia/);
 });
 
 test("tab token selalu menampilkan top up setelah saldo awal diatur", () => {

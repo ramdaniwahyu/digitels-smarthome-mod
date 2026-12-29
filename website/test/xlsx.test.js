@@ -56,3 +56,19 @@ test("XLSX report without documentation photos remains a single worksheet", asyn
   assert.doesNotMatch(workbook, /xl\/drawings\/drawing1\.xml/);
   assert.doesNotMatch(workbook, /xl\/media\/image1\.jpg/);
 });
+
+test("XLSX token report embeds a receipt in the matching transaction row", async () => {
+  const imageBytes = new Uint8Array([0xff, 0xd8, 0xff, 0x10]);
+  const blob = makeXlsxBlob(
+    [["Ruangan", "Foto bukti"], ["Kamar 203", ""]],
+    [24, 24],
+    { sheetName: "Pembelian Token", images: [{ bytes: imageBytes, row: 2, column: 1 }] },
+  );
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const workbook = new TextDecoder().decode(bytes);
+  assert.match(workbook, /<xdr:col>1<\/xdr:col>/);
+  assert.match(workbook, /<xdr:row>1<\/xdr:row>/);
+  assert.match(workbook, /<row r="2" ht="78" customHeight="1">/);
+  assert.match(workbook, /Target="\.\.\/media\/image1\.jpg"/);
+  assert.ok(containsBytes(bytes, imageBytes));
+});

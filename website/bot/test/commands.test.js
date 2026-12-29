@@ -28,6 +28,9 @@ function createRepo() {
     async findTicket(ticketId) {
       return tickets.find((item) => item.ticket_id === ticketId) || null;
     },
+    async findDuplicateTicket() {
+      return null;
+    },
     async createTicket(ticket) {
       ticket.progress_updates = ticket.progress_updates || [];
       tickets.push(ticket);
@@ -402,8 +405,11 @@ test("#list menampilkan semua ticket terbuka dan mengecualikan ticket tertutup",
   assert.equal((replyText.match(/tkt122026/g) || []).length, 13);
   assert.doesNotMatch(replyText, /tkt1220261\b/);
   assert.doesNotMatch(replyText, /tkt1220262\b/);
-  assert.match(replyText, /tkt1220263 \[DIKERJAKAN\]/);
-  assert.match(replyText, /tkt1220264 \[MENUNGGU\]/);
+  assert.match(replyText, /tkt1220263\*[\s\S]*?Status: DIKERJAKAN/);
+  assert.match(replyText, /tkt1220264\*[\s\S]*?Status: MENUNGGU/);
+  assert.match(replyText, /Isi: Masalah nomor 2/);
+  assert.match(replyText, /Prioritas: NORMAL/);
+  assert.match(replyText, /PIC: Belum ditentukan/);
 });
 
 test("#list bisa disaring per status", async () => {
@@ -422,12 +428,22 @@ test("#list bisa disaring per status", async () => {
     createCtx(),
     "list",
     BOT_CONFIG.COMMANDS.list,
-    "SELESAI",
+    "BARU",
     repo,
   );
 
-  assert.match(replyText, /Ticket berstatus SELESAI \(1\)/);
-  assert.match(replyText, /tkt1220261/);
+  assert.match(replyText, /Ticket berstatus BARU \(1\)/);
+  assert.match(replyText, /tkt1220262/);
+  assert.doesNotMatch(replyText, /tkt1220261\b/);
+});
+
+test("#list menolak status tertutup dan status yang tidak dikenal", async () => {
+  const repo = createRepo();
+  for (const status of ["SELESAI", "DIBATALKAN", "keliru"]) {
+    const result = await dispatchCommand(createCtx(), "list", BOT_CONFIG.COMMANDS.list, status, repo);
+    assert.equal(result.result.ok, false);
+    assert.match(result.replyText, /BARU.*DIKERJAKAN.*MENUNGGU/);
+  }
 });
 
 test("#ringkasan menampilkan statistik", async () => {
@@ -498,4 +514,44 @@ test("summaryText menyertakan daftar ticket hari ini", async () => {
   const text = summaryText(await repo.listTickets());
   assert.match(text, /Ringkasan Engineering/);
   assert.match(text, /AC bocor/);
+});
+
+test("perintah material: tambah, pakai, dan daftar stok", async () => {
+  const materials = [];
+  const repo = {
+    async listMaterials() { return materials.map((item) => ({ ...item })); },
+    async createMaterial(item) { materials.push(item); },
+    async updateMaterial(itemId, patch) { Object.assign(materials.find((item) => item.item_id === itemId), patch); },
+  };
+  const run = (command, content) => dispatchCommand(createCtx(), command, BOT_CONFIG.COMMANDS[command], content, repo);
+
+  assert.equal(resolveCommand("usematerial").command, "usematerial");
+  let reply = await run("addmaterial", "lampu led 12 watt 20");
+  assert.match(reply.replyText, /ID: M001/);
+  await run("addmaterial", "kabel nya 1,5 mm 5");
+  assert.equal(materials[1].item_id, "M002");
+  assert.equal((await run("addmaterial", "LAMPU LED 12 WATT 3")).result.ok, false);
+  assert.equal((await run("addmaterial", "tanpa jumlah")).result.ok, false);
+
+  reply = await run("usematerial", "m1 2 2 1 kamar 203");
+  assert.equal(reply.result.ok, true);
+  assert.match(reply.replyText, /Lokasi: kamar 203/);
+  assert.equal(materials[0].stock, 18);
+  assert.equal(materials[0].used, 2);
+  assert.equal(materials[1].stock, 4);
+
+  reply = await run("usematerial", "m1 1");
+  assert.equal(reply.result.ok, false);
+  assert.match(reply.replyText, /Lokasi/);
+  assert.equal(materials[0].stock, 18);
+
+  reply = await run("usematerial", "M001 1 M002 99 lobi");
+  assert.equal(reply.result.ok, false);
+  assert.equal(materials[0].stock, 18);
+  assert.equal((await run("usematerial", "M009 1 lobi")).result.ok, false);
+  assert.equal((await run("usematerial", "M001")).result.ok, false);
+
+  reply = await run("material", "kabel");
+  assert.match(reply.replyText, /M002 \| kabel nya 1,5 mm \| 4/);
+  assert.doesNotMatch(reply.replyText, /M001/);
 });

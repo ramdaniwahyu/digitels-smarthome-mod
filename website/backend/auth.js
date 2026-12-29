@@ -1,6 +1,7 @@
 import "./env.js";
 import crypto from "node:crypto";
 import PocketBase from "pocketbase";
+import { configurePocketBaseAuth } from "./pocketbase-auth.js";
 
 const DEFAULT_SECRET = "engineeringTus-dev-secret-change-me";
 function normalizePocketBaseUrl(value = "") {
@@ -22,7 +23,22 @@ const POCKETBASE_EMAIL = process.env.POCKETBASE_EMAIL || process.env.PB_EMAIL ||
 const POCKETBASE_PASSWORD = process.env.POCKETBASE_PASSWORD || process.env.PB_PASSWORD || "";
 const POCKETBASE_AUTH_COLLECTION = process.env.POCKETBASE_AUTH_COLLECTION || "users";
 const POCKETBASE_APP_USERS_COLLECTION = process.env.POCKETBASE_APP_USERS_COLLECTION || "app_users";
+const VERIFICATION_COLLECTION = "app_user_verifications";
 const pb = POCKETBASE_URL ? new PocketBase(POCKETBASE_URL) : null;
+const publicPb = POCKETBASE_URL ? new PocketBase(POCKETBASE_URL) : null;
+publicPb?.autoCancellation(false);
+const authenticatePocketBase = pb ? configurePocketBaseAuth(pb, {
+  email: POCKETBASE_EMAIL,
+  password: POCKETBASE_PASSWORD,
+  collection: POCKETBASE_AUTH_COLLECTION,
+}) : null;
+
+export class AuthInputError extends Error {
+  constructor(message) {
+    super(message);
+    this.statusCode = 400;
+  }
+}
 
 function base64Url(input) {
   return Buffer.from(input).toString("base64url");
@@ -69,10 +85,12 @@ function publicUser(user) {
   return {
     id: user.id,
     name: user.name,
+    username: user.username || "",
     email: user.email,
     role: user.role,
     active: user.active !== false,
     verified: user.verified === true,
+    approval_status: user.approval_status || "approved",
     created_at: user.created_at,
     updated_at: user.updated_at,
   };
@@ -90,37 +108,25 @@ function pocketBaseField(name, type) {
 
 async function ensurePocketBaseAuth() {
   if (!pb) throw new Error("PocketBase wajib dikonfigurasi untuk autentikasi.");
-  pb.autoCancellation(false);
-  if (pb.authStore.isValid || !POCKETBASE_EMAIL || !POCKETBASE_PASSWORD) return true;
-  const authCollections = [POCKETBASE_AUTH_COLLECTION, "_superusers"].filter((value, index, items) => value && items.indexOf(value) === index);
-  let lastError = null;
-  for (const collectionName of authCollections) {
-    try {
-      await pb.collection(collectionName).authWithPassword(POCKETBASE_EMAIL, POCKETBASE_PASSWORD);
-      return true;
-    } catch (error) {
-      lastError = error;
-    }
-  }
-  throw lastError || new Error("PocketBase auth gagal");
+  return authenticatePocketBase();
 }
 
+let appUsersSchemaPromise = null;
 async function ensureAppUsersCollection() {
+  if (!appUsersSchemaPromise) {
+    appUsersSchemaPromise = ensureAppUsersCollectionOnce().finally(() => { appUsersSchemaPromise = null; });
+  }
+  return appUsersSchemaPromise;
+}
+
+async function ensureAppUsersCollectionOnce() {
   if (!pb) return false;
   await ensurePocketBaseAuth();
+  let collection;
   try {
-    const collection = await pb.collections.getOne(POCKETBASE_APP_USERS_COLLECTION);
-    const fields = collection.fields || collection.schema || [];
-    const existingNames = new Set(fields.map((field) => field.name));
-    const missingFields = [
-      pocketBaseField("verified", "bool"),
-      pocketBaseField("pb_auth_id", "text"),
-      pocketBaseField("verification_sent_at", "text"),
-    ].filter((field) => !existingNames.has(field.name));
-    if (missingFields.length) {
-      await pb.collections.update(collection.id, { fields: [...fields, ...missingFields] });
-    }
-  } catch {
+    collection = await pb.collections.getOne(POCKETBASE_APP_USERS_COLLECTION);
+  } catch (error) {
+    if (error?.status !== 404) throw error;
     await pb.collections.create({
       name: POCKETBASE_APP_USERS_COLLECTION,
       type: "base",
@@ -128,78 +134,59 @@ async function ensureAppUsersCollection() {
       fields: [
         pocketBaseField("local_id", "text"),
         pocketBaseField("name", "text"),
+        pocketBaseField("username", "text"),
         pocketBaseField("email", "text"),
         pocketBaseField("role", "text"),
         pocketBaseField("active", "bool"),
         pocketBaseField("verified", "bool"),
         pocketBaseField("pb_auth_id", "text"),
         pocketBaseField("verification_sent_at", "text"),
+        pocketBaseField("approval_status", "text"),
         pocketBaseField("password_hash", "text"),
         pocketBaseField("created_at", "text"),
         pocketBaseField("updated_at", "text"),
       ],
-      indexes: [],
+      indexes: [`CREATE UNIQUE INDEX idx_app_users_username ON ${POCKETBASE_APP_USERS_COLLECTION} (username) WHERE username != ''`],
       listRule: null,
       viewRule: null,
       createRule: null,
       updateRule: null,
       deleteRule: null,
     });
+    return true;
+  }
+  const fields = collection.fields || collection.schema || [];
+  const existingNames = new Set(fields.map((field) => field.name));
+  const missingFields = [
+    pocketBaseField("username", "text"),
+    pocketBaseField("verified", "bool"),
+    pocketBaseField("pb_auth_id", "text"),
+    pocketBaseField("verification_sent_at", "text"),
+    pocketBaseField("approval_status", "text"),
+  ].filter((field) => !existingNames.has(field.name));
+  const usernameIndex = `CREATE UNIQUE INDEX idx_app_users_username ON ${POCKETBASE_APP_USERS_COLLECTION} (username) WHERE username != ''`;
+  const indexes = collection.indexes || [];
+  if (missingFields.length || !indexes.some((index) => index.includes("idx_app_users_username"))) {
+    await pb.collections.update(collection.id, {
+      fields: [...fields, ...missingFields],
+      indexes: indexes.some((index) => index.includes("idx_app_users_username")) ? indexes : [...indexes, usernameIndex],
+    });
   }
   return true;
-}
-
-function pbString(value = "") {
-  return String(value ?? "").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-}
-
-async function findPocketBaseAuthUser(email) {
-  if (!pb) throw new Error("PocketBase belum dikonfigurasi.");
-  await ensurePocketBaseAuth();
-  try {
-    return await pb.collection(POCKETBASE_AUTH_COLLECTION).getFirstListItem(`email="${pbString(email)}"`);
-  } catch (error) {
-    if (error?.status === 404 || error?.response?.code === 404) return null;
-    throw error;
-  }
-}
-
-async function ensurePocketBaseAuthUser(user, password) {
-  if (!pb) throw new Error("PocketBase belum dikonfigurasi.");
-  await ensurePocketBaseAuth();
-  const existing = await findPocketBaseAuthUser(user.email);
-  if (existing) return existing;
-  return pb.collection(POCKETBASE_AUTH_COLLECTION).create({
-    email: user.email,
-    emailVisibility: true,
-    password,
-    passwordConfirm: password,
-    name: user.name,
-  });
-}
-
-async function requestPocketBaseEmailVerification(email) {
-  if (!pb) throw new Error("PocketBase belum dikonfigurasi.");
-  await ensurePocketBaseAuth();
-  await pb.collection(POCKETBASE_AUTH_COLLECTION).requestVerification(email);
-  return true;
-}
-
-async function pocketBaseEmailVerified(email) {
-  const record = await findPocketBaseAuthUser(email);
-  return record ? record.verified === true : false;
 }
 
 function recordToUser(record) {
   return {
     id: record.local_id || record.id,
     name: record.name,
+    username: record.username || "",
     email: record.email,
     role: record.role,
     active: record.active !== false,
     verified: record.verified === true,
     pb_auth_id: record.pb_auth_id,
     verification_sent_at: record.verification_sent_at,
+    approval_status: record.approval_status,
     password_hash: record.password_hash,
     created_at: record.created_at,
     updated_at: record.updated_at,
@@ -213,36 +200,28 @@ async function readUsersFromPocketBase() {
   return records.map(recordToUser);
 }
 
-async function syncUsersToPocketBase(users) {
+async function saveUserToPocketBase(user) {
   if (!pb) throw new Error("PocketBase belum dikonfigurasi.");
   await ensureAppUsersCollection();
   const records = await pb.collection(POCKETBASE_APP_USERS_COLLECTION).getFullList();
-  const existingByLocalId = new Map(records.map((record) => [record.local_id || record.id, record]));
-  const nextIds = new Set(users.map((user) => user.id));
-
-  for (const user of users) {
-    const body = {
-      local_id: user.id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      active: user.active !== false,
-      verified: user.verified === true,
-      pb_auth_id: user.pb_auth_id || "",
-      verification_sent_at: user.verification_sent_at || "",
-      password_hash: user.password_hash,
-      created_at: user.created_at,
-      updated_at: user.updated_at,
-    };
-    const existing = existingByLocalId.get(user.id);
-    if (existing) await pb.collection(POCKETBASE_APP_USERS_COLLECTION).update(existing.id, body);
-    else await pb.collection(POCKETBASE_APP_USERS_COLLECTION).create(body);
-  }
-
-  for (const record of records) {
-    const localId = record.local_id || record.id;
-    if (!nextIds.has(localId)) await pb.collection(POCKETBASE_APP_USERS_COLLECTION).delete(record.id);
-  }
+  const existing = records.find((record) => (record.local_id || record.id) === user.id);
+  const body = {
+    local_id: user.id,
+    name: user.name,
+    username: user.username || "",
+    email: user.email,
+    role: user.role,
+    active: user.active !== false,
+    verified: user.verified === true,
+    pb_auth_id: user.pb_auth_id || "",
+    verification_sent_at: user.verification_sent_at || "",
+    approval_status: user.approval_status || "",
+    password_hash: user.password_hash,
+    created_at: user.created_at,
+    updated_at: user.updated_at,
+  };
+  if (existing) await pb.collection(POCKETBASE_APP_USERS_COLLECTION).update(existing.id, body);
+  else await pb.collection(POCKETBASE_APP_USERS_COLLECTION).create(body);
 }
 
 function hashPassword(password, salt = crypto.randomBytes(16).toString("hex")) {
@@ -262,39 +241,152 @@ async function readUsers() {
   return readUsersFromPocketBase();
 }
 
-async function writeUsers(users) {
-  await syncUsersToPocketBase(users);
+function verificationWebsiteUrl() {
+  const configured = process.env.APP_PUBLIC_URL || process.env.POCKETBASE_PUBLIC_URL || "";
+  let url;
+  try {
+    url = new URL(configured);
+  } catch {
+    throw new Error("APP_PUBLIC_URL atau POCKETBASE_PUBLIC_URL harus berisi URL publik website.");
+  }
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+    throw new Error("URL publik website tidak valid.");
+  }
+  if (process.env.NODE_ENV === "production" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+    throw new Error("APP_PUBLIC_URL harus dapat diakses dari perangkat pengguna.");
+  }
+  if (!process.env.APP_PUBLIC_URL) url.pathname = url.pathname.replace(/\/pb\/?$/, "/");
+  url.search = "";
+  url.hash = "";
+  return url.toString().replace(/\/?$/, "/");
 }
 
-export async function authenticateUser(email, password) {
+let verificationSchemaPromise = null;
+async function ensureVerificationCollection() {
+  if (!verificationSchemaPromise) {
+    verificationSchemaPromise = ensureVerificationCollectionOnce().finally(() => { verificationSchemaPromise = null; });
+  }
+  return verificationSchemaPromise;
+}
+
+async function ensureVerificationCollectionOnce() {
+  await ensurePocketBaseAuth();
+  const link = `${verificationWebsiteUrl()}#verify-email={TOKEN}`;
+  const template = {
+    subject: "Verifikasi email engineeringTus",
+    body: `<p>Terima kasih telah mendaftar.</p><p><a href="${link}">Verifikasi email</a></p><p>Jika Anda tidak mendaftar, abaikan email ini.</p>`,
+  };
+  let collection;
+  try {
+    collection = await pb.collections.getOne(VERIFICATION_COLLECTION);
+  } catch (error) {
+    if (error?.status !== 404) throw error;
+    return pb.collections.create({
+      name: VERIFICATION_COLLECTION,
+      type: "auth",
+      listRule: null, viewRule: null, createRule: null, updateRule: null, deleteRule: null,
+      verificationTemplate: template,
+    });
+  }
+  if (collection.type !== "auth") throw new Error("Koleksi verifikasi PocketBase bukan koleksi auth.");
+  if (collection.verificationTemplate?.body !== template.body || collection.verificationTemplate?.subject !== template.subject) {
+    return pb.collections.update(collection.id, { verificationTemplate: template });
+  }
+  return collection;
+}
+
+async function createVerificationRecord(email) {
+  await ensureVerificationCollection();
+  const password = crypto.randomBytes(32).toString("base64url");
+  return pb.collection(VERIFICATION_COLLECTION).create({ email, password, passwordConfirm: password });
+}
+
+async function sendVerification(email) {
+  await ensureVerificationCollection();
+  await publicPb.collection(VERIFICATION_COLLECTION).requestVerification(email);
+}
+
+async function linkVerification(user) {
+  const record = await createVerificationRecord(user.email);
+  try {
+    await saveUserToPocketBase({
+      ...user,
+      pb_auth_id: record.id,
+      active: true,
+      verified: false,
+      approval_status: "pending_verification",
+      updated_at: new Date().toISOString(),
+    });
+  } catch (error) {
+    if (error?.status === 400) {
+      try {
+        await pb.collection(VERIFICATION_COLLECTION).delete(record.id);
+      } catch (cleanupError) {
+        console.error("[auth] gagal membersihkan akun verifikasi:", cleanupError.message);
+      }
+    } else {
+      console.error("[auth] status penyimpanan akun tidak dapat dipastikan; akun verifikasi dipertahankan.");
+    }
+    throw error;
+  }
+}
+
+export async function confirmEmailVerification(token) {
+  if (typeof token !== "string" || !token || token.length > 4096) throw new AuthInputError("Tautan verifikasi tidak valid.");
+  if (!publicPb) throw new Error("PocketBase belum dikonfigurasi.");
+  try {
+    await publicPb.collection(VERIFICATION_COLLECTION).confirmVerification(token);
+  } catch (error) {
+    if (error?.status === 400) throw new AuthInputError("Tautan verifikasi tidak valid atau sudah kedaluwarsa.");
+    throw error;
+  }
+}
+
+export async function authenticateUser(identity, password) {
   const users = await readUsers();
-  const user = users.find((item) => item.email.toLowerCase() === String(email || "").toLowerCase());
-  if (!user || user.active === false || !verifyPassword(password, user.password_hash)) return null;
-  if (user.role !== "admin" && pb) {
-    let authUser = await findPocketBaseAuthUser(user.email);
-    if (!authUser) {
-      authUser = await ensurePocketBaseAuthUser(user, password);
-      await requestPocketBaseEmailVerification(user.email);
-      user.pb_auth_id = authUser?.id || "";
-      user.verification_sent_at = new Date().toISOString();
-      await writeUsers(users);
-      throw new Error("email_verification_sent");
+  const normalized = String(identity || "").trim().toLowerCase();
+  const user = users.find((item) => item.email.toLowerCase() === normalized || (item.username && item.username === normalized));
+  if (!user || !verifyPassword(password, user.password_hash)) return null;
+  if (!user.pb_auth_id && user.approval_status === "pending") {
+    await linkVerification(user);
+    await sendVerification(user.email);
+    throw new Error("email_verification_sent");
+  }
+  if (user.active === false) return null;
+  if (user.pb_auth_id) {
+    const verification = await pb.collection(VERIFICATION_COLLECTION).getOne(user.pb_auth_id);
+    if (verification.email?.toLowerCase() !== user.email.toLowerCase() || verification.verified !== true) {
+      throw new Error("email_unverified");
     }
-    const verified = authUser.verified === true;
-    if (!verified) {
-      await requestPocketBaseEmailVerification(user.email).catch(() => false);
-      user.pb_auth_id = authUser.id;
-      user.verification_sent_at = new Date().toISOString();
-      await writeUsers(users);
-      throw new Error("email_not_verified");
+    if (!user.verified || user.approval_status !== "approved") {
+      const records = await pb.collection(POCKETBASE_APP_USERS_COLLECTION).getFullList();
+      const record = records.find((item) => (item.local_id || item.id) === user.id);
+      if (!record) throw new Error("Akun tidak ditemukan.");
+      await pb.collection(POCKETBASE_APP_USERS_COLLECTION).update(record.id, {
+        verified: true,
+        approval_status: "approved",
+      });
     }
-    if (user.verified !== true) {
-      user.verified = true;
-      user.updated_at = new Date().toISOString();
-      await writeUsers(users);
-    }
+    return publicUser({ ...user, verified: true, approval_status: "approved" });
   }
   return publicUser(user);
+}
+
+export async function resendEmailVerification(identity, password) {
+  const users = await readUsers();
+  const normalized = String(identity || "").trim().toLowerCase();
+  const user = users.find((item) => item.email.toLowerCase() === normalized || (item.username && item.username === normalized));
+  if (!user || !verifyPassword(password, user.password_hash)) throw new Error("invalid_credentials");
+  if (user.active === false && user.approval_status !== "pending") throw new Error("Akun tidak aktif.");
+  if (!user.pb_auth_id) {
+    if (user.approval_status !== "pending") throw new Error("Akun tidak memerlukan verifikasi email.");
+    await linkVerification(user);
+  } else {
+    const record = await pb.collection(VERIFICATION_COLLECTION).getOne(user.pb_auth_id);
+    if (record.email?.toLowerCase() !== user.email.toLowerCase()) throw new Error("Alamat email verifikasi tidak sesuai.");
+    if (record.verified) throw new Error("Email sudah diverifikasi.");
+  }
+  await sendVerification(user.email);
 }
 
 export async function authStatus() {
@@ -326,12 +418,45 @@ export async function setupInitialAdmin(input) {
     created_at: now,
     updated_at: now,
   };
-  await writeUsers([user]);
+  await saveUserToPocketBase(user);
   return publicUser(user);
 }
 
 export async function listUsers() {
   return (await readUsers()).map(publicUser);
+}
+
+export function validateRegistrationInput(input) {
+  const username = String(input.username || "").trim().toLowerCase();
+  const email = String(input.email || "").trim().toLowerCase();
+  const name = String(input.name || "").trim();
+  const password = String(input.password || "");
+  if (!/^[a-z0-9][a-z0-9._-]{2,29}$/.test(username)) throw new AuthInputError("Username harus 3–30 karakter: huruf, angka, titik, garis bawah, atau tanda hubung.");
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) throw new AuthInputError("Email tidak valid.");
+  if (name.length < 2 || name.length > 100) throw new AuthInputError("Nama harus 2–100 karakter.");
+  if (password.length < 8 || password.length > 256) throw new AuthInputError("Password harus 8–256 karakter.");
+  return { username, email, name, password };
+}
+
+export async function registerUser(input) {
+  const { username, email, name, password } = validateRegistrationInput(input);
+  const users = await readUsers();
+  if (users.some((user) => user.email.toLowerCase() === email)) throw new AuthInputError("Email sudah digunakan.");
+  if (users.some((user) => user.username === username)) throw new AuthInputError("Username sudah digunakan.");
+  const now = new Date().toISOString();
+  const user = {
+    id: crypto.randomUUID(), name, username, email, role: "user", active: true,
+    verified: false, approval_status: "pending_verification", password_hash: hashPassword(password),
+    created_at: now, updated_at: now,
+  };
+  await linkVerification(user);
+  try {
+    await sendVerification(email);
+    return { user: publicUser(user), verificationRequested: true };
+  } catch (error) {
+    console.error("[auth] permintaan email verifikasi gagal:", error.message);
+    return { user: publicUser(user), verificationRequested: false };
+  }
 }
 
 export async function createUser(input) {
@@ -343,28 +468,21 @@ export async function createUser(input) {
   if (users.some((user) => user.email.toLowerCase() === email)) throw new Error("email sudah digunakan");
 
   const now = new Date().toISOString();
+  const pending = input.pending === true && input.role !== "admin";
   const user = {
     id: crypto.randomUUID(),
     name: String(input.name || email.split("@")[0]).trim(),
     email,
     role: input.role === "admin" ? "admin" : "user",
-    active: input.active !== false,
-    verified: input.role === "admin",
+    active: pending ? false : input.active !== false,
+    approval_status: pending ? "pending" : "approved",
+    verified: true,
     password_hash: hashPassword(password),
     created_at: now,
     updated_at: now,
   };
-  if (user.role !== "admin" && pb) {
-    const authUser = await ensurePocketBaseAuthUser(user, password);
-    user.pb_auth_id = authUser?.id || "";
-    user.verified = authUser?.verified === true;
-    if (!user.verified) {
-      await requestPocketBaseEmailVerification(user.email);
-      user.verification_sent_at = now;
-    }
-  }
   users.push(user);
-  await writeUsers(users);
+  await saveUserToPocketBase(user);
   return publicUser(user);
 }
 
@@ -377,19 +495,26 @@ export async function updateUser(id, input) {
   if (input.name != null) next.name = String(input.name).trim();
   if (input.email != null) {
     const email = String(input.email).trim().toLowerCase();
+    if (next.pb_auth_id && email !== next.email.toLowerCase()) throw new Error("Email akun terverifikasi tidak dapat diubah dari dashboard.");
     if (!email || !email.includes("@")) throw new Error("email tidak valid");
     if (users.some((user) => user.id !== id && user.email.toLowerCase() === email)) throw new Error("email sudah digunakan");
     next.email = email;
   }
   if (input.role != null) next.role = input.role === "admin" ? "admin" : "user";
-  if (input.active != null) next.active = Boolean(input.active);
+  if (input.active != null) {
+    if (next.approval_status === "pending" && !next.pb_auth_id && input.active) {
+      throw new Error("Akun harus memverifikasi email sebelum diaktifkan.");
+    }
+    next.active = Boolean(input.active);
+    if (next.active && (!next.pb_auth_id || next.verified)) next.approval_status = "approved";
+  }
   if (input.password) {
     if (String(input.password).length < 4) throw new Error("password minimal 4 karakter");
     next.password_hash = hashPassword(input.password);
   }
   next.updated_at = new Date().toISOString();
   users[index] = next;
-  await writeUsers(users);
+  await saveUserToPocketBase(next);
   return publicUser(next);
 }
 
@@ -400,6 +525,16 @@ export async function deleteUser(id) {
   if (users.filter((item) => item.role === "admin" && item.active !== false).length <= 1 && user.role === "admin") {
     throw new Error("minimal harus ada satu admin aktif");
   }
-  await writeUsers(users.filter((item) => item.id !== id));
+  const records = await pb.collection(POCKETBASE_APP_USERS_COLLECTION).getFullList();
+  const record = records.find((item) => (item.local_id || item.id) === id);
+  if (!record) throw new Error("user tidak ditemukan");
+  if (user.pb_auth_id) {
+    try {
+      await pb.collection(VERIFICATION_COLLECTION).delete(user.pb_auth_id);
+    } catch (error) {
+      if (error?.status !== 404) throw error;
+    }
+  }
+  await pb.collection(POCKETBASE_APP_USERS_COLLECTION).delete(record.id);
   return { ok: true };
 }

@@ -4,12 +4,6 @@ import config from "./config.js";
 
 const require = createRequire(import.meta.url);
 const MAX_ANNOUNCEMENT_LENGTH = 200;
-const TICKET_TYPE_LABELS = {
-  COMPLAIN: "komplain",
-  MAINTENANCE: "maintenance",
-  REPORT: "laporan",
-};
-
 let googleHomeNotifier;
 
 function loadGoogleHomeNotifier() {
@@ -24,12 +18,9 @@ function truncateAnnouncement(text) {
 }
 
 export function formatTicketAnnouncement(ticket) {
-  const ticketId = String(ticket?.ticket_id || "").trim();
-  if (!ticketId) throw new Error("ID ticket wajib tersedia untuk pengumuman Google Nest.");
-
-  const type = TICKET_TYPE_LABELS[String(ticket.type || "").toUpperCase()] || "ticket";
-  const content = String(ticket.content || "").replace(/\s+/g, " ").trim() || "tanpa rincian";
-  return truncateAnnouncement(`Tiket baru ${ticketId}. Jenis ${type}. Detail: ${content}.`);
+  const content = String(ticket?.content || "").replace(/\s+/g, " ").trim();
+  if (!content) throw new Error("Isi ticket wajib tersedia untuk pengumuman Google Nest.");
+  return truncateAnnouncement(content);
 }
 
 export class GoogleNestNotifier {

@@ -4,6 +4,33 @@ import test from "node:test";
 import { BotStore } from "../src/store.js";
 import { BOT_CONFIG } from "../src/commands.js";
 
+test("nama token mencakup room, Room Short, dan nama Electricity dengan nama lengkap sebagai tujuan", async () => {
+  const store = new BotStore();
+  store.ensureAuth = async () => true;
+  store.pb = { collection: () => ({
+    async getFullList(options) {
+      assert.equal(options.filter, 'room_name != "" || kwh_room_name != ""');
+      assert.equal(options.fields, "room_name,room_short,room_id,kwh_room_name");
+      return [
+        { room_name: "G218", room_short: "BG18", kwh_room_name: "G 218" },
+        { room_name: "A101", room_short: "", room_id: "a1" },
+        { kwh_room_name: "Lobby" },
+        { room_name: "  ", kwh_room_name: "Electricity Only" },
+        { room_short: "No Name" },
+      ];
+    },
+  }) };
+  assert.deepEqual(await store.listTokenRoomNames(), [
+    { name: "G218", room_name: "G218" },
+    { name: "BG18", room_name: "G218" },
+    { name: "G 218", room_name: "G218" },
+    { name: "A101", room_name: "A101" },
+    { name: "a1", room_name: "A101" },
+    { name: "Lobby", room_name: "Lobby" },
+    { name: "Electricity Only", room_name: "Electricity Only" },
+  ]);
+});
+
 test("nextTicketId starts at 1 using the requested tktMMYYYYN format", async () => {
   const store = new BotStore();
   store.listTickets = async () => [];
@@ -79,6 +106,77 @@ test("ensureCollection surfaces PocketBase lookup failures instead of creating a
 
   await assert.rejects(store.ensureCollection("bot_schedule_runs", []), /PocketBase unavailable/);
   assert.equal(createCalled, false);
+});
+
+test("ensureCollection updates the source message length on existing collections", async () => {
+  const store = new BotStore();
+  let patch;
+  store.pb = { collections: {
+    async getOne() {
+      return { id: "tickets", fields: [{ name: "source_message", type: "text", max: 0 }] };
+    },
+    async update(_id, data) { patch = data; },
+  } };
+  await store.ensureCollection("bot_tickets", [{ name: "source_message", type: "text", max: 1000000 }]);
+  assert.equal(patch.fields[0].max, 1000000);
+});
+
+test("saving reminder state surfaces lookup and update failures", async () => {
+  const store = new BotStore();
+  let created = false;
+  store.pb = { collection: () => ({
+    async getFirstListItem() { throw new Error("database offline"); },
+    async create() { created = true; },
+  }) };
+  await assert.rejects(store.saveSettings({ checklistReminderState: {} }), /database offline/);
+  assert.equal(created, false);
+
+  store.pb = { collection: () => ({
+    async getFirstListItem() { return { id: "setting" }; },
+    async update() { throw new Error("update gagal"); },
+    async create() { created = true; },
+  }) };
+  await assert.rejects(store.saveSettings({ checklistReminderState: {} }), /update gagal/);
+  assert.equal(created, false);
+});
+
+test("pemeriksaan ticket cocok persis dalam lima menit dan tetap mencari ID pesan lama", async () => {
+  const now = new Date("2026-12-22T01:00:00.000Z");
+  const records = [{
+    id: "record1", ticket_id: "tkt1", message_id: "message1",
+    group_id: "group@g.us", source_sender_id: "6281@c.us",
+    source_message: "#ticket Lampu mati", source_recorded_at: "2026-12-22T00:55:00.000Z",
+  }];
+  const store = new BotStore();
+  store.pb = { collection: () => ({
+    async getFirstListItem(filter) {
+      if (filter === 'message_id="message1"') return records[0];
+      throw Object.assign(new Error("not found"), { status: 404 });
+    },
+    async getFullList(options) {
+      assert.match(options.filter, /source_recorded_at >= "2026-12-22T00:55:00\.000Z"/);
+      return records;
+    },
+  }) };
+  const input = {
+    messageId: "message2", chatId: "group@g.us", senderId: "6281@c.us",
+    rawMessage: "#ticket Lampu mati", now,
+  };
+  assert.equal((await store.findDuplicateTicket(input)).ticket_id, "tkt1");
+  assert.equal(await store.findDuplicateTicket({ ...input, rawMessage: "#ticket lampu mati" }), null);
+  assert.equal(await store.findDuplicateTicket({ ...input, senderId: "6282@c.us" }), null);
+  assert.equal(await store.findDuplicateTicket({ ...input, chatId: "other@g.us" }), null);
+  records[0].source_recorded_at = "2026-12-22T00:54:59.999Z";
+  assert.equal(await store.findDuplicateTicket(input), null);
+  assert.equal((await store.findDuplicateTicket({ ...input, messageId: "message1" })).ticket_id, "tkt1");
+});
+
+test("pemeriksaan duplikasi ticket tidak menyembunyikan kesalahan database", async () => {
+  const store = new BotStore();
+  store.pb = { collection: () => ({
+    async getFirstListItem() { throw new Error("database offline"); },
+  }) };
+  await assert.rejects(store.findDuplicateTicket({ messageId: "message1" }), /database offline/);
 });
 
 test("createTicket uploads multiple photos into the PocketBase multi-file field", async () => {
@@ -402,6 +500,84 @@ test("completeTicket stores status, resolution, completion metadata, and photo a
   assert.equal(completed.progress_updates[0].note, "Kompresor diganti");
   assert.equal(completed.progress_updates[0].photos.length, 1);
   assert.equal(completed.photos.length, 2);
+});
+
+test("dashboard menyimpan status, PIC, catatan dan dokumentasi dalam riwayat", async () => {
+  const store = new BotStore();
+  let current = {
+    id: "record-id", ticket_id: "tkt1220268", status: "BARU", pic: "",
+    photos: ["initial.jpg"],
+    progress_updates: [{ id: "old", kind: "progress", note: "Pemeriksaan", author_phone: "6281", photos: [] }],
+  };
+  store.findTicket = async () => current;
+  store.pb = { collection: () => ({
+    async update(_id, data) {
+      if (data instanceof FormData) {
+        current = {
+          ...current, status: data.get("status"), pic: data.get("pic"),
+          resolution: data.get("resolution"), closed_at: data.get("closed_at"),
+          progress_updates: JSON.parse(data.get("progress_updates")),
+          photos: [...current.photos, ...data.getAll("photos+").map((file) => file.name)],
+        };
+      }
+      return current;
+    },
+  }) };
+  const result = await store.updateTicketFromDashboard("tkt1220268", {
+    status: "SELESAI", expectedStatus: "BARU", pic: "Budi", note: "AC sudah diperbaiki",
+    author: "admin", photos: [
+      { data: Buffer.from([0xff, 0xd8, 0xff, 1]), mimeType: "image/jpeg" },
+      { data: Buffer.from("video"), mimeType: "video/mp4" },
+    ],
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.ticket.status, "SELESAI");
+  assert.equal(result.ticket.pic, "Budi");
+  assert.equal(result.ticket.resolution, "AC sudah diperbaiki");
+  assert.equal(result.ticket.progress_updates[0].author_phone, "6281");
+  assert.equal(result.ticket.progress_updates[1].kind, "completion");
+  assert.equal(result.ticket.progress_updates[1].photos.length, 2);
+  assert.ok(result.ticket.closed_at);
+});
+
+test("dashboard menolak status usang, transisi tidak valid, dan lampiran melebihi batas", async () => {
+  const store = new BotStore();
+  let writes = 0;
+  store.findTicket = async () => ({
+    id: "r", ticket_id: "tkt1", status: "SELESAI", photos: Array(20).fill("foto.jpg"), progress_updates: [],
+  });
+  store.pb = { collection: () => ({ async update() { writes += 1; } }) };
+  const input = { status: "SELESAI", expectedStatus: "BARU", pic: "", note: "", author: "admin", photos: [] };
+  assert.equal((await store.updateTicketFromDashboard("tkt1", input)).status, 409);
+  assert.equal((await store.updateTicketFromDashboard("tkt1", { ...input, expectedStatus: "SELESAI", status: "BARU" })).status, 400);
+  assert.equal((await store.updateTicketFromDashboard("tkt1", { ...input, expectedStatus: "SELESAI", photos: [{}] })).status, 400);
+  assert.equal(writes, 0);
+});
+
+test("dashboard mencatat penyelesaian tanpa keterangan dan progress tanpa mengubah status", async () => {
+  const store = new BotStore();
+  let current = { id: "r", ticket_id: "tkt1", status: "BARU", photos: [], progress_updates: [] };
+  store.findTicket = async () => ({
+    ...current,
+    progress_updates: typeof current.progress_updates === "string"
+      ? JSON.parse(current.progress_updates) : current.progress_updates,
+  });
+  store.pb = { collection: () => ({
+    async update(_id, patch) {
+      current = { ...current, ...patch };
+      return current;
+    },
+  }) };
+  let result = await store.updateTicketFromDashboard("tkt1", {
+    status: "BARU", expectedStatus: "BARU", pic: "", note: "Menunggu suku cadang", author: "admin", photos: [],
+  });
+  assert.equal(result.ticket.progress_updates[0].kind, "progress");
+  assert.equal(result.ticket.progress_updates[0].note, "Menunggu suku cadang");
+  result = await store.updateTicketFromDashboard("tkt1", {
+    status: "SELESAI", expectedStatus: "BARU", pic: "", note: "", author: "admin", photos: [],
+  });
+  assert.equal(result.ticket.progress_updates.at(-1).kind, "completion");
+  assert.equal(result.ticket.progress_updates.at(-1).note, "Pekerjaan diselesaikan");
 });
 
 test("listTickets includes legacy photo fields and new multi-file fields", async () => {

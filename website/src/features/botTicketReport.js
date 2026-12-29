@@ -51,6 +51,10 @@ export function botTicketReportRows(tickets) {
   return rows;
 }
 
+export function isTicketVideoUrl(url) {
+  return /\.mp4(?:$|[?#])/i.test(String(url || ""));
+}
+
 export function botTicketReportPhotos(tickets) {
   const photos = [];
   for (const ticket of Array.isArray(tickets) ? tickets : []) {

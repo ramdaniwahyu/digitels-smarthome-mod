@@ -1,9 +1,12 @@
+﻿import { isTicketVideoUrl } from "./botTicketReport.js";
+
 const TICKET_STATUSES = ["BARU", "DIKERJAKAN", "MENUNGGU", "SELESAI", "DIBATALKAN"];
 const TICKET_TYPES = ["COMPLAIN", "MAINTENANCE", "REPORT"];
 
 const BOT_TABS = [
   ["dashboard", "Dashboard", "dashboard"],
   ["tickets", "Tickets", "confirmation_number"],
+  ["history", "Riwayat Ticket", "history"],
   ["tokens", "Token", "payments"],
   ["groups", "Grup", "groups"],
   ["schedules", "Jadwal", "event_repeat"],
@@ -206,6 +209,11 @@ export function normalizeBotSearchText(value) {
     .trim();
 }
 
+export function matchesBotGroupSearch(text, query) {
+  const haystack = normalizeBotSearchText(text);
+  return normalizeBotSearchText(query).split(/\s+/).filter(Boolean).every((term) => haystack.includes(term));
+}
+
 function ticketSearchText(ticket) {
   return normalizeBotSearchText([
     ticket.ticket_id,
@@ -267,12 +275,11 @@ function ticketPreview(content, maxLength = 120) {
 }
 
 function renderStatTile(label, value, iconName, ui) {
-  const { escapeHtml, icon, chip } = ui;
+  const { escapeHtml, icon } = ui;
   return `
     <article class="metric-card">
-      <div class="flex items-center justify-between">${icon(iconName)}${chip(escapeHtml(label), "neutral")}</div>
+      <div class="bot-token-stat-label">${icon(iconName)}<span>${escapeHtml(label)}</span></div>
       <strong>${escapeHtml(String(value ?? 0))}</strong>
-      <p>${escapeHtml(label)}</p>
     </article>
   `;
 }
@@ -301,6 +308,9 @@ export function renderBotPage({ state, ui }) {
   const sendForm = bot.sendForm || {};
   const schedules = Array.isArray(bot.schedules) ? bot.schedules : [];
   const scheduleRuns = Array.isArray(bot.scheduleRuns) ? bot.scheduleRuns : [];
+  const openScheduleRuns = scheduleRuns
+    .filter((run) => run.status === "CREATED" && run.completion !== "DONE" && run.completion !== "CANCELLED")
+    .sort((left, right) => String(left.due_at || left.scheduled_for).localeCompare(String(right.due_at || right.scheduled_for)));
   const tokenPurchases = Array.isArray(bot.tokenPurchases) ? bot.tokenPurchases : [];
   const tokenPurchasePagination = bot.tokenPurchasePagination || {};
   const tokenPurchasePage = Math.max(1, Number(tokenPurchasePagination.page) || 1);
@@ -311,6 +321,7 @@ export function renderBotPage({ state, ui }) {
   const lastTokenPurchase = Math.min(tokenPurchasePage * tokenPurchasePerPage, tokenPurchaseTotal);
   const tokenPurchaseSummary = bot.tokenPurchaseSummary || {};
   const tokenPurchaseQuery = bot.tokenPurchaseQuery || "";
+  const tokenPurchaseDraft = bot.tokenPurchaseDraft;
   const tokenBalance = bot.tokenBalance || { balance: null, updated_at: "" };
   const tokenBalanceDraft = bot.tokenBalanceDraft === null || bot.tokenBalanceDraft === undefined
     ? (tokenBalance.balance ?? "")
@@ -318,6 +329,22 @@ export function renderBotPage({ state, ui }) {
   const tokenBalanceLowThreshold = Number(tokenBalance.low_balance_threshold) || 2_000_000;
   const hasTokenBalance = tokenBalance.balance !== null && tokenBalance.balance !== undefined;
   const tokenBalanceIsLow = hasTokenBalance && Number(tokenBalance.balance) < tokenBalanceLowThreshold;
+  const tokenAlert = bot.tokenAlert || null;
+  const contactQuery = String(bot.contactQuery || "");
+  const selectedContactIds = new Set((tokenAlert?.recipients || []).map((recipient) => recipient.id));
+  const contactNeedle = contactQuery.trim().toLowerCase();
+  const visibleContacts = (bot.contacts || [])
+    .filter((contact) => !selectedContactIds.has(contact.id))
+    .filter((contact) => !contactNeedle || `${contact.name} ${contact.number}`.toLowerCase().includes(contactNeedle))
+    .slice(0, 50);
+  const tokenSenderIds = new Set(
+    Array.isArray(bot.tokenSenderDraft)
+      ? bot.tokenSenderDraft
+      : (Array.isArray(settings.allowedTokenSenderIds) ? settings.allowedTokenSenderIds : []),
+  );
+  const tokenContacts = Array.isArray(bot.contacts) ? bot.contacts : [];
+  const tokenContactIds = new Set(tokenContacts.map((contact) => contact.id));
+  const tokenMissingContacts = [...tokenSenderIds].filter((id) => !tokenContactIds.has(id));
   const googleNestIp = String(settings.googleNestIp || "").trim();
   const googleNestDevices = Array.isArray(bot.googleNestDevices) ? bot.googleNestDevices : [];
   const googleNestScanError = String(bot.googleNestScanError || "");
@@ -325,7 +352,18 @@ export function renderBotPage({ state, ui }) {
   const scheduleGroups = Array.isArray(bot.scheduleGroups) ? bot.scheduleGroups : [];
   const whatsappGroups = Array.isArray(bot.whatsappGroups) ? bot.whatsappGroups : [];
   const allowedGroupIds = new Set(Array.isArray(bot.allowedGroupIds) ? bot.allowedGroupIds : []);
-  const visibleTab = isAdmin ? tab : ["groups", "schedules", "tokens"].includes(tab) ? "dashboard" : tab;
+  const allowedGroupDraft = new Set(Array.isArray(bot.allowedGroupDraft) ? bot.allowedGroupDraft : allowedGroupIds);
+  const groupQuery = String(bot.groupQuery || "");
+  const missingAllowedIds = [...allowedGroupDraft].filter((id) => !whatsappGroups.some((group) => group.id === id));
+  const checklistGroupIds = new Set(
+    Array.isArray(bot.checklistGroupDraft)
+      ? bot.checklistGroupDraft
+      : (Array.isArray(settings.checklistReminderGroupIds) ? settings.checklistReminderGroupIds : []),
+  );
+  const checklistGroups = whatsappGroups.filter((group) => allowedGroupIds.has(group.id));
+  const visibleChecklistIds = new Set(checklistGroups.map((group) => group.id));
+  const missingChecklistIds = [...checklistGroupIds].filter((id) => !visibleChecklistIds.has(id));
+  const visibleTab = isAdmin ? tab : ["groups", "schedules", "tokens", "history"].includes(tab) ? "dashboard" : tab;
   const scheduleMinimumStart = scheduleDateTimeInputValue(new Date(Date.now() + 60 * 60 * 1000));
   const defaultScheduleStart = scheduleDateTimeInputValue(new Date(Date.now() + 65 * 60 * 1000));
 
@@ -375,36 +413,35 @@ export function renderBotPage({ state, ui }) {
   const connectionProgress = renderBotConnectionProgress(status, ui);
 
   const dashboardTab = `
-    <div class="grid grid-cols-1 gap-4" data-bot-dashboard-content>
-      <section class="panel">
-        <div class="panel-head">
+    <div class="bot-overview" data-bot-dashboard-content>
+      <section>
+        <div class="bot-overview-heading">
           <div>
             <p class="label">Papan Informasi</p>
             <h2>Ringkasan Fitur Bot</h2>
             <p class="panel-subtle">Pantau tiket, pembelian token, jadwal maintenance, dan grup yang diizinkan.</p>
           </div>
         </div>
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <div class="bot-feature-grid">
           ${dashboardFeatures.map((feature) => `
             <button class="bot-feature-card" type="button" data-bot-tab="${feature.tab}">
-              <span class="bot-feature-card-icon">${icon(feature.icon)}</span>
-              <span class="bot-feature-card-title">${escapeHtml(feature.title)}</span>
+              <span class="bot-feature-card-top"><span class="bot-feature-card-icon">${icon(feature.icon)}</span><span class="bot-feature-card-title">${escapeHtml(feature.title)}</span>${icon("arrow_outward")}</span>
               <strong>${escapeHtml(feature.value)}</strong>
               <span class="bot-feature-card-detail">${escapeHtml(feature.detail)}</span>
-              <span class="bot-feature-card-link">Buka ${escapeHtml(feature.title)}${icon("arrow_forward")}</span>
             </button>
           `).join("")}
         </div>
       </section>
 
-      <section class="panel">
-        <div class="panel-head">
+      <section>
+        <div class="bot-overview-heading">
           <div>
             <p class="label">Analitik</p>
             <h2>Aktivitas Bot</h2>
+            <p class="panel-subtle">Tren ticket dan aktivitas operasional.</p>
           </div>
         </div>
-        <div class="grid grid-cols-1 gap-3 xl:grid-cols-2">
+        <div class="bot-chart-grid">
           <article class="bot-dashboard-chart-card">
             <h3>Ticket menurut status</h3>
             <div class="bot-dashboard-canvas-wrap">
@@ -442,6 +479,76 @@ export function renderBotPage({ state, ui }) {
         </div>
       </section>
     </div>
+  `;
+
+  const historyJob = bot.ticketHistory || { status: "idle", results: [], issues: [], groups: [] };
+  const historyDraft = bot.ticketHistoryDraft || { from: "2026-12-20", to: "2026-12-22" };
+  const historyConfirming = Boolean(bot.ticketHistoryConfirming);
+  const historyStarting = Boolean(bot.ticketHistoryStarting);
+  const historyStatusLabels = { idle: "belum dijalankan", running: "berlangsung", completed: "selesai", failed: "gagal" };
+  const historyActionLabels = {
+    created: "ticket dipulihkan", created_done: "ticket dipulihkan dan selesai",
+    completed: "status diperbarui menjadi selesai", unchanged: "tidak diubah",
+    needs_review: "perlu pemeriksaan", error: "gagal",
+  };
+  const historyIssueLabels = {
+    invalid_creation: "pesan pembuatan tidak valid",
+    invalid_creation_time: "waktu pesan tidak tersedia",
+    missing_reply: "balasan bot dengan nomor tidak ditemukan",
+    ambiguous_reply: "nomor pada balasan tidak pasti",
+    ticket_conflict: "nomor ticket berbenturan",
+    multiple_done: "terdapat beberapa laporan selesai",
+    unmatched_done: "nomor pada laporan selesai tidak dapat dibaca",
+    done_without_source: "pesan pembuatan ticket tidak ditemukan",
+    quote_unavailable: "kutipan WhatsApp tidak tersedia",
+    existing_media_review: "lampiran ticket perlu diperiksa",
+  };
+  const historyGroupSelect = (field, label, expectedName) => {
+    const matches = whatsappGroups.filter((group) => String(group.name || "").toLowerCase() === expectedName.toLowerCase());
+    const selected = historyDraft[field] ?? (matches.length === 1 ? matches[0].id : "");
+    return `<label class="field-label"><span>${escapeHtml(label)}</span><select class="input" name="${field}" required>
+      <option value="">Pilih grup</option>
+      ${whatsappGroups.map((group) => `<option value="${escapeHtml(group.id)}" ${selected === group.id ? "selected" : ""}>${escapeHtml(group.name)} (${escapeHtml(group.id)})</option>`).join("")}
+    </select></label>`;
+  };
+  const historyTab = `
+    <section class="panel">
+      <div class="panel-head"><div><p class="label">Khusus admin</p><h2>Pemulihan riwayat ticket</h2></div>
+        <button class="btn-secondary" type="button" data-bot-history-refresh>${icon("refresh")}Muat grup dan status</button>
+      </div>
+      <p class="panel-subtle">Backup PocketBase sebelum memulai. Perubahan ticket dari website dan pemrosesan pesan bot dijeda selama pemeriksaan. Jangan mengubah ticket langsung di PocketBase atau menjalankan bot lain selama proses ini. Antrean pesan dan laporan hanya tersimpan di memori dan dapat hilang jika bot restart.</p>
+      <p class="panel-subtle">Tanggal membatasi pesan pembuatan; laporan #done diperiksa hingga proses dimulai. Nomor dipulihkan hanya dari balasan bot yang mengutip pesan asli. Pesan tanpa nomor pasti, konflik, dan lampiran yang gagal diunduh dilaporkan. WhatsApp tidak menjamin riwayat yang tersedia lengkap.</p>
+      <form class="grid gap-3" data-bot-history-form novalidate>
+        <fieldset class="bot-history-fields" ${historyConfirming || historyStarting ? "disabled" : ""}>
+          <label class="field-label"><span>Dari (WITA)</span><input class="input" type="date" name="from" required value="${escapeHtml(historyDraft.from)}"></label>
+          <label class="field-label"><span>Sampai (WITA)</span><input class="input" type="date" name="to" required value="${escapeHtml(historyDraft.to)}"></label>
+          ${historyGroupSelect("source1", "Grup sumber 1", "OPERATIONAL TUS")}
+          ${historyGroupSelect("source2", "Grup sumber 2", "TICKETS")}
+          ${historyGroupSelect("source3", "Grup sumber 3", "Internal ENG TUS")}
+          ${historyGroupSelect("report", "Grup laporan #done", "Grup report engineering")}
+        </fieldset>
+        <div class="form-actions"><button class="btn-primary" type="submit" ${historyConfirming || historyStarting || historyJob.status === "running" || !whatsappGroups.length ? "disabled" : ""}>${icon("history")}${historyStarting ? "Mengirim permintaan..." : "Mulai pemeriksaan dan pemulihan"}</button></div>
+      </form>
+      ${bot.ticketHistoryError ? `<p role="alert">${escapeHtml(bot.ticketHistoryError)}</p>` : ""}
+      ${historyConfirming ? `
+        <div class="grid gap-2 mt-4" role="alert">
+          <strong>Pastikan backup PocketBase tersedia sebelum melanjutkan.</strong>
+          <p>Pesan bot dan perubahan ticket akan dijeda selama pemeriksaan.</p>
+          <div class="form-actions">
+            <button class="btn-primary" type="button" data-bot-history-confirm>Ya, mulai pemulihan</button>
+            <button class="btn-secondary" type="button" data-bot-history-cancel>Batal</button>
+          </div>
+        </div>
+      ` : ""}
+      ${historyStarting ? `<p role="status">Mengirim permintaan ke server. ${bot.ticketHistoryStartingSlow ? "Server belum merespons. Jangan mulai ulang; tunggu atau muat status." : "Mohon tunggu."}</p>` : ""}
+      <div class="grid gap-2 mt-4" aria-live="polite">
+        <strong>Status: ${historyStarting ? "memulai" : escapeHtml(historyStatusLabels[historyJob.status] || historyJob.status || "belum dijalankan")} ${historyStarting ? "" : escapeHtml(historyJob.phase || "")}</strong>
+        ${historyJob.error ? `<p role="alert">${escapeHtml(historyJob.error)}</p>` : ""}
+        ${(historyJob.groups || []).map((group) => `<p>${escapeHtml(group.name)}: ${escapeHtml(String(group.count))} pesan; ${group.covered ? "mencapai awal rentang" : "awal rentang belum tercapai"}${group.limit_reached ? " (batas pesan tercapai)" : ""}.</p>`).join("")}
+        ${(historyJob.results || []).length ? `<h3>Hasil (${historyJob.results.length})</h3>${historyJob.results.map((item) => `<p>${escapeHtml(item.ticket_id)}: ${escapeHtml(historyActionLabels[item.action] || item.action)} ${escapeHtml(item.detail || "")}</p>`).join("")}` : ""}
+        ${(historyJob.issues || []).length ? `<h3>Perlu pemeriksaan (${historyJob.issues.length})</h3>${historyJob.issues.map((item) => `<p>${escapeHtml(item.ticket_id || item.group || "-")}: ${escapeHtml(historyIssueLabels[item.kind] || item.kind)} ${escapeHtml(item.ticket_id && item.group ? `· ${item.group}` : "")} ${escapeHtml(item.created_at ? `· ${item.created_at} WITA` : "")} ${escapeHtml(item.detail || item.content || item.message_id || "")}</p>`).join("")}` : ""}
+      </div>
+    </section>
   `;
 
   const ticketsTab = `
@@ -496,7 +603,7 @@ export function renderBotPage({ state, ui }) {
             const progressUpdates = Array.isArray(ticket.progress_updates) ? ticket.progress_updates : [];
             const photoUrl = photoUrls[0] || progressUpdates.flatMap((update) => update.photo_urls || [])[0] || "";
             return `
-        <div class="bot-ticket-row" data-bot-ticket-row="${escapeHtml(ticketId)}" data-bot-search-text="${escapeHtml(searchText)}" data-bot-search-status="${escapeHtml(ticket.status || "")}" data-bot-search-type="${escapeHtml(ticket.type || "")}" style="${matches ? "" : "display:none"}">
+        <div class="bot-ticket-row" data-bot-ticket-row="${escapeHtml(ticketId)}" data-bot-original-status="${escapeHtml(ticket.status || "")}" data-bot-search-text="${escapeHtml(searchText)}" data-bot-search-status="${escapeHtml(ticket.status || "")}" data-bot-search-type="${escapeHtml(ticket.type || "")}" style="${matches ? "" : "display:none"}">
           ${isAdmin ? `
             <label class="bot-ticket-select">
               <input type="checkbox" data-bot-ticket-select="${escapeHtml(ticketId)}" aria-label="Pilih ticket ${escapeHtml(ticketId)}" ${selectedTicketIds.has(ticketId) ? "checked" : ""}>
@@ -515,11 +622,14 @@ export function renderBotPage({ state, ui }) {
             </div>
             ${photoUrl ? `
               <span class="bot-ticket-thumbnail-wrap">
-                <img class="bot-ticket-thumbnail" src="${escapeHtml(photoUrl)}" alt="Foto ticket ${escapeHtml(ticketId)}" loading="lazy" decoding="async">
+                ${isTicketVideoUrl(photoUrl)
+                  ? `<video class="bot-ticket-thumbnail" src="${escapeHtml(photoUrl)}#t=0.1" preload="metadata" muted></video>`
+                  : `<img class="bot-ticket-thumbnail" src="${escapeHtml(photoUrl)}" alt="Foto ticket ${escapeHtml(ticketId)}" loading="lazy" decoding="async">`}
                 ${photoUrls.length > 1 ? `<span class="bot-ticket-photo-count">+${photoUrls.length - 1}</span>` : ""}
               </span>` : ""}
           </summary>
           <div class="bot-ticket-detail-body">
+            <div class="bot-ticket-main">
             <section class="bot-ticket-content">
               <h3>Isi Ticket</h3>
               <p>${escapeHtml(ticket.content || "-")}</p>
@@ -529,10 +639,12 @@ export function renderBotPage({ state, ui }) {
               <h3>Dokumentasi (${photoUrls.length})</h3>
               <div class="bot-ticket-photo-grid">
                 ${photoUrls.map((url, index) => `
-                  <a class="bot-ticket-photo-item" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">
+                  ${isTicketVideoUrl(url)
+                    ? `<span class="bot-ticket-photo-item"><video src="${escapeHtml(url)}" controls preload="metadata"></video><span>Video ${index + 1}</span></span>`
+                    : `<a class="bot-ticket-photo-item" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">
                     <img src="${escapeHtml(url)}" alt="Dokumentasi ${index + 1} ticket ${escapeHtml(ticketId)}" loading="lazy" decoding="async">
                     <span>Foto ${index + 1}</span>
-                  </a>
+                  </a>`}
                 `).join("")}
               </div>
             </section>` : ""}
@@ -550,7 +662,9 @@ export function renderBotPage({ state, ui }) {
                       ${updatePhotoUrls.length ? `
                         <h4>Dokumentasi ${isCompletion ? "penyelesaian" : "update"} (${updatePhotoUrls.length})</h4>
                         <div class="bot-ticket-photo-grid">
-                          ${updatePhotoUrls.map((url, index) => `
+                          ${updatePhotoUrls.map((url, index) => isTicketVideoUrl(url) ? `
+                            <span class="bot-ticket-photo-item"><video src="${escapeHtml(url)}" controls preload="metadata"></video><span>Video ${index + 1}</span></span>
+                          ` : `
                             <a class="bot-ticket-photo-item" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">
                               <img src="${escapeHtml(url)}" alt="Foto update ${index + 1} ticket ${escapeHtml(ticketId)}" loading="lazy" decoding="async">
                               <span>Foto ${index + 1}</span>
@@ -563,7 +677,37 @@ export function renderBotPage({ state, ui }) {
                 }).join("")}
               </div>
             </section>` : ""}
-            <dl class="bot-meta mt-3">
+            </div>
+            <div class="bot-ticket-sidebar">
+            <section class="bot-ticket-update">
+            <h3>Perbarui Ticket</h3>
+            <div class="bot-ticket-update-fields">
+              <label class="field-label">Status
+                <select class="input" data-bot-ticket-status="${escapeHtml(ticketId)}">
+                  ${TICKET_STATUSES.map(
+                    (item) => `<option value="${item}" ${ticket.status === item ? "selected" : ""}>${escapeHtml(item)}</option>`,
+                  ).join("")}
+                </select>
+              </label>
+              <label class="field-label">PIC
+                <input class="input" type="text" maxlength="80" data-bot-ticket-pic="${escapeHtml(ticketId)}" value="${escapeHtml(ticket.pic || "")}" placeholder="Nama PIC">
+              </label>
+            </div>
+            <label class="field-label mt-3">Keterangan progress atau penyelesaian (opsional)
+              <textarea class="input" rows="3" maxlength="500" data-bot-ticket-note="${escapeHtml(ticketId)}" placeholder="Jelaskan tindakan atau penyelesaian"></textarea>
+            </label>
+            <label class="field-label mt-3">Tambah foto atau video
+              <input class="input" type="file" multiple accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/quicktime,video/3gpp,video/webm,video/x-matroska,.mov,.3gp,.webm,.mkv" data-bot-ticket-media="${escapeHtml(ticketId)}" aria-describedby="bot-ticket-media-hint-${escapeHtml(ticketId)}">
+            </label>
+            <p class="panel-subtle bot-ticket-media-hint" id="bot-ticket-media-hint-${escapeHtml(ticketId)}">Maksimal 20 lampiran per ticket; foto 8 MB, total per penyimpanan 64 MB, dan satu video per penyimpanan. Video dikompres oleh layanan bot.</p>
+            <div class="form-actions mt-3">
+              <button class="btn-primary" type="button" data-bot-ticket-save="${escapeHtml(ticketId)}">${icon("save")}Simpan</button>
+            </div>
+            <p role="status" data-bot-ticket-save-message></p>
+            </section>
+            <section class="bot-ticket-details">
+            <h3>Rincian Ticket</h3>
+            <dl class="bot-meta">
               <dt>Tipe</dt><dd>${escapeHtml(ticket.type || "-")}</dd>
               <dt>Prioritas</dt><dd>${escapeHtml(ticket.priority || "-")}</dd>
               <dt>Pelapor</dt><dd>${escapeHtml(displayReporter)}</dd>
@@ -575,20 +719,7 @@ export function renderBotPage({ state, ui }) {
               ${ticket.resolution ? `<dt>Resolusi</dt><dd>${escapeHtml(ticket.resolution)}</dd>` : ""}
               ${ticket.updates ? `<dt>Riwayat update</dt><dd>${escapeHtml(ticket.updates).replace(/\r?\n/g, "<br>")}</dd>` : ""}
             </dl>
-            <div class="grid grid-cols-1 gap-3 mt-4 md:grid-cols-[minmax(0,180px)_minmax(0,220px)_auto]">
-              <label class="field-label">Status
-                <select class="input" data-bot-ticket-status="${escapeHtml(ticketId)}">
-                  ${TICKET_STATUSES.map(
-                    (item) => `<option value="${item}" ${ticket.status === item ? "selected" : ""}>${escapeHtml(item)}</option>`,
-                  ).join("")}
-                </select>
-              </label>
-              <label class="field-label">PIC
-                <input class="input" type="text" data-bot-ticket-pic="${escapeHtml(ticketId)}" value="${escapeHtml(ticket.pic || "")}" placeholder="Nama PIC">
-              </label>
-              <div class="form-actions self-end">
-                <button class="btn-primary" type="button" data-bot-ticket-save="${escapeHtml(ticketId)}">${icon("save")}Simpan</button>
-              </div>
+            </section>
             </div>
           </div>
           </details>
@@ -608,31 +739,94 @@ export function renderBotPage({ state, ui }) {
     </div>
   `;
 
-  const tokenPurchasesTab = `
-    <div class="grid grid-cols-1 gap-4">
+  const tokenSettingsSections = `
       <section class="panel">
+        <div class="panel-head"><div>
+          <p class="label">Cadangan pesan token</p>
+          <h2>Grup Pendataan dan Save</h2>
+          <p class="panel-subtle">Semua pesan dan media dari kontak admin token di grup sumber diteruskan ke grup Save, termasuk pesan dengan format yang salah. Kedua grup harus diizinkan di Grup Bot.</p>
+        </div></div>
+        <form class="grid gap-3" data-bot-token-groups-form>
+          <label class="field-label">Grup sumber pendataan
+            <select class="input" name="source"><option value="">Tidak dipilih</option>
+              ${settings.tokenSourceGroupId && !checklistGroups.some((group) => group.id === settings.tokenSourceGroupId) ? `<option value="${escapeHtml(settings.tokenSourceGroupId)}" selected>${escapeHtml(settings.tokenSourceGroupId)} (tidak tersedia)</option>` : ""}
+              ${checklistGroups.map((group) => `<option value="${escapeHtml(group.id)}" ${settings.tokenSourceGroupId === group.id ? "selected" : ""}>${escapeHtml(group.name)}</option>`).join("")}
+            </select>
+          </label>
+          <label class="field-label">Grup tujuan Save
+            <select class="input" name="target"><option value="">Tidak dipilih</option>
+              ${settings.tokenSaveGroupId && !checklistGroups.some((group) => group.id === settings.tokenSaveGroupId) ? `<option value="${escapeHtml(settings.tokenSaveGroupId)}" selected>${escapeHtml(settings.tokenSaveGroupId)} (tidak tersedia)</option>` : ""}
+              ${checklistGroups.map((group) => `<option value="${escapeHtml(group.id)}" ${settings.tokenSaveGroupId === group.id ? "selected" : ""}>${escapeHtml(group.name)}</option>`).join("")}
+            </select>
+          </label>
+          <p class="panel-subtle">Kosongkan keduanya untuk menonaktifkan penerusan. Tanpa grup sumber, pendataan tetap mengikuti grup bot yang diizinkan.</p>
+          <button class="btn-primary" type="submit">${icon("save")}Simpan Grup Token</button>
+        </form>
+      </section>
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <p class="label">Akses pembelian token</p>
+            <h2>Kontak Admin Engineering</h2>
+            <p class="panel-subtle">Pilih kontak seperti Admin Engineers, lalu simpan. Hanya nomor kontak terpilih di grup yang diizinkan dapat mencatat token; nama profil saja tidak memberikan akses. Pengirim lain tidak akan direspons.</p>
+          </div>
+          <button class="btn-secondary" type="button" data-bot-token-senders-load ${bot.contactsLoading ? "disabled" : ""}>${icon("contacts")}${bot.contactsLoading ? "Memuat..." : "Muat kontak"}</button>
+        </div>
+        ${bot.contactsError ? `<p class="text-xs text-red-600">${escapeHtml(bot.contactsError)}</p>` : ""}
+        <form class="grid gap-3" data-bot-token-senders-form>
+          <div class="grid max-h-60 gap-2 overflow-y-auto">
+            ${tokenMissingContacts.map((id) => `
+              <label class="flex items-center gap-2">
+                <input type="checkbox" name="token_sender_ids" value="${escapeHtml(id)}" checked>
+                <span>${escapeHtml(id)} (kontak belum dimuat atau tidak tersedia)</span>
+              </label>
+            `).join("")}
+            ${tokenContacts.map((contact) => `
+              <label class="flex items-center gap-2">
+                <input type="checkbox" name="token_sender_ids" value="${escapeHtml(contact.id)}" ${tokenSenderIds.has(contact.id) ? "checked" : ""}>
+                <span>${escapeHtml(contact.name || contact.number)} · ${escapeHtml(contact.number)}</span>
+              </label>
+            `).join("")}
+          </div>
+          ${bot.contactsLoaded && !tokenContacts.length ? `<p class="panel-subtle">Tidak ada kontak WhatsApp tersedia.</p>` : ""}
+          <button class="btn-primary" type="submit" ${bot.contactsLoaded && !bot.tokenSenderSaving ? "" : "disabled"}>${icon("save")}Simpan Kontak Admin</button>
+        </form>
+      </section>
+  `;
+
+  const tokenSummarySection = `
+      <section class="panel bot-token-summary">
         <div class="panel-head">
           <div>
             <p class="label">Pembelian listrik prabayar</p>
             <h2>Ringkasan Pengeluaran Token</h2>
             <p class="panel-subtle">Total mencakup semua transaksi yang tercatat.</p>
           </div>
-          <button class="btn-primary" type="button" data-bot-token-purchase-export>${icon("download")}Unduh Excel</button>
+          <div class="flex flex-wrap gap-2">
+            <button class="btn-primary" type="button" data-bot-token-purchase-export>${icon("download")}Unduh Excel</button>
+            <button class="btn-secondary" type="button" data-bot-token-purchase-pdf>${icon("picture_as_pdf")}Unduh PDF</button>
+          </div>
         </div>
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5">
+        <div class="bot-token-overview">
+          <div class="bot-token-stats">
           ${renderStatTile("Transaksi", Number(tokenPurchaseSummary.count) || 0, "receipt_long", ui)}
           ${renderStatTile("Total pengeluaran", formatRupiah(tokenPurchaseSummary.totalAmount), "payments", ui)}
           ${renderStatTile("Transaksi bulan ini", Number(tokenPurchaseSummary.monthCount) || 0, "today", ui)}
           ${renderStatTile("Pengeluaran bulan ini", formatRupiah(tokenPurchaseSummary.monthAmount), "account_balance_wallet", ui)}
+          </div>
           <article class="metric-card token-balance-card">
-            <div class="flex items-center justify-between">${icon("account_balance_wallet")}${chip("Sisa saldo", "neutral")}</div>
-            <strong>${hasTokenBalance ? escapeHtml(formatRupiah(tokenBalance.balance)) : "Belum diinput"}</strong>
-            <p>Pengeluaran token mengurangi saldo otomatis.</p>
-            ${tokenBalanceIsLow ? `
-              <p class="rounded-lg border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">
-                Saldo di bawah ${escapeHtml(formatRupiah(tokenBalanceLowThreshold))}.
-              </p>
-            ` : ""}
+            <div class="bot-token-balance-info">
+              <div class="bot-token-stat-label">${icon("account_balance_wallet")}<span>Sisa saldo</span></div>
+              <strong>${hasTokenBalance ? escapeHtml(formatRupiah(tokenBalance.balance)) : "Belum diinput"}</strong>
+              <p>Pengeluaran token mengurangi saldo otomatis.</p>
+              <p class="panel-subtle">Terakhir ditambah: ${escapeHtml(formatDateTime(tokenBalance.updated_at))}</p>
+              ${tokenBalanceIsLow ? `
+                <p class="rounded-lg border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">
+                  Saldo di bawah ${escapeHtml(formatRupiah(tokenBalanceLowThreshold))}.
+                </p>
+              ` : ""}
+            </div>
+            <div class="bot-token-balance-forms">
             ${hasTokenBalance ? `
               <form class="grid gap-2" data-bot-token-balance-topup-form>
                 <label class="field-label">Top up (Rp)
@@ -648,11 +842,75 @@ export function renderBotPage({ state, ui }) {
                 <button class="btn-primary w-full justify-center" type="submit" ${bot.balanceSaving ? "disabled" : ""}>${icon("save")}Simpan awal</button>
               </form>
             `}
-            <p class="panel-subtle">Terakhir ditambah: ${escapeHtml(formatDateTime(tokenBalance.updated_at))}</p>
+            <form class="grid gap-2" data-bot-token-admin-fee-form>
+              <label class="field-label">Biaya admin per transaksi (Rp)
+                <input class="input" type="number" name="admin_fee" min="0" step="1" required value="${escapeHtml(String(Number(tokenBalance.admin_fee) || 0))}">
+              </label>
+              <button class="btn-secondary w-full justify-center" type="submit" ${bot.balanceSaving ? "disabled" : ""}>${icon("save")}Simpan biaya admin</button>
+              <p class="panel-subtle">Otomatis dikurangkan dari saldo di setiap transaksi baru.</p>
+            </form>
+            </div>
           </article>
         </div>
       </section>
+  `;
 
+  const tokenAlertSection = `
+      <section class="panel" data-bot-token-alert-panel>
+        <div class="panel-head">
+          <div>
+            <p class="label">Notifikasi saldo</p>
+            <h2>Kirim Rekap Saat Saldo Menipis</h2>
+            <p class="panel-subtle">Saat sisa saldo mencapai batas, bot mengirim pesan dan rekap Excel ke kontak WhatsApp pilihan.</p>
+          </div>
+        </div>
+        ${tokenAlert ? `
+          <form class="grid gap-3" data-bot-token-alert-form>
+            <label class="flex items-center gap-2 text-sm font-semibold">
+              <input type="checkbox" name="enabled" ${tokenAlert.enabled ? "checked" : ""}>
+              Aktifkan notifikasi
+            </label>
+            <label class="field-label">Batas saldo (Rp)
+              <input class="input" type="number" name="threshold" min="0" step="1" required value="${escapeHtml(String(tokenAlert.threshold))}">
+            </label>
+            <div>
+              <p class="field-label">Penerima (${tokenAlert.recipients.length})</p>
+              <div class="flex flex-wrap gap-2">
+                ${tokenAlert.recipients.length ? tokenAlert.recipients.map((recipient) => `
+                  <span class="chip">
+                    ${escapeHtml(recipient.name || recipient.id.replace("@c.us", ""))}
+                    <button type="button" class="ml-1" title="Hapus" data-bot-token-alert-remove="${escapeHtml(recipient.id)}">${icon("close")}</button>
+                  </span>
+                `).join("") : `<span class="panel-subtle">Belum ada penerima.</span>`}
+              </div>
+            </div>
+            <div class="grid gap-2">
+              <div class="flex flex-col gap-2 sm:flex-row">
+                <input class="input" type="search" data-bot-token-alert-contact-search value="${escapeHtml(contactQuery)}" placeholder="Cari kontak WhatsApp (nama atau nomor)">
+                <button class="btn-secondary" type="button" data-bot-token-alert-load-contacts ${bot.contactsLoading ? "disabled" : ""}>${icon("contacts")}${bot.contactsLoading ? "Memuat..." : "Muat kontak"}</button>
+              </div>
+              ${bot.contactsError ? `<p class="text-xs text-red-600">${escapeHtml(bot.contactsError)}</p>` : ""}
+              ${visibleContacts.length ? `
+                <div class="grid max-h-60 gap-1 overflow-y-auto rounded-lg border p-2">
+                  ${visibleContacts.map((contact) => `
+                    <button type="button" class="flex items-center justify-between rounded px-2 py-1 text-left text-sm hover:bg-slate-100" data-bot-token-alert-add="${escapeHtml(contact.id)}" data-name="${escapeHtml(contact.name)}">
+                      <span>${escapeHtml(contact.name || contact.number)}</span>
+                      <span class="text-xs text-slate-500">${escapeHtml(contact.number)}</span>
+                    </button>
+                  `).join("")}
+                </div>
+              ` : (bot.contactsLoaded ? `<p class="panel-subtle">Tidak ada kontak yang cocok.</p>` : "")}
+            </div>
+            <button class="btn-primary justify-center" type="submit" ${bot.tokenAlertSaving ? "disabled" : ""}>${icon("save")}Simpan notifikasi</button>
+            ${tokenAlert.notified_at ? `<p class="panel-subtle">Terakhir terkirim: ${escapeHtml(formatDateTime(tokenAlert.notified_at))}. Dikirim ulang setelah saldo naik di atas batas lalu turun lagi.</p>` : ""}
+          </form>
+        ` : `<p class="panel-subtle">Memuat pengaturan...</p>`}
+      </section>
+  `;
+
+  const tokenPurchasesTab = `
+    <div class="grid grid-cols-1 gap-4">
+      ${tokenSummarySection}
       <section class="panel">
         <div class="panel-head">
           <div>
@@ -660,14 +918,49 @@ export function renderBotPage({ state, ui }) {
             <h2>Pembelian Token</h2>
             <p class="panel-subtle">Menampilkan ${firstTokenPurchase}-${lastTokenPurchase} dari ${tokenPurchaseTotal} transaksi.</p>
           </div>
+          <button class="btn-primary" type="button" data-bot-token-purchase-new ${bot.tokenPurchaseSaving || tokenPurchaseDraft ? "disabled" : ""}>${icon("add")}Tambah Manual</button>
         </div>
+        ${bot.tokenPurchaseNotice ? `<p role="status" class="rounded-lg border border-green-300 bg-green-50 p-3 text-sm text-green-800">${escapeHtml(bot.tokenPurchaseNotice)}</p>` : ""}
+        ${tokenPurchaseDraft ? `
+          <form class="grid gap-3 rounded-lg border p-4" data-bot-token-purchase-form>
+            <h3>${tokenPurchaseDraft.id ? "Edit Transaksi Token" : "Tambah Transaksi Token"}</h3>
+            ${bot.tokenPurchaseError ? `<p role="alert" class="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800">${escapeHtml(bot.tokenPurchaseError)}</p>` : ""}
+            <p class="panel-subtle">Nominal dan biaya admin memengaruhi saldo. Koreksi transaksi lama menyesuaikan saldo sebesar selisihnya.</p>
+            ${!hasTokenBalance ? `<p class="panel-subtle">Saldo awal belum diatur. Masukkan saldo saat ini; transaksi sebelumnya tidak akan dikurangi lagi.</p>` : ""}
+            <div class="grid gap-3 sm:grid-cols-2">
+              <label class="field-label">Nama ruangan
+                <input class="input" name="room_name" maxlength="100" required value="${escapeHtml(tokenPurchaseDraft.room_name || "")}">
+              </label>
+              <label class="field-label">Waktu transaksi (WITA)
+                <input class="input" type="datetime-local" name="date" required value="${escapeHtml(tokenPurchaseDraft.date || "")}">
+              </label>
+              <label class="field-label">Nominal (Rp)
+                <input class="input" type="number" name="amount" min="1" step="1" required value="${escapeHtml(String(tokenPurchaseDraft.amount ?? ""))}">
+              </label>
+              <label class="field-label">Biaya admin (Rp)
+                <input class="input" type="number" name="admin_fee" min="0" step="1" required value="${escapeHtml(String(tokenPurchaseDraft.admin_fee ?? 0))}">
+              </label>
+            </div>
+            <label class="field-label">Keperluan
+              <textarea class="input" name="purpose" maxlength="500" required>${escapeHtml(tokenPurchaseDraft.purpose || "")}</textarea>
+            </label>
+            <label class="field-label">Foto bukti (opsional, maksimal 8 MB)
+              <input class="input" type="file" name="photo" accept="image/jpeg,image/png,image/webp,image/gif">
+            </label>
+            <p class="panel-subtle">${tokenPurchaseDraft.photo ? `Foto dipilih: ${escapeHtml(tokenPurchaseDraft.photo.name)}` : tokenPurchaseDraft.hasPhoto ? "Foto lama tetap disimpan jika tidak memilih foto baru." : "Belum ada foto dipilih."}</p>
+            <div class="flex flex-wrap gap-2">
+              <button class="btn-primary" type="submit" ${bot.tokenPurchaseSaving ? "disabled" : ""}>${icon("save")}${bot.tokenPurchaseSaving ? "Menyimpan..." : "Simpan Transaksi"}</button>
+              <button class="btn-secondary" type="button" data-bot-token-purchase-cancel ${bot.tokenPurchaseSaving ? "disabled" : ""}>Batal</button>
+            </div>
+          </form>
+        ` : ""}
         <form class="flex flex-col gap-2 sm:flex-row" data-bot-token-purchase-search-form>
           <input class="input" type="search" name="query" value="${escapeHtml(tokenPurchaseQuery)}" placeholder="Cari ruangan, keperluan, pengirim, atau grup">
           <button class="btn-secondary" type="submit">${icon("search")}Cari</button>
         </form>
         ${tokenPurchases.length ? `<div class="table-wrap mt-3">
           <table class="data-table">
-            <thead><tr><th>Waktu</th><th>Ruangan</th><th>Nominal</th><th>Keperluan</th><th>Foto bukti</th><th>Pengirim</th><th>Grup</th></tr></thead>
+            <thead><tr><th>Waktu</th><th>Ruangan</th><th>Nominal</th><th>Keperluan</th><th>Foto bukti</th><th>Pengirim</th><th>Grup</th><th>Aksi</th></tr></thead>
             <tbody>${tokenPurchases.map((purchase) => `
               <tr>
                 <td>${escapeHtml(formatDateTime(purchase.created_at))}</td>
@@ -676,7 +969,8 @@ export function renderBotPage({ state, ui }) {
                 <td>${escapeHtml(purchase.purpose || "-")}</td>
                 <td>${purchase.photo_url ? `<a href="${escapeHtml(purchase.photo_url)}" target="_blank" rel="noopener noreferrer" aria-label="Buka foto bukti ${escapeHtml(purchase.room_name || "pembelian token")}"><img class="h-14 max-w-20 rounded border object-cover" src="${escapeHtml(purchase.photo_url)}" alt="Foto bukti ${escapeHtml(purchase.room_name || "pembelian token")}" loading="lazy" decoding="async"></a>` : `<span class="text-slate-500">-</span>`}</td>
                 <td>${escapeHtml(purchase.sender || "-")}${purchase.sender_phone ? `<br><span class="text-xs text-slate-500">${escapeHtml(purchase.sender_phone)}</span>` : ""}</td>
-                <td>${escapeHtml(purchase.group_name || "Chat pribadi")}</td>
+                <td>${escapeHtml(purchase.group_name || (purchase.sender === "Input manual (admin)" ? "Input manual" : "Chat pribadi"))}</td>
+                <td><button class="btn-secondary small" type="button" data-bot-token-purchase-edit="${escapeHtml(purchase.id || "")}" ${bot.tokenPurchaseSaving || tokenPurchaseDraft ? "disabled" : ""}>${icon("edit")}Edit</button></td>
               </tr>`).join("")}</tbody>
           </table>
         </div>` : `<div class="empty-state">${icon("receipt_long")}Belum ada transaksi pembelian token.</div>`}
@@ -688,6 +982,8 @@ export function renderBotPage({ state, ui }) {
           </div>
         </nav>
       </section>
+      ${tokenSettingsSections}
+      ${tokenAlertSection}
     </div>
   `;
 
@@ -724,6 +1020,7 @@ export function renderBotPage({ state, ui }) {
           </div>
         </div>
         <form class="grid grid-cols-1 gap-4" data-bot-settings-form>
+          <div class="bot-setting-toggles">
           <label class="check-row">
             <input type="checkbox" data-bot-setting="enabled" ${settings.enabled ? "checked" : ""}>
             <span>Aktifkan bot</span>
@@ -744,6 +1041,7 @@ export function renderBotPage({ state, ui }) {
             <input type="checkbox" data-bot-setting="dailySummaryEnabled" ${settings.dailySummaryEnabled ? "checked" : ""}>
             <span>Aktifkan ringkasan harian</span>
           </label>
+          </div>
           <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
             <label class="field-label">Prefix
               <input class="input" type="text" data-bot-setting="prefix" value="${escapeHtml(settings.prefix || "")}" placeholder="mis. /ticket">
@@ -890,7 +1188,24 @@ export function renderBotPage({ state, ui }) {
     </section>
   `;
 
+  const groupSearchText = (group, unavailable = false) =>
+    `${group.name || "Grup tanpa nama"} ${group.id}${unavailable ? " tidak tersedia atau tidak diizinkan" : ""}`;
+  const unavailableGroup = (id) => ({ id, name: "Grup tidak tersedia" });
+  const hasGroupMatch = (groups, missingIds) =>
+    groups.some((group) => matchesBotGroupSearch(groupSearchText(group), groupQuery)) ||
+    missingIds.some((id) => matchesBotGroupSearch(groupSearchText(unavailableGroup(id), true), groupQuery));
+  const groupRow = (group, name, checked, unavailable = false) => {
+    const text = groupSearchText(group, unavailable);
+    return `<label class="bot-group-row${unavailable ? " is-unavailable" : ""}" data-bot-group-row ${matchesBotGroupSearch(text, groupQuery) ? "" : "hidden"}>
+      <input type="checkbox" name="${name}" value="${escapeHtml(group.id)}" ${checked ? "checked" : ""}>
+      <span class="bot-group-info" data-bot-group-search-text="${escapeHtml(text)}"><strong>${escapeHtml(group.name || "Grup tanpa nama")}</strong><span>${escapeHtml(group.id)}${unavailable ? " · tidak tersedia atau tidak diizinkan" : ""}</span></span>
+    </label>`;
+  };
   const groupsTab = `
+    <div class="grid gap-4">
+    <label class="field-label bot-group-search">Cari grup
+      <input class="input" type="search" data-bot-group-search value="${escapeHtml(groupQuery)}" placeholder="Cari nama atau ID grup" autocomplete="off">
+    </label>
     <section class="panel">
       <div class="panel-head">
         <div>
@@ -901,17 +1216,11 @@ export function renderBotPage({ state, ui }) {
         <button class="btn-secondary" type="button" data-bot-groups-refresh>${icon("refresh")}Muat Ulang Grup</button>
       </div>
       <form class="grid gap-3" data-bot-groups-form>
-        ${whatsappGroups.length ? `
-          <div class="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
-            ${whatsappGroups.map((group) => `
-              <label class="flex min-w-0 items-start gap-3 rounded-lg border border-slate-200 p-3">
-                <input class="mt-1" type="checkbox" name="allowed_group_ids" value="${escapeHtml(group.id)}" ${allowedGroupIds.has(group.id) ? "checked" : ""}>
-                <span class="min-w-0">
-                  <strong class="block truncate">${escapeHtml(group.name || "Grup tanpa nama")}</strong>
-                  <span class="block break-all text-xs text-slate-500">${escapeHtml(group.id)}</span>
-                </span>
-              </label>
-            `).join("")}
+        ${whatsappGroups.length || missingAllowedIds.length ? `
+          <div class="bot-group-list" data-bot-group-list>
+            ${whatsappGroups.map((group) => groupRow(group, "allowed_group_ids", allowedGroupDraft.has(group.id))).join("")}
+            ${missingAllowedIds.map((id) => groupRow(unavailableGroup(id), "allowed_group_ids", true, true)).join("")}
+            <p class="panel-subtle bot-group-empty" data-bot-group-empty ${hasGroupMatch(whatsappGroups, missingAllowedIds) ? "hidden" : ""}>Tidak ada grup yang cocok.</p>
           </div>
         ` : `<div class="empty-state">${icon("groups")}Belum ada grup dimuat. Pastikan WhatsApp terhubung, lalu muat ulang daftar grup.</div>`}
         <div class="form-actions">
@@ -919,6 +1228,27 @@ export function renderBotPage({ state, ui }) {
         </div>
       </form>
     </section>
+    <section class="panel">
+      <div class="panel-head">
+        <div>
+          <p class="label">Checklist Harian</p>
+          <h2>Grup Pengingat Checklist</h2>
+          <p class="panel-subtle">Pilih satu atau beberapa grup yang diizinkan. Kosongkan pilihan dan simpan untuk menghentikan pengiriman pengingat checklist.</p>
+          ${!Array.isArray(settings.checklistReminderGroupIds) && !Array.isArray(bot.checklistGroupDraft)
+            ? `<p class="panel-subtle">Belum diatur: bot masih memakai grup ringkasan atau grup terakhir yang diizinkan.</p>` : ""}
+        </div>
+      </div>
+      <form class="grid gap-3" data-bot-checklist-groups-form>
+        <div class="bot-group-list" data-bot-group-list>
+          ${checklistGroups.map((group) => groupRow(group, "checklist_group_ids", checklistGroupIds.has(group.id))).join("")}
+          ${missingChecklistIds.map((id) => groupRow(unavailableGroup(id), "checklist_group_ids", true, true)).join("")}
+          <p class="panel-subtle bot-group-empty" data-bot-group-empty ${hasGroupMatch(checklistGroups, missingChecklistIds) || !checklistGroups.length && !missingChecklistIds.length ? "hidden" : ""}>Tidak ada grup yang cocok.</p>
+        </div>
+        ${!checklistGroups.length ? `<p class="panel-subtle">Belum ada grup diizinkan yang dimuat.</p>` : ""}
+        <div class="form-actions"><button class="btn-primary" type="submit" ${isBusy ? "disabled" : ""}>${icon("save")}Simpan Grup Pengingat</button></div>
+      </form>
+    </section>
+    </div>
   `;
 
   const schedulesTab = `
@@ -970,10 +1300,12 @@ export function renderBotPage({ state, ui }) {
                 `).join("")}
               </div>
             </fieldset>
-            <label class="field-label" data-bot-schedule-month-day>Tanggal dalam bulan
-              <input class="input" type="number" name="day_of_month" min="1" max="31" value="${Number(defaultScheduleStart.slice(8, 10))}">
-              <span class="text-xs text-slate-500">Jika tanggal tidak tersedia, jadwal berjalan pada hari terakhir bulan.</span>
-            </label>
+            <div class="field-label" data-bot-schedule-month-day>
+              <input type="hidden" name="day_of_month" value="${Number(defaultScheduleStart.slice(8, 10))}">
+              <span>Jadwal berikutnya (otomatis dari tanggal mulai)</span>
+              <p class="panel-subtle" data-bot-schedule-preview></p>
+              <span class="text-xs text-slate-500">Jika tanggalnya tidak ada di suatu bulan, jadwal berjalan pada hari terakhir bulan itu.</span>
+            </div>
           </div>
           <p class="panel-subtle">Harian dan mingguan mengikuti hari yang dipilih. Bulanan hingga tahunan mengikuti tanggal dalam bulan. Zona waktu: Asia/Makassar.</p>
           <div class="form-actions">
@@ -1014,10 +1346,33 @@ export function renderBotPage({ state, ui }) {
       </section>
 
       <section class="panel">
+        <div class="panel-head"><div><p class="label">Agenda</p><h2>Jadwal Belum Selesai</h2>
+          <p class="panel-subtle">Jadwal dianggap selesai saat ticket-nya diselesaikan (#done). Batas: akhir hari (harian), akhir minggu (mingguan), akhir bulan (bulanan dst.). Pengingat ulang dikirim sekali ke grup setelah terlambat.</p></div></div>
+        <div class="flex flex-wrap gap-2 mb-3">
+          ${chip(`Terlambat: ${scheduleRuns.filter((run) => run.completion === "OVERDUE").length}`, scheduleRuns.some((run) => run.completion === "OVERDUE") ? "bad" : "neutral")}
+          ${chip(`Menunggu: ${scheduleRuns.filter((run) => run.status === "CREATED" && (!run.completion || run.completion === "PENDING")).length}`, "neutral")}
+          ${chip(`Selesai: ${scheduleRuns.filter((run) => run.completion === "DONE").length}`, "ok")}
+        </div>
+        ${openScheduleRuns.length ? `<div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Jadwal</th><th>Frekuensi</th><th>Ticket</th><th>Batas</th><th>Status</th></tr></thead>
+            <tbody>${openScheduleRuns.map((run) => `
+              <tr>
+                <td>${escapeHtml(run.schedule_name || "-")}<br><span class="text-xs text-slate-500">${escapeHtml(run.group_name || "")}</span></td>
+                <td>${escapeHtml(SCHEDULE_FREQUENCIES.find(([value]) => value === run.frequency)?.[1] || run.frequency || "-")}</td>
+                <td>${escapeHtml(run.ticket_id || "-")}</td>
+                <td>${escapeHtml(run.due_at ? formatScheduleDate(run.due_at) : "-")}</td>
+                <td>${run.completion === "OVERDUE" ? chip("Terlambat", "bad") : chip("Menunggu", "neutral")}</td>
+              </tr>`).join("")}</tbody>
+          </table>
+        </div>` : `<div class="empty-state">${icon("task_alt")}Tidak ada jadwal yang menunggu penyelesaian.</div>`}
+      </section>
+
+      <section class="panel">
         <div class="panel-head"><div><p class="label">Riwayat</p><h2>Pelaksanaan Terbaru</h2>        <p class="panel-subtle">Maksimal 100 pelaksanaan terbaru.</p></div></div>
         ${scheduleRuns.length ? `<div class="table-wrap">
           <table class="data-table">
-            <thead><tr><th>Jadwal</th><th>Waktu pelaksanaan</th><th>Grup</th><th>Ticket</th><th>Pengingat</th><th>Status</th></tr></thead>
+            <thead><tr><th>Jadwal</th><th>Waktu pelaksanaan</th><th>Grup</th><th>Ticket</th><th>Pengingat</th><th>Penyelesaian</th><th>Status</th></tr></thead>
             <tbody>${scheduleRuns.map((run) => `
               <tr>
                 <td>${escapeHtml(run.schedule_name || "-")}</td>
@@ -1025,6 +1380,7 @@ export function renderBotPage({ state, ui }) {
                 <td>${escapeHtml(run.group_name || "-")}</td>
                 <td>${escapeHtml(run.ticket_id || "-")}</td>
                 <td>${escapeHtml(run.reminder_sent_at ? formatScheduleDate(run.reminder_sent_at) : "Belum dikirim")}</td>
+                <td>${run.completion === "DONE" ? chip("Selesai", "ok") : run.completion === "OVERDUE" ? chip("Terlambat", "bad") : run.completion === "CANCELLED" ? chip("Dibatalkan", "neutral") : "-"}</td>
                 <td>${escapeHtml(run.status || "-")}${run.last_error ? `<br><span class="text-xs text-red-600">${escapeHtml(run.last_error)}</span>` : ""}</td>
               </tr>`).join("")}</tbody>
           </table>
@@ -1035,6 +1391,7 @@ export function renderBotPage({ state, ui }) {
 
   const tabContent =
     visibleTab === "tickets" ? ticketsTab
+      : visibleTab === "history" ? historyTab
       : visibleTab === "tokens" ? tokenPurchasesTab
       : visibleTab === "groups" ? groupsTab
       : visibleTab === "schedules" ? schedulesTab
@@ -1042,19 +1399,19 @@ export function renderBotPage({ state, ui }) {
           : visibleTab === "logs" ? logsTab : dashboardTab;
 
   return `
-    <div class="grid grid-cols-1 gap-4">
-      <section class="panel">
-        <div class="panel-head">
+    <div class="bot-workspace">
+      <section class="bot-page-header">
+        <div class="bot-page-heading">
           <div>
             <p class="label">WhatsApp Bot</p>
             <h2>Bot Engineering</h2>
-            <p class="panel-subtle">Ringkasan operasional dan pengelolaan fitur bot WhatsApp Engineering.</p>
           </div>
+          <div class="bot-page-status"><span>Status koneksi</span><span data-bot-status-badge>${renderBotStatusBadge(status, ui)}</span></div>
         </div>
-        <nav class="bot-tabs">
-          ${BOT_TABS.filter(([value]) => !["groups", "schedules", "tokens"].includes(value) || isAdmin).map(
+        <nav class="bot-tabs" aria-label="Navigasi Bot Engineering">
+          ${BOT_TABS.filter(([value]) => !["groups", "schedules", "tokens", "history"].includes(value) || isAdmin).map(
             ([value, label, iconName]) => `
-            <button class="${visibleTab === value ? "active" : ""}" type="button" data-bot-tab="${value}">${icon(iconName)}<span>${escapeHtml(label)}</span></button>
+            <button class="${visibleTab === value ? "active" : ""}" type="button" data-bot-tab="${value}" ${visibleTab === value ? 'aria-current="page"' : ""}>${icon(iconName)}<span>${escapeHtml(label)}</span></button>
           `,
           ).join("")}
         </nav>
@@ -1063,7 +1420,7 @@ export function renderBotPage({ state, ui }) {
       <div data-bot-feedback-error class="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700" ${bot.error ? "" : "hidden"}>${escapeHtml(bot.error || "")}</div>
       <div data-bot-feedback-notice class="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700" ${bot.notice ? "" : "hidden"}>${escapeHtml(bot.notice || "")}</div>
 
-      ${tabContent}
+      <div class="bot-tab-content">${tabContent}</div>
     </div>
   `;
 }

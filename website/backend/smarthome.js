@@ -2,8 +2,10 @@ import "./env.js";
 import path from "node:path";
 import mqtt from "mqtt";
 import PocketBase from "pocketbase";
+import { configurePocketBaseAuth } from "./pocketbase-auth.js";
 import {
   electricityRoomToRecord,
+  ELECTRICITY_CLEARED_RECORD,
   normalizeElectricityRoom,
   recordToElectricityRoom,
 } from "./features/electricity.js";
@@ -55,7 +57,7 @@ const POCKETBASE_GATEWAYS_COLLECTION = process.env.POCKETBASE_GATEWAYS_COLLECTIO
 const POCKETBASE_FIRMWARES_COLLECTION = process.env.POCKETBASE_FIRMWARES_COLLECTION || "firmwares";
 const POCKETBASE_LANDING_COLLECTION = process.env.POCKETBASE_LANDING_COLLECTION || "landing_content";
 const POCKETBASE_LANDING_ASSETS_COLLECTION = process.env.POCKETBASE_LANDING_ASSETS_COLLECTION || "landing_assets";
-const POCKETBASE_ELECTRICITY_COLLECTION = process.env.POCKETBASE_ELECTRICITY_COLLECTION || "electricity_rooms";
+const POCKETBASE_ELECTRICITY_FILTER = 'kwh_room_name != ""';
 const POCKETBASE_LAMP_MAPPINGS_COLLECTION = process.env.POCKETBASE_LAMP_MAPPINGS_COLLECTION || "lamp_mappings";
 const POCKETBASE_SETTINGS_COLLECTION = process.env.POCKETBASE_SETTINGS_COLLECTION || "app_settings";
 const POCKETBASE_TUS_COLLECTION = process.env.POCKETBASE_TUS_COLLECTION || "tus_database";
@@ -69,7 +71,6 @@ const ROOM_COLLECTION_FIELDS = [
   ["room_id", "text"],
   ["room_short", "text"],
   ["room_name", "text"],
-  ["meter_id", "text"],
   ["room_slug", "text"],
   ["base_topic", "text"],
   ["gateway_topic", "text"],
@@ -78,6 +79,16 @@ const ROOM_COLLECTION_FIELDS = [
   ["unit_type", "text"],
   ["lamp_count", "number"],
   ["group_count", "number"],
+  ["kwh_room_name", "text"],
+  ["kwh_denah_name", "text"],
+  ["meter_number", "text"],
+  ["kwh_location", "text"],
+  ["ats_location", "text"],
+  ["remaining_kwh", "text"],
+  ["condition", "text"],
+  ["unit_label", "text"],
+  ["floor", "text"],
+  ["smarthome_status", "text"],
 ];
 
 const GATEWAY_COLLECTION_FIELDS = [
@@ -124,17 +135,6 @@ const LANDING_ASSET_COLLECTION_FIELDS = [
     mimeTypes: ["image/jpeg", "image/png", "image/webp", "image/gif", "image/svg+xml"],
     protected: false,
   },
-];
-
-const ELECTRICITY_COLLECTION_FIELDS = [
-  ["local_id", "text"],
-  ["room_name", "text"],
-  ["denah_room_name", "text"],
-  ["meter_number", "text"],
-  ["kwh_location", "text"],
-  ["ats_location", "text"],
-  ["remaining_kwh", "text"],
-  ["condition", "text"],
 ];
 
 const LAMP_MAPPINGS_COLLECTION_FIELDS = [
@@ -292,15 +292,17 @@ function normalizeLandingContent(input = {}) {
       text: cleanLandingText(item.text),
     }))
     .filter((item) => item.time || item.title || item.text);
-  const team = Array.from({ length: 3 }, (_, index) => ({
-    ...DEFAULT_LANDING_CONTENT.team[index],
-    ...(input.team?.[index] ?? {}),
-    role: DEFAULT_LANDING_CONTENT.team[index].role,
-    icon: DEFAULT_LANDING_CONTENT.team[index].icon,
-    name: cleanLandingText(input.team?.[index]?.name, DEFAULT_LANDING_CONTENT.team[index].name),
-    text: cleanLandingText(input.team?.[index]?.text, DEFAULT_LANDING_CONTENT.team[index].text),
-    image: cleanLandingImage(input.team?.[index]?.image, ""),
-  }));
+  const MAX_TEAM_MEMBERS = 40;
+  const team = (Array.isArray(input.team) ? input.team : [])
+    .slice(0, MAX_TEAM_MEMBERS)
+    .map((member) => ({
+      role: cleanLandingText(member?.role),
+      icon: cleanLandingText(member?.icon),
+      name: cleanLandingText(member?.name),
+      text: cleanLandingText(member?.text),
+      image: cleanLandingImage(member?.image, ""),
+    }))
+    .filter((member) => member.role || member.name || member.text || member.image);
   return {
     ...DEFAULT_LANDING_CONTENT,
     ...input,
@@ -359,6 +361,11 @@ function pbString(value = "") {
   return String(value ?? "").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 }
 
+// Rooms created only for the electricity database have no MQTT topic and must stay out of smarthome runtime.
+function hasSmarthomeConfig(record) {
+  return Boolean(record.base_topic || record.aes_key || !record.kwh_room_name);
+}
+
 function roomToRecord(room) {
   return {
     local_id: room.id,
@@ -367,7 +374,7 @@ function roomToRecord(room) {
     room_id: room.room_id || "",
     room_short: room.room_short || room.room_id || "",
     room_name: room.room_name || "",
-    meter_id: room.meter_id || "",
+    meter_number: room.meter_id || "",
     room_slug: room.room_slug || "",
     base_topic: room.base_topic || "",
     gateway_topic: room.gateway_topic || "",
@@ -381,7 +388,7 @@ function roomToRecord(room) {
 
 function recordToRoom(record) {
   // PocketBase room records may use either the simplified or runtime shape.
-  if (record.room_name && record.meter_id !== undefined) {
+  if (record.room_name && record.meter_number !== undefined) {
     const roomId = record.room_short ? record.room_short.toLowerCase() : roomSlug(record.room_name);
     const slug = roomSlug(record.room_name);
     const unitType = unitTypeForRoom(record);
@@ -391,7 +398,7 @@ function recordToRoom(record) {
       room_id: roomId,
       room_short: record.room_short || roomId,
       room_slug: slug,
-      meter_id: record.meter_id || "",
+      meter_id: record.meter_number || "",
       aes_key: record.aes_key || "",
       base_topic: record.base_topic || `${DEFAULT_TOPIC_ROOT}/${roomId}`,
       gateway_topic: record.gateway_topic || `${DEFAULT_TOPIC_ROOT}/${roomId}/cmd/gateway`,
@@ -415,7 +422,7 @@ function recordToRoom(record) {
     room_short: record.room_short || record.room_id || "",
     room_name: record.room_name,
     room_slug: record.room_slug,
-    meter_id: record.meter_id || "",
+    meter_id: record.meter_number || "",
     base_topic: record.base_topic,
     gateway_topic: record.gateway_topic,
     aes_key: record.aes_key || "",
@@ -433,13 +440,29 @@ function recordToDatabaseRoom(record) {
     id: record.local_id || record.id,
     room_name: record.room_name || "",
     room_short: roomShort,
-    meter_id: record.meter_id || "",
+    meter_id: record.meter_number || "",
+    smarthome_status: record.smarthome_status || "",
     aes_key: record.aes_key || "",
     unit_type: unitType,
     lamp_profile: unitType ? profileForUnitType(unitType) : "",
     lamp_count: Number(record.lamp_count ?? 0),
     group_count: Number(record.group_count ?? 0),
   };
+}
+
+const SMARTHOME_STATUSES = ["updated", "old", "none"];
+
+function validSmarthomeStatus(value) {
+  const status = String(value || "").trim();
+  if (status && !SMARTHOME_STATUSES.includes(status)) throw new Error("status smarthome tidak valid");
+  return status;
+}
+
+function validAesKey(value, fallback = "") {
+  const key = String(value || "").trim().toUpperCase();
+  if (!key) return fallback;
+  if (!/^[0-9A-F]{32}$/.test(key)) throw new Error("AES key harus 32 karakter hex");
+  return key;
 }
 
 function databaseRoomToPocketBaseRecord(room, existing = {}) {
@@ -469,7 +492,9 @@ function databaseRoomToPocketBaseRecord(room, existing = {}) {
     lamp_count: Number(existing.lamp_count ?? room.lamp_count ?? 0),
     group_count: Number(existing.group_count ?? room.group_count ?? 0),
   };
-  return roomToRecord(runtimeRoom);
+  const record = roomToRecord(runtimeRoom);
+  if (room.smarthome_status !== undefined) record.smarthome_status = room.smarthome_status;
+  return record;
 }
 
 function migratedRoomLocalId(record = {}) {
@@ -582,6 +607,11 @@ export class SmartHomeBackend {
     this._roomTopicMap = {}; // Track which topic identifier was used to match each room
     this._autoSwitchedRooms = new Set(); // Track rooms that have been auto-switched this session
     this.pb = POCKETBASE_URL ? new PocketBase(POCKETBASE_URL) : null;
+    this.authenticatePocketBase = this.pb ? configurePocketBaseAuth(this.pb, {
+      email: POCKETBASE_EMAIL,
+      password: POCKETBASE_PASSWORD,
+      collection: POCKETBASE_AUTH_COLLECTION,
+    }) : null;
     this.mqttStats = {
       messagesReceived: 0,
       lastMessageAt: null,
@@ -675,7 +705,7 @@ export class SmartHomeBackend {
     landing.teamImage = await this.uploadLandingAsset("team-section", landing.teamImage);
     landing.team = await Promise.all(landing.team.map(async (member, index) => ({
       ...member,
-      image: await this.uploadLandingAsset(`team-${index + 1}`, member.image),
+      image: await this.uploadLandingAsset(`team-${index + 1}-${Date.now().toString(36)}`, member.image),
     })));
     return normalizeLandingContent(landing);
   }
@@ -683,7 +713,10 @@ export class SmartHomeBackend {
   async loadElectricityRooms() {
     await this.ensurePocketBaseAuth();
     await this.ensurePocketBaseCollections();
-    const records = await this.pb.collection(POCKETBASE_ELECTRICITY_COLLECTION).getFullList({ sort: "room_name,denah_room_name" });
+    const records = await this.pb.collection(POCKETBASE_ROOMS_COLLECTION).getFullList({
+      filter: POCKETBASE_ELECTRICITY_FILTER,
+      sort: "kwh_room_name,kwh_denah_name",
+    });
     this.electricityRooms = records.map(recordToElectricityRoom);
     this.addLog("database", "PocketBase electricity dimuat", `${records.length} records`);
     return this.electricityRooms;
@@ -696,7 +729,9 @@ export class SmartHomeBackend {
 
     await this.ensurePocketBaseAuth();
     await this.ensurePocketBaseCollections();
-    await this.upsertPocketBaseRecord(POCKETBASE_ELECTRICITY_COLLECTION, room.id, electricityRoomToRecord(room));
+    await this.upsertPocketBaseRecord(POCKETBASE_ROOMS_COLLECTION, room.id, electricityRoomToRecord(room));
+    const runtimeRoom = this.config.rooms.find((item) => item.id === room.id);
+    if (runtimeRoom) runtimeRoom.meter_id = room.meter_number;
     await this.loadElectricityRooms();
     this.addLog("electricity", "Database electricity disimpan", `${room.room_name} / ${room.denah_room_name}`);
     return this.snapshot();
@@ -705,7 +740,16 @@ export class SmartHomeBackend {
   async deleteElectricityRoom(id) {
     const room = this.electricityRooms.find((item) => item.id === id);
     if (!room) throw new Error("data electricity tidak ditemukan");
-    await this.deletePocketBaseRecord(POCKETBASE_ELECTRICITY_COLLECTION, id);
+    const existing = await this.findPocketBaseRecord(POCKETBASE_ROOMS_COLLECTION, id);
+    if (existing) {
+      // Rooms with smarthome config keep their record; only the electricity fields are cleared.
+      if (hasSmarthomeConfig(existing)) {
+        await this.pb.collection(POCKETBASE_ROOMS_COLLECTION).update(existing.id, ELECTRICITY_CLEARED_RECORD);
+        const runtimeRoom = this.config.rooms.find((item) => item.id === id);
+        if (runtimeRoom) runtimeRoom.meter_id = "";
+      }
+      else await this.pb.collection(POCKETBASE_ROOMS_COLLECTION).delete(existing.id);
+    }
     await this.loadElectricityRooms();
     this.addLog("electricity", "Database electricity dihapus", `${room.room_name} / ${room.denah_room_name}`);
     return this.snapshot();
@@ -919,58 +963,47 @@ export class SmartHomeBackend {
 
   async ensurePocketBaseAuth() {
     if (!this.pb) return false;
-    this.pb.autoCancellation(false);
-    if (this.pb.authStore.isValid || !POCKETBASE_EMAIL || !POCKETBASE_PASSWORD) return true;
-
-    const authCollections = [POCKETBASE_AUTH_COLLECTION, "_superusers"].filter((value, index, items) => value && items.indexOf(value) === index);
-    let lastError = null;
-    for (const collectionName of authCollections) {
-      try {
-        await this.pb.collection(collectionName).authWithPassword(POCKETBASE_EMAIL, POCKETBASE_PASSWORD);
-        return true;
-      } catch (error) {
-        lastError = error;
-      }
-    }
-    throw lastError || new Error("PocketBase auth gagal");
+    return this.authenticatePocketBase();
   }
 
   async ensurePocketBaseCollection(collectionName, fields, rules = {}) {
+    let collection;
     try {
-      const collection = await this.pb.collections.getOne(collectionName);
-      const currentFields = collection.fields || collection.schema || [];
-      const currentNames = new Set(currentFields.map((field) => field.name));
-      const desiredFields = fields.map((field) => pocketBaseField(field));
-      const missingFields = desiredFields.filter((field) => !currentNames.has(field.name));
-      const updatedFields = currentFields.map((currentField) => {
-        const desiredField = desiredFields.find((field) => field.name === currentField.name);
-        if (!desiredField || !pocketBaseFieldNeedsUpdate(currentField, desiredField)) return currentField;
-        return { ...currentField, ...desiredField };
-      });
-      const rulePatch = Object.fromEntries(
-        ["listRule", "viewRule", "createRule", "updateRule", "deleteRule"]
-          .filter((key) => Object.prototype.hasOwnProperty.call(rules, key) && collection[key] !== rules[key])
-          .map((key) => [key, rules[key]])
-      );
-      const patch = {
-        ...rulePatch,
-        ...(missingFields.length || JSON.stringify(updatedFields) !== JSON.stringify(currentFields)
-          ? { fields: [...updatedFields, ...missingFields] }
-          : {}),
-      };
-      if (Object.keys(patch).length) {
-        const updated = await this.pb.collections.update(collection.id, patch);
-        if (missingFields.length) {
-          this.addLog("database", "PocketBase collection field ditambahkan", `${collectionName}: ${missingFields.map((field) => field.name).join(", ")}`);
-        }
-        return updated;
-      }
-      return collection;
+      collection = await this.pb.collections.getOne(collectionName);
     } catch (error) {
+      if (error?.status !== 404) throw error;
       const created = await this.pb.collections.create(pocketBaseCollectionBody(collectionName, fields, rules));
       this.addLog("database", "PocketBase collection dibuat", collectionName);
       return created;
     }
+    const currentFields = collection.fields || collection.schema || [];
+    const currentNames = new Set(currentFields.map((field) => field.name));
+    const desiredFields = fields.map((field) => pocketBaseField(field));
+    const missingFields = desiredFields.filter((field) => !currentNames.has(field.name));
+    const updatedFields = currentFields.map((currentField) => {
+      const desiredField = desiredFields.find((field) => field.name === currentField.name);
+      if (!desiredField || !pocketBaseFieldNeedsUpdate(currentField, desiredField)) return currentField;
+      return { ...currentField, ...desiredField };
+    });
+    const rulePatch = Object.fromEntries(
+      ["listRule", "viewRule", "createRule", "updateRule", "deleteRule"]
+        .filter((key) => Object.prototype.hasOwnProperty.call(rules, key) && collection[key] !== rules[key])
+        .map((key) => [key, rules[key]])
+    );
+    const patch = {
+      ...rulePatch,
+      ...(missingFields.length || JSON.stringify(updatedFields) !== JSON.stringify(currentFields)
+        ? { fields: [...updatedFields, ...missingFields] }
+        : {}),
+    };
+    if (Object.keys(patch).length) {
+      const updated = await this.pb.collections.update(collection.id, patch);
+      if (missingFields.length) {
+        this.addLog("database", "PocketBase collection field ditambahkan", `${collectionName}: ${missingFields.map((field) => field.name).join(", ")}`);
+      }
+      return updated;
+    }
+    return collection;
   }
 
   async ensurePocketBaseCollections() {
@@ -981,7 +1014,6 @@ export class SmartHomeBackend {
       this.ensurePocketBaseCollection(POCKETBASE_FIRMWARES_COLLECTION, FIRMWARE_COLLECTION_FIELDS, { listRule: "", viewRule: "" }),
       this.ensurePocketBaseCollection(POCKETBASE_LANDING_COLLECTION, LANDING_COLLECTION_FIELDS, { listRule: "", viewRule: "" }),
       this.ensurePocketBaseCollection(POCKETBASE_LANDING_ASSETS_COLLECTION, LANDING_ASSET_COLLECTION_FIELDS, { listRule: "", viewRule: "" }),
-      this.ensurePocketBaseCollection(POCKETBASE_ELECTRICITY_COLLECTION, ELECTRICITY_COLLECTION_FIELDS, { listRule: "", viewRule: "" }),
       this.ensurePocketBaseCollection(POCKETBASE_LAMP_MAPPINGS_COLLECTION, LAMP_MAPPINGS_COLLECTION_FIELDS, { listRule: "", viewRule: "" }),
       this.ensurePocketBaseCollection(POCKETBASE_LAMP_CATALOG_COLLECTION, LAMP_CATALOG_COLLECTION_FIELDS, { listRule: "", viewRule: "" }),
       this.ensurePocketBaseCollection(POCKETBASE_SETTINGS_COLLECTION, SETTINGS_COLLECTION_FIELDS),
@@ -1112,7 +1144,7 @@ export class SmartHomeBackend {
         received_at: record.updated_at ? new Date(record.updated_at).getTime() : 0,
       },
     ]));
-    this.config.rooms = roomRecords.map(recordToRoom);
+    this.config.rooms = roomRecords.filter(hasSmarthomeConfig).map(recordToRoom);
     this.config.gateways = mergeGatewayList(gatewayRecords.map(recordToGateway))
       .map((gateway) => this.normalizeGateway(gateway));
     const settings = settingsRecord?.value || {};
@@ -1628,7 +1660,7 @@ export class SmartHomeBackend {
 
   async applyPocketBaseRoomsToRuntime(records) {
     const previousProfile = lampProfileForRoom(this.activeRoom() || {});
-    this.config.rooms = records.map(recordToRoom);
+    this.config.rooms = records.filter(hasSmarthomeConfig).map(recordToRoom);
     this.invalidateTopicRoomMap();
 
     const selectedRoom = this.config.rooms.find((room) => room.id === this.config.selectedRoomId);
@@ -1653,7 +1685,7 @@ export class SmartHomeBackend {
   }
 
   async dbCreateRoom(input) {
-    const { room_name, room_short, meter_id, unit_type } = input;
+    const { room_name, room_short, meter_id, unit_type, smarthome_status } = input;
 
     if (!room_name) throw new Error("room_name wajib diisi");
 
@@ -1674,6 +1706,7 @@ export class SmartHomeBackend {
       meter_id: meter_id?.trim() || "",
       unit_type: String(unit_type || "").trim().toUpperCase(),
       aes_key: aes_key,
+      smarthome_status: smarthome_status !== undefined ? validSmarthomeStatus(smarthome_status) : undefined,
     };
 
     if (this.pb) {
@@ -1686,7 +1719,7 @@ export class SmartHomeBackend {
   }
 
   async dbUpdateRoom(roomName, input) {
-    const { room_name, room_short, meter_id, aes_key, unit_type } = input;
+    const { room_name, room_short, meter_id, aes_key, unit_type, smarthome_status } = input;
 
     if (!roomName) throw new Error("room_name wajib diisi");
 
@@ -1707,7 +1740,8 @@ export class SmartHomeBackend {
       room_name: room_name?.trim() || rooms[index].room_name,
       room_short: room_short !== undefined ? room_short?.trim() || "" : rooms[index].room_short,
       meter_id: meter_id !== undefined ? meter_id?.trim() || "" : rooms[index].meter_id,
-      aes_key: aes_key !== undefined ? aes_key?.trim() || "" : rooms[index].aes_key,
+      aes_key: aes_key !== undefined ? validAesKey(aes_key, rooms[index].aes_key) : rooms[index].aes_key,
+      smarthome_status: smarthome_status !== undefined ? validSmarthomeStatus(smarthome_status) : undefined,
       unit_type: unit_type !== undefined ? String(unit_type || "").trim().toUpperCase() : rooms[index].unit_type,
     };
 

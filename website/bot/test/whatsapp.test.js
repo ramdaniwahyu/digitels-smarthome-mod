@@ -2,11 +2,13 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { WhatsAppService, WHATSAPP_STATES } from "../src/whatsapp.js";
+import { prepareWhatsAppForward, WhatsAppService, WHATSAPP_STATES } from "../src/whatsapp.js";
 import { BOT_CONFIG, nowInTimezone } from "../src/commands.js";
+import { checklistDueForms, checklistSlot } from "../shared/checklists.js";
 import config from "../src/config.js";
 
 function createStore(settings = {}) {
@@ -18,6 +20,9 @@ function createStore(settings = {}) {
     tickets,
     tokenPurchases,
     logs,
+    async listTokenRoomNames() {
+      return ["Kamar 203", "Lobby", "Étage", "D107"];
+    },
     async getSettings() {
       return {
         enabled: true,
@@ -39,6 +44,14 @@ function createStore(settings = {}) {
     },
     async findTicket(ticketId) {
       return tickets.find((item) => item.ticket_id === ticketId) || null;
+    },
+    async findDuplicateTicket({ messageId, chatId, senderId, rawMessage }) {
+      return tickets.find((item) => (messageId && item.message_id === messageId) || (
+        senderId && item.group_id === chatId && item.source_sender_id === senderId &&
+        item.source_message === rawMessage &&
+        Date.now() - Date.parse(item.source_recorded_at) >= 0 &&
+        Date.now() - Date.parse(item.source_recorded_at) <= 5 * 60 * 1000
+      )) || null;
     },
     async createTicket(ticket) {
       const stored = {
@@ -151,8 +164,36 @@ function createService(settings = {}, speakerNotifier) {
     sent.push({ chatId, text, options });
     return { ok: true };
   };
+  service.sendReaction = async (_chatId, message, reaction) => message.react(reaction);
   return { service, store, sent };
 }
+
+function forwardClient() {
+  return { pupPage: { async evaluate() {} } };
+}
+
+test("pemulihan menunggu antrean lama dan menahan pesan baru hingga selesai", async () => {
+  const { service } = createService();
+  const processed = [];
+  let releaseFirst;
+  const firstWait = new Promise((resolve) => { releaseFirst = resolve; });
+  service.processMessage = async (item) => {
+    processed.push(item.body);
+    if (item.body === "first") await firstWait;
+  };
+  const first = service.handleMessage({ from: "group@g.us", body: "first" });
+  const pause = service.pauseForTicketHistory();
+  const second = service.handleMessage({ from: "group@g.us", body: "second" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(processed, ["first"]);
+  releaseFirst();
+  await first;
+  await pause;
+  assert.deepEqual(processed, ["first"]);
+  service.resumeAfterTicketHistory();
+  await second;
+  assert.deepEqual(processed, ["first", "second"]);
+});
 
 test("siklus QR, pemulihan koneksi, dan logout sesi berjalan", async () => {
   const originalSessionDir = config.sessionDir;
@@ -448,6 +489,60 @@ test("jeda balasan WhatsApp dipilih acak antara 3 dan 10 detik untuk setiap pesa
   assert.ok(delays.every((delay) => delay >= 3000 && delay <= 10000));
 });
 
+test("reaksi dan pesan memakai antrean dan jeda yang sama", async () => {
+  const events = [];
+  const service = new WhatsAppService({
+    store: createStore(),
+    logger: { warn() {} },
+    random: () => 0,
+    sleep: async (delay) => events.push(`delay:${delay}`),
+  });
+  service.state = WHATSAPP_STATES.READY;
+  service.client = { async sendMessage() { events.push("message"); } };
+  const message = { async react() { events.push("reaction"); } };
+
+  await Promise.all([
+    service.sendReaction("group@g.us", message, "✅"),
+    service.sendMessage("group@g.us", "balasan"),
+    service.sendReaction("group@g.us", message, "✅"),
+  ]);
+  assert.deepEqual(events, ["delay:3000", "reaction", "delay:3000", "message", "delay:3000", "reaction"]);
+});
+
+test("reaksi gagal tidak menghalangi pesan berikutnya dalam antrean", async () => {
+  const service = new WhatsAppService({
+    store: createStore(),
+    logger: { warn() {} },
+    sleep: async () => {},
+  });
+  let sent = 0;
+  service.state = WHATSAPP_STATES.READY;
+  service.client = { async sendMessage() { sent += 1; } };
+  const reaction = service.sendReaction("group@g.us", { async react() { throw new Error("reaksi gagal"); } }, "✅");
+  const reply = service.sendMessage("group@g.us", "balasan");
+  await assert.rejects(reaction, /reaksi gagal/);
+  await reply;
+  assert.equal(sent, 1);
+});
+
+test("aksi lama dibatalkan bila antrean direset saat menunggu jeda", async () => {
+  let release;
+  const service = new WhatsAppService({
+    store: createStore(),
+    logger: { warn() {} },
+    sleep: () => new Promise((resolve) => { release = resolve; }),
+  });
+  let sent = 0;
+  service.state = WHATSAPP_STATES.READY;
+  service.client = { async sendMessage() { sent += 1; } };
+  const pending = service.sendReaction("group@g.us", { async react() { sent += 1; } }, "✅");
+  while (!release) await new Promise((resolve) => setImmediate(resolve));
+  service.resetSendQueue();
+  release();
+  await assert.rejects(pending, /Koneksi WhatsApp berubah/);
+  assert.equal(sent, 0);
+});
+
 test("pesan dari grup yang tidak diizinkan diabaikan dan tidak menjadi grup ringkasan", async () => {
   const { service, store, sent } = createService({ allowedGroupIds: [] });
 
@@ -459,13 +554,11 @@ test("pesan dari grup yang tidak diizinkan diabaikan dan tidak menjadi grup ring
   assert.equal(service.receivedCount, 0);
 });
 
-test("perintah pembelian token mencatat nominal dan membalas di chat pribadi maupun grup", async () => {
-  const { service, store, sent } = createService();
+test("pembelian token dicatat dari beberapa admin di grup yang diizinkan", async () => {
+  const { service, store, sent } = createService({ allowedTokenSenderIds: ["628123@c.us", "628456@c.us"] });
   await service.handleMessage(createMessage("#Kamar 203 20k isi token AC"));
   await service.handleMessage(createMessage("#Lobby 1 jt perawatan", {
-    from: "628123456789@c.us",
-    author: "",
-    isGroup: false,
+    author: "628456@c.us",
   }));
 
   assert.equal(store.tokenPurchases.length, 2);
@@ -473,13 +566,132 @@ test("perintah pembelian token mencatat nominal dan membalas di chat pribadi mau
   assert.equal(store.tokenPurchases[0].amount, 20_000);
   assert.equal(store.tokenPurchases[0].group_id, "120363@g.us");
   assert.equal(store.tokenPurchases[1].amount, 1_000_000);
-  assert.equal(store.tokenPurchases[1].group_id, "");
+  assert.equal(store.tokenPurchases[1].group_id, "120363@g.us");
   assert.match(sent[0].text, /Rp20\.000/);
   assert.match(sent[1].text, /Rp1\.000\.000/);
 });
 
+test("pembelian token ditolak untuk non-admin, chat pribadi, grup lain, dan daftar kosong", async () => {
+  const { service, store } = createService({
+    groupOnly: false,
+    allowedTokenSenderIds: ["628123@c.us"],
+  });
+  let downloaded = false;
+  await service.handleMessage(createMessage("#Kamar 203 20k isi token AC", {
+    author: "628999@c.us",
+    hasMedia: true,
+    async downloadMedia() { downloaded = true; },
+  }));
+  await service.handleMessage(createMessage("#Kamar 203 20k isi token AC", {
+    from: "628123@c.us", author: "", isGroup: false,
+  }));
+  await service.handleMessage(createMessage("#Kamar 203 20k isi token AC", {
+    from: "unapproved@g.us",
+  }));
+  const empty = createService({ allowedTokenSenderIds: [] });
+  await empty.service.handleMessage(createMessage("#Kamar 203 20k isi token AC"));
+  await service.handleMessage(createMessage("#ticket AC rusak", { author: "628999@c.us" }));
+
+  assert.equal(store.tokenPurchases.length, 0);
+  assert.equal(empty.store.tokenPurchases.length, 0);
+  assert.equal(downloaded, false);
+  assert.equal(store.tickets.length, 1);
+});
+
+test("pengirim LID hanya diizinkan bila dipetakan ke nomor admin oleh WhatsApp", async () => {
+  const { service, store } = createService({ allowedTokenSenderIds: ["628123@c.us"] });
+  service.client = {
+    async getContactLidAndPhone() {
+      return [{ lid: "98765@lid", pn: "628123@c.us" }];
+    },
+  };
+  await service.handleMessage(createMessage("#Kamar 203 20k isi token AC", { author: "98765@lid" }));
+  await service.handleMessage(createMessage("#Kamar 203 20k isi token AC", { author: "99999@lid" }));
+  assert.equal(store.tokenPurchases.length, 1);
+  assert.equal(store.tokenPurchases[0].sender_phone, "628123");
+});
+
+test("kontak WhatsApp memverifikasi pengirim LID saat pemetaan langsung tidak tersedia", async () => {
+  for (const getContactLidAndPhone of [undefined, async () => [], async () => { throw new Error("tidak tersedia"); }]) {
+    const { service, store } = createService({
+      allowedTokenSenderIds: ["628123@c.us"],
+      tokenSourceGroupId: "120363@g.us",
+      tokenSaveGroupId: "group@g.us",
+    });
+    service.client = { getContactLidAndPhone };
+    service.queueWhatsAppAction = async (target, action) => action(forwardClient(), target);
+    const forwarded = [];
+    await service.handleMessage(createMessage("#D107 20k listrik", {
+      author: "98765@lid",
+      getContact: async () => ({ id: { _serialized: "628123@c.us" }, name: "Admin" }),
+      forward: async (target) => forwarded.push(target),
+    }));
+    assert.deepEqual(forwarded, ["group@g.us"]);
+    assert.equal(store.tokenPurchases.length, 1);
+    assert.equal(store.tokenPurchases[0].sender_phone, "628123");
+  }
+});
+
+test("LID tanpa nomor kontak terverifikasi tidak diberi akses meski nama profil cocok", async () => {
+  const { service, store } = createService({
+    allowedTokenSenderIds: ["628123@c.us"],
+    tokenSourceGroupId: "120363@g.us",
+    tokenSaveGroupId: "group@g.us",
+  });
+  service.client = { getContactLidAndPhone: async () => [] };
+  let forwarded = 0;
+  for (const contact of [
+    { id: { _serialized: "98765@lid" }, name: "Admin" },
+    { id: { _serialized: "628999@c.us" }, name: "Admin" },
+  ]) {
+    await service.handleMessage(createMessage("#D107 20k listrik", {
+      author: "98765@lid",
+      getContact: async () => contact,
+      forward: async () => { forwarded += 1; },
+    }));
+  }
+  assert.equal(forwarded, 0);
+  assert.equal(store.tokenPurchases.length, 0);
+});
+
+test("akses token berdasarkan nomor, bukan nama profil, termasuk nama ruangan non-ASCII", async () => {
+  const { service, store, sent } = createService({
+    allowedTokenSenderIds: ["628123@c.us"],
+    autoReplyEnabled: true,
+  });
+  let reactions = 0;
+  await service.handleMessage(createMessage("#Étage 20k isi token", {
+    author: "628999@c.us",
+    getContact: async () => ({ name: "Admin Engineers" }),
+    react: async () => { reactions += 1; },
+  }));
+  assert.equal(store.tokenPurchases.length, 0);
+  assert.equal(sent.length, 0);
+  assert.equal(reactions, 0);
+  assert.equal(store.logs.length, 0);
+
+  await service.handleMessage(createMessage("#Étage 20k isi token"));
+  assert.equal(store.tokenPurchases.length, 1);
+  assert.equal(store.tokenPurchases[0].room_name, "Étage");
+});
+
+test("pesan Room Short menyimpan nama lengkap dan menolak nama ambigu", async () => {
+  const { service, store, sent } = createService({ allowedTokenSenderIds: ["628123@c.us"] });
+  store.listTokenRoomNames = async () => [
+    { name: "BG18", room_name: "G218" },
+    { name: "G218", room_name: "G218" },
+    { name: "sama", room_name: "G218" },
+    { name: "SAMA", room_name: "G219" },
+  ];
+  await service.handleMessage(createMessage("#BG18 50k topup"));
+  await service.handleMessage(createMessage("#SAMA 50k topup"));
+  assert.equal(store.tokenPurchases.length, 1);
+  assert.equal(store.tokenPurchases[0].room_name, "G218");
+  assert.ok(sent.some((item) => item.text.includes("beberapa room")));
+});
+
 test("foto yang dilampirkan pada perintah token ikut disimpan sebagai bukti", async () => {
-  const { service, store, sent } = createService();
+  const { service, store, sent } = createService({ allowedTokenSenderIds: ["628123@c.us"] });
   const image = Buffer.from([0xff, 0xd8, 0xff, 1, 2, 3]);
   await service.handleMessage(createMessage("#Kamar 203 20k isi token AC", {
     type: "image",
@@ -493,6 +705,122 @@ test("foto yang dilampirkan pada perintah token ikut disimpan sebagai bukti", as
   assert.equal(store.tokenPurchases[0].photo.mimeType, "image/jpeg");
   assert.deepEqual(store.tokenPurchases[0].photo.data, image);
   assert.match(sent[0].text, /Bukti foto: tersimpan/);
+});
+
+test("meneruskan semua pesan admin dari grup sumber, termasuk format salah dan media", async () => {
+  const { service, store } = createService({
+    allowedTokenSenderIds: ["628123@c.us"],
+    tokenSourceGroupId: "120363@g.us",
+    tokenSaveGroupId: "group@g.us",
+  });
+  const forwarded = [];
+  service.queueWhatsAppAction = async (target, action) => action(forwardClient(), target);
+  const makeForward = (body, options = {}) => createMessage(body, {
+    async forward(target) { forwarded.push({ body, target }); },
+    ...options,
+  });
+  const invalid = makeForward("#bukanroom 20k listrik");
+  await service.handleMessage(invalid);
+  await service.handleMessage(invalid);
+  await service.handleMessage(makeForward("", { hasMedia: true }));
+  await service.handleMessage(makeForward("", { type: "location" }));
+  await service.handleMessage(makeForward("#D107 20k listrik"));
+  await service.handleMessage(makeForward("orang lain", { author: "628999@c.us" }));
+  await service.handleMessage(makeForward("#D107 20k listrik", { from: "group@g.us" }));
+  assert.equal(forwarded.length, 4);
+  assert.ok(forwarded.every((item) => item.target === "group@g.us"));
+  assert.equal(store.tokenPurchases.length, 1);
+  assert.equal(store.tokenPurchases[0].room_name, "D107");
+});
+
+test("memuat modul penerusan WhatsApp hanya jika belum tersedia", async () => {
+  for (const alreadyLoaded of [true, false]) {
+    let loaded = alreadyLoaded;
+    let loads = 0;
+    const window = {
+      require(name) {
+        if (name === "WAWebChatForwardMessage") return loaded ? { forwardMessages() {} } : undefined;
+        if (name === "WAWebForwardMessageFlowLoadable") {
+          return { async requireBundle() { loads += 1; loaded = true; } };
+        }
+      },
+    };
+    const client = {
+      pupPage: {
+        async evaluate(fn) { return vm.runInNewContext(`(${fn.toString()})()`, { window }); },
+      },
+    };
+    await prepareWhatsAppForward(client);
+    assert.equal(loads, alreadyLoaded ? 0 : 1);
+  }
+});
+
+test("meneruskan pesan setelah modul WhatsApp dimuat dan tetap mencatat token", async () => {
+  const { service, store } = createService({
+    allowedTokenSenderIds: ["628123@c.us"],
+    tokenSourceGroupId: "120363@g.us",
+    tokenSaveGroupId: "group@g.us",
+  });
+  let loaded = false;
+  const window = {
+    require(name) {
+      if (name === "WAWebChatForwardMessage") return loaded ? { forwardMessages() {} } : undefined;
+      if (name === "WAWebForwardMessageFlowLoadable") return { async requireBundle() { loaded = true; } };
+    },
+  };
+  const client = {
+    pupPage: {
+      async evaluate(fn) { return vm.runInNewContext(`(${fn.toString()})()`, { window }); },
+    },
+  };
+  service.queueWhatsAppAction = async (target, action) => action(client, target);
+  const forwarded = [];
+  await service.handleMessage(createMessage("#D107 20k listrik", {
+    async forward(target) {
+      assert.equal(loaded, true);
+      forwarded.push(target);
+    },
+  }));
+  assert.deepEqual(forwarded, ["group@g.us"]);
+  assert.equal(store.tokenPurchases.length, 1);
+});
+
+test("penerusan gagal dengan jelas bila modul WhatsApp tidak tersedia dan transaksi tetap dicatat", async () => {
+  const { service, store, sent } = createService({
+    allowedTokenSenderIds: ["628123@c.us"],
+    tokenSourceGroupId: "120363@g.us",
+    tokenSaveGroupId: "group@g.us",
+  });
+  let forwardCount = 0;
+  const client = {
+    pupPage: {
+      async evaluate(fn) {
+        return vm.runInNewContext(`(${fn.toString()})()`, { window: { require() {} } });
+      },
+    },
+  };
+  await assert.rejects(prepareWhatsAppForward(client), /Modul penerusan WhatsApp tidak tersedia/);
+  service.queueWhatsAppAction = async (target, action) => action(client, target);
+  await service.handleMessage(createMessage("#D107 20k listrik", {
+    async forward() { forwardCount += 1; },
+  }));
+  assert.equal(forwardCount, 0);
+  assert.equal(store.tokenPurchases.length, 1);
+  assert.ok(sent.some((item) => item.text.includes("gagal diteruskan")));
+});
+
+test("kegagalan meneruskan dan membaca database room dilaporkan", async () => {
+  const { service, store, sent } = createService({
+    allowedTokenSenderIds: ["628123@c.us"],
+    tokenSourceGroupId: "120363@g.us",
+    tokenSaveGroupId: "group@g.us",
+  });
+  service.queueWhatsAppAction = async () => { throw new Error("offline"); };
+  store.listTokenRoomNames = async () => { throw new Error("offline"); };
+  await service.handleMessage(createMessage("#D107 20k listrik"));
+  assert.equal(store.tokenPurchases.length, 0);
+  assert.ok(sent.some((item) => item.text.includes("gagal diteruskan")));
+  assert.ok(sent.some((item) => item.text.includes("Database room tidak tersedia")));
 });
 
 test("pengiriman langsung ke grup yang tidak diizinkan ditolak", async () => {
@@ -679,6 +1007,130 @@ test("pengingat jadwal dikirim sekali saat memasuki jendela satu jam", async () 
   assert.equal([...runs.values()][0].status, "SCHEDULED");
 });
 
+function checklistService(settings, filled = new Set()) {
+  const saved = { allowedGroupIds: ["120363@g.us", "120364@g.us"], ...settings };
+  const store = {
+    available: true,
+    async getSettings() { return structuredClone(saved); },
+    async saveSettings(patch) { Object.assign(saved, structuredClone(patch)); },
+    async listChecklistFilled() { return filled; },
+  };
+  const service = new WhatsAppService({ store, logger: { log() {}, warn() {}, error() {} } });
+  service.state = WHATSAPP_STATES.READY;
+  return { service, store, saved };
+}
+
+test("pengingat checklist hanya dikirim ke grup terpilih yang masih diizinkan", async () => {
+  const { service, saved } = checklistService({
+    checklistReminderGroupIds: ["120363@g.us", "120364@g.us", "unapproved@g.us", "120363@g.us"],
+  });
+  const sent = [];
+  service.sendMessage = async (group, text) => sent.push({ group, text });
+  const now = new Date("2026-12-22T00:01:00Z");
+  await service.processChecklistReminders(now);
+  await service.processChecklistReminders(now);
+  assert.deepEqual(sent.map((item) => item.group), ["120363@g.us", "120364@g.us"]);
+  assert.match(sent[0].text, /Checklist Shift Pagi/);
+  assert.equal(saved.checklistReminderState.sent.length, 2);
+
+  saved.checklistReminderGroupIds = [];
+  await service.processChecklistReminders(new Date("2026-12-22T08:01:00Z"));
+  assert.equal(sent.length, 2);
+});
+
+test("pengingat checklist mencoba ulang hanya grup yang gagal", async () => {
+  const { service } = checklistService({ checklistReminderGroupIds: ["120363@g.us", "120364@g.us"] });
+  const attempts = [];
+  let fail = true;
+  service.sendMessage = async (group) => {
+    attempts.push(group);
+    if (group === "120363@g.us" && fail) throw new Error("koneksi terputus");
+  };
+  const now = new Date("2026-12-22T00:01:00Z");
+  await assert.rejects(service.processChecklistReminders(now), /koneksi terputus/);
+  fail = false;
+  await service.processChecklistReminders(now);
+  assert.deepEqual(attempts, ["120363@g.us", "120364@g.us", "120363@g.us"]);
+});
+
+test("pengingat susulan checklist hanya memuat formulir yang belum diisi", async () => {
+  const due = checklistDueForms("2026-12-22", "PAGI");
+  const filled = new Set(due.slice(1).map((form) => `${form.id}|${checklistSlot(form, "2026-12-22", "PAGI")}`));
+  const { service } = checklistService({ checklistReminderGroupIds: ["120363@g.us"] }, filled);
+  const sent = [];
+  service.sendMessage = async (_group, text) => sent.push(text);
+  const now = new Date("2026-12-22T04:01:00Z");
+  await service.processChecklistReminders(now);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /susulan/);
+  assert.ok(sent[0].includes(due[0].title));
+  assert.ok(!sent[0].includes(due[1].title));
+});
+
+test("pengingat lama tidak diduplikasi dan kegagalan menyimpan status menghentikan pengiriman", async () => {
+  const { service, store } = checklistService({
+    reportGroupId: "120363@g.us",
+    checklistReminderState: { date: "2026-12-22", sent: ["2026-12-22:PAGI:first"] },
+  });
+  const sent = [];
+  service.sendMessage = async (group) => sent.push(group);
+  const now = new Date("2026-12-22T00:01:00Z");
+  await service.processChecklistReminders(now);
+  assert.deepEqual(sent, []);
+  store.getSettings = async () => ({
+    allowedGroupIds: ["120363@g.us"],
+    checklistReminderGroupIds: ["120363@g.us"],
+  });
+  store.saveSettings = async () => { throw new Error("gagal menyimpan status"); };
+  await assert.rejects(service.processChecklistReminders(now), /gagal menyimpan status/);
+  assert.deepEqual(sent, []);
+});
+
+test("pengingat checklist tidak dikirim ketika data checklist tidak tersedia", async () => {
+  const { service, store, saved } = checklistService({ checklistReminderGroupIds: ["120363@g.us"] });
+  let sent = false;
+  service.sendMessage = async () => { sent = true; };
+  store.listChecklistFilled = async () => { throw new Error("database tidak tersedia"); };
+  await assert.rejects(service.processChecklistReminders(new Date("2026-12-22T00:01:00Z")), /database tidak tersedia/);
+  assert.equal(sent, false);
+  assert.equal(saved.checklistReminderState, undefined);
+});
+
+test("jadwal terlambat diingatkan sekali dan ditandai selesai saat ticket ditutup", async () => {
+  const dueAt = new Date(Date.now() - 9 * 60 * 60 * 1000).toISOString();
+  const runs = new Map([["r1", {
+    id: "r1", schedule_id: "s1", schedule_name: "Cek genset", frequency: "DAILY",
+    group_id: "120363@g.us", status: "CREATED", ticket_id: "tkt1", due_at: dueAt,
+    scheduled_for: new Date(Date.now() - 20 * 60 * 60 * 1000).toISOString(), completion: "PENDING",
+  }]]);
+  const ticket = { ticket_id: "tkt1", status: "BARU" };
+  const store = {
+    available: true,
+    async getSettings() { return { allowedGroupIds: ["120363@g.us"] }; },
+    async listOpenScheduleRuns() {
+      return [...runs.values()].filter((run) => !["DONE", "CANCELLED"].includes(run.completion));
+    },
+    async findTicket() { return ticket; },
+    async updateScheduleRun(id, patch) { return Object.assign(runs.get(id), patch); },
+  };
+  const service = new WhatsAppService({ store, logger: { log() {}, warn() {}, error() {} } });
+  const sent = [];
+  service.state = WHATSAPP_STATES.READY;
+  service.isAllowedGroup = async () => true;
+  service.sendMessage = async (groupId, text) => sent.push({ groupId, text });
+
+  await service.processScheduleCompletions(new Date());
+  await service.processScheduleCompletions(new Date());
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].text, /#done tkt1/);
+  assert.equal(runs.get("r1").completion, "OVERDUE");
+
+  ticket.status = "SELESAI";
+  await service.processScheduleCompletions(new Date());
+  assert.equal(runs.get("r1").completion, "DONE");
+  assert.equal(sent.length, 1);
+});
+
 test("perintah #ticket menyimpan ticket dan membalas pesan pemicu", async () => {
   const { service, store, sent } = createService();
   const message = createMessage("#ticket AC kamar 203 tidak dingin");
@@ -690,12 +1142,23 @@ test("perintah #ticket menyimpan ticket dan membalas pesan pemicu", async () => 
   assert.equal(store.tickets[0].type, "COMPLAIN");
   assert.equal(sent.length, 1);
   assert.equal(sent[0].chatId, "120363@g.us");
-  assert.match(sent[0].text, /Ticket tercatat/);
-  assert.match(sent[0].text, /tkt1220261/);
-  assert.match(sent[0].text, /^@628123 /);
+  assert.equal(sent[0].text, "tkt1220261");
   assert.equal(store.logs.length, 1);
   assert.equal(store.logs[0].command, "#ticket");
   assert.equal(sent[0].options.quotedMessageId, "incoming-ticket-message");
+});
+
+test("balasan ticket hanya ID saat reaksi berhasil, termasuk perintah maintenance", async () => {
+  const { service, sent } = createService();
+  const reactions = [];
+  const message = createMessage("#maintenance AC bocor", {
+    id: { _serialized: "maintenance-message" },
+    async react(reaction) { reactions.push(reaction); },
+  });
+  await service.handleMessage(message);
+  assert.deepEqual(reactions, ["✅"]);
+  assert.equal(sent[0].text, "tkt1220261");
+  assert.equal(sent[0].options.quotedMessageId, "maintenance-message");
 });
 
 test("ticket baru diumumkan sekali dan update berikutnya tidak diumumkan ulang", async () => {
@@ -726,7 +1189,7 @@ test("kegagalan pengumuman speaker tidak membatalkan ticket atau balasan WhatsAp
   await service.handleMessage(createMessage("#ticket Lampu koridor mati"));
 
   assert.equal(store.tickets.length, 1);
-  assert.match(sent[0].text, /Ticket tercatat/);
+  assert.equal(sent[0].text, "tkt1220261");
 });
 
 test("reply ke balasan bot memakai ID ticket untuk #update dan #done", async () => {
@@ -806,7 +1269,7 @@ test("perintah ticket dengan caption foto menyimpan gambar pada ticket", async (
   assert.equal(store.tickets[0].content, "AC kamar 203 bocor");
   assert.equal(store.tickets[0].photos[0].mimeType, "image/png");
   assert.deepEqual(store.tickets[0].photos[0].data, image);
-  assert.match(sent[0].text, /Ticket tercatat/);
+  assert.equal(sent[0].text, "tkt1220261");
 });
 
 test("perintah #update dengan caption foto menyimpan dokumentasi pada progress ticket", async () => {
@@ -965,10 +1428,10 @@ test("foto susulan di chat pribadi bisa dilampirkan walau groupOnly aktif", asyn
   assert.deepEqual(store.tickets[0].photos[0].data, image);
 });
 
-test("perintah ticket menolak lampiran non-foto tanpa membuat ticket", async () => {
+test("perintah ticket menolak lampiran non-foto/video tanpa membuat ticket", async () => {
   const { service, store, sent } = createService();
   const message = createMessage("#ticket AC kamar 203 bocor", {
-    type: "video",
+    type: "audio",
     hasMedia: true,
     async downloadMedia() {
       assert.fail("media non-foto seharusnya tidak diunduh");
@@ -1218,6 +1681,112 @@ test("pesan duplikat diabaikan", async () => {
   await service.handleMessage(message);
   await service.handleMessage(message);
 
+  assert.equal(store.tickets.length, 1);
+});
+
+test("pesan identik dari pengirim dan grup yang sama memakai ticket sebelumnya", async () => {
+  const { service, store, sent } = createService();
+  await service.handleMessage(createMessage("#ticket Lampu mati"));
+  await service.handleMessage(createMessage("#ticket Lampu mati"));
+
+  assert.equal(store.tickets.length, 1);
+  assert.match(sent[1].text, /sudah tercatat.*tkt1220261/);
+  assert.equal(store.logs[1].status, "DUPLIKAT");
+});
+
+test("perbedaan spasi pada teks asli tetap membuat ticket baru", async () => {
+  const { service, store } = createService();
+  await service.handleMessage(createMessage("#ticket Lampu mati"));
+  await service.handleMessage(createMessage("#ticket Lampu mati "));
+  assert.equal(store.tickets.length, 2);
+});
+
+test("pengirim LID yang dipetakan dikenali sebagai pengirim ticket yang sama", async () => {
+  const { service, store } = createService();
+  service.client = {
+    async getContactLidAndPhone() {
+      return [{ lid: "98765@lid", pn: "628123@c.us" }];
+    },
+  };
+  await service.handleMessage(createMessage("#report Lampu mati", { author: "98765@lid" }));
+  await service.handleMessage(createMessage("#report Lampu mati", { author: "628123@c.us" }));
+  assert.equal(store.tickets.length, 1);
+});
+
+test("foto pada pesan duplikat tidak ditambahkan ke ticket sebelumnya", async () => {
+  const { service, store, sent } = createService();
+  await service.handleMessage(createMessage("#maintenance AC bocor"));
+  const image = Buffer.from([0xff, 0xd8, 0xff, 1, 2]);
+  await service.handleMessage(createMessage("#maintenance AC bocor", {
+    type: "image",
+    hasMedia: true,
+    _data: { mimetype: "image/jpeg" },
+    downloadMedia: async () => ({ data: image.toString("base64"), mimetype: "image/jpeg" }),
+  }));
+  assert.equal(store.tickets.length, 1);
+  assert.equal(store.tickets[0].photos.length, 0);
+  assert.match(sent.at(-1).text, /Lampiran tidak ditambahkan.*#update/);
+});
+
+test("ticket grup tanpa identitas pengirim ditolak agar duplikasi tidak terlewat", async () => {
+  const { service, store, sent } = createService();
+  await service.handleMessage(createMessage("#ticket AC bocor", { author: "" }));
+  assert.equal(store.tickets.length, 0);
+  assert.match(sent.at(-1).text, /Identitas pengirim tidak tersedia/);
+});
+
+test("isi yang berbeda, pengirim lain, grup lain, atau lewat lima menit membuat ticket baru", async () => {
+  const { service, store } = createService();
+  await service.handleMessage(createMessage("#ticket Lampu mati"));
+  await service.handleMessage(createMessage("#ticket lampu mati"));
+  await service.handleMessage(createMessage("#ticket Lampu mati", { author: "628999@c.us" }));
+  await service.handleMessage(createMessage("#ticket Lampu mati", { from: "group@g.us" }));
+  store.tickets[0].source_recorded_at = new Date(Date.now() - 300_001).toISOString();
+  await service.handleMessage(createMessage("#ticket Lampu mati"));
+  assert.equal(store.tickets.length, 5);
+});
+
+test("pemeriksaan tetap berlaku saat bot diinisialisasi ulang", async () => {
+  const { service, store } = createService();
+  await service.handleMessage(createMessage("#ticket Pintu rusak"));
+  const restarted = new WhatsAppService({ store, logger: { log() {}, warn() {}, error() {} } });
+  restarted.sendMessage = async () => ({ ok: true });
+  restarted.sendReaction = async () => {};
+  await restarted.handleMessage(createMessage("#ticket Pintu rusak"));
+  assert.equal(store.tickets.length, 1);
+});
+
+test("pembuatan ticket tetap berurutan jika antrean pesan direset saat proses berlangsung", async () => {
+  const { service, store } = createService();
+  const originalCreate = store.createTicket.bind(store);
+  let release;
+  let started;
+  const waitForCreate = new Promise((resolve) => { started = resolve; });
+  const waitForRelease = new Promise((resolve) => { release = resolve; });
+  store.createTicket = async (ticket) => {
+    started();
+    await waitForRelease;
+    return originalCreate(ticket);
+  };
+  const first = service.handleMessage(createMessage("#ticket AC bocor"));
+  await waitForCreate;
+  service.resetMessageQueues();
+  const second = service.handleMessage(createMessage("#ticket AC bocor"));
+  release();
+  await Promise.all([first, second]);
+  assert.equal(store.tickets.length, 1);
+});
+
+test("pemeriksaan duplikasi yang gagal tidak membuat ticket dan pesan yang sama bisa dicoba lagi", async () => {
+  const { service, store, sent } = createService();
+  const originalFind = store.findDuplicateTicket;
+  store.findDuplicateTicket = async () => { throw new Error("database gagal"); };
+  const message = createMessage("#ticket AC bocor");
+  await service.handleMessage(message);
+  assert.equal(store.tickets.length, 0);
+  assert.match(sent[0].text, /database gagal/);
+  store.findDuplicateTicket = originalFind;
+  await service.handleMessage(message);
   assert.equal(store.tickets.length, 1);
 });
 

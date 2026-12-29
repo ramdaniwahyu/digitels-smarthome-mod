@@ -1,0 +1,30 @@
+const net = require("node:net");
+
+net.createServer((socket) => {
+  socket.setEncoding("utf8");
+  socket.write("220 localhost SMTP\r\n");
+  let buffer = "";
+  let receiving = false;
+  let message = "";
+  socket.on("data", (chunk) => {
+    buffer += chunk;
+    let end;
+    while ((end = buffer.indexOf("\r\n")) >= 0) {
+      const line = buffer.slice(0, end);
+      buffer = buffer.slice(end + 2);
+      if (receiving) {
+        if (line === ".") {
+          console.log(`MESSAGE ${Buffer.from(message).toString("base64")}`);
+          receiving = false;
+          message = "";
+          socket.write("250 OK\r\n");
+        } else message += `${line}\r\n`;
+      } else if (/^EHLO/i.test(line)) socket.write("250 localhost\r\n");
+      else if (/^DATA/i.test(line)) {
+        receiving = true;
+        socket.write("354 Continue\r\n");
+      } else if (/^QUIT/i.test(line)) socket.end("221 Bye\r\n");
+      else socket.write("250 OK\r\n");
+    }
+  });
+}).listen(2525, "127.0.0.1", () => console.log("READY"));

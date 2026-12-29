@@ -5,7 +5,15 @@ import {
   nextScheduleOccurrence,
   normalizeScheduleInput,
   parseScheduleStart,
+  scheduleDueAt,
 } from "../bot/shared/bot-schedules.js";
+
+test("batas penyelesaian: akhir hari, minggu, dan bulan", () => {
+  const at = "2026-03-04T01:00:00.000Z";
+  assert.equal(scheduleDueAt("DAILY", at), "2026-03-04T15:59:00.000Z");
+  assert.equal(scheduleDueAt("WEEKLY", at), "2026-03-08T15:59:00.000Z");
+  assert.equal(scheduleDueAt("QUARTERLY", at), "2026-03-31T15:59:00.000Z");
+});
 
 test("jadwal menggunakan zona waktu Asia/Makassar", () => {
   assert.equal(

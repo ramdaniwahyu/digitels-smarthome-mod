@@ -23,6 +23,8 @@ export function normalizeElectricityRoom(input = {}) {
     ats_location: String(input.ats_location ?? input.atsLocation ?? "").trim(),
     remaining_kwh: String(input.remaining_kwh ?? input.remainingKwh ?? "").trim(),
     condition: String(input.condition ?? "").trim(),
+    unit_type: String(input.unit_type ?? "").trim(),
+    floor: String(input.floor ?? "").trim(),
   };
   room.id = room.id || electricityRoomId(room);
   return room;
@@ -31,25 +33,33 @@ export function normalizeElectricityRoom(input = {}) {
 export function electricityRoomToRecord(room) {
   return {
     local_id: room.id,
-    room_name: room.room_name,
-    denah_room_name: room.denah_room_name,
+    kwh_room_name: room.room_name,
+    kwh_denah_name: room.denah_room_name,
     meter_number: room.meter_number,
     kwh_location: room.kwh_location,
     ats_location: room.ats_location,
     remaining_kwh: room.remaining_kwh,
     condition: room.condition,
+    unit_label: room.unit_type,
+    floor: room.floor,
   };
 }
+
+export const ELECTRICITY_CLEARED_RECORD = Object.fromEntries(
+  Object.keys(electricityRoomToRecord({})).filter((key) => key !== "local_id").map((key) => [key, ""]),
+);
 
 export function recordToElectricityRoom(record) {
   return normalizeElectricityRoom({
     id: record.local_id || record.id,
-    room_name: record.room_name,
-    denah_room_name: record.denah_room_name,
+    room_name: record.kwh_room_name,
+    denah_room_name: record.kwh_denah_name,
     meter_number: record.meter_number,
     kwh_location: record.kwh_location,
     ats_location: record.ats_location,
     remaining_kwh: record.remaining_kwh,
     condition: record.condition,
+    unit_type: record.unit_label,
+    floor: record.floor,
   });
 }

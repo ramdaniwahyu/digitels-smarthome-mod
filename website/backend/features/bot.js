@@ -9,6 +9,8 @@
  */
 
 import { normalizeScheduleInput } from "../../bot/shared/bot-schedules.js";
+import { makeXlsxBlob } from "../../bot/shared/xlsx.js";
+import sharp from "sharp";
 
 const BOT_SERVICE_URL = String(process.env.BOT_SERVICE_URL || "http://127.0.0.1:3002").replace(/\/+$/, "");
 const BOT_SERVICE_TOKEN = process.env.BOT_SERVICE_TOKEN || "";
@@ -23,6 +25,91 @@ const POCKETBASE_BOT_TOKEN_BALANCE_COLLECTION = "bot_token_balance";
 const BOT_TIMEZONE = process.env.BOT_TIMEZONE || "Asia/Makassar";
 const MAX_TICKET_PHOTOS = 20;
 const BOT_TOKEN_BALANCE_LOW_THRESHOLD = 2_000_000;
+const TOKEN_ALERT_DEFAULT_THRESHOLD = 6_000_000;
+const TOKEN_ALERT_MAX_RECIPIENTS = 20;
+const TOKEN_ALERT_INTERVAL_MS = 60_000;
+const TOKEN_PHOTO_MAX_BYTES = 8 * 1024 * 1024;
+
+function tokenInputError(message) {
+  const error = new Error(message);
+  error.statusCode = 400;
+  return error;
+}
+
+function tokenInteger(value, label, min = 0) {
+  const raw = typeof value === "string" ? value.trim() : value;
+  const number = typeof raw === "number" || (typeof raw === "string" && /^\d+$/.test(raw))
+    ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(number) || number < min) {
+    throw tokenInputError(`${label} harus berupa bilangan rupiah bulat ${min ? "lebih dari nol" : "yang tidak negatif"}.`);
+  }
+  return number;
+}
+
+function tokenPurchaseSnapshot(record) {
+  return {
+    room_name: String(record.room_name || ""),
+    amount: Number(record.amount),
+    admin_fee: Number(record.admin_fee || 0),
+    purpose: String(record.purpose || ""),
+    created_at: String(record.created_at || ""),
+    photo: String((Array.isArray(record.photo) ? record.photo[0] : record.photo) || ""),
+  };
+}
+
+async function tokenPhoto(dataUrl) {
+  const match = /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/.exec(dataUrl);
+  if (!match || match[2].length % 4 !== 0) throw tokenInputError("Foto harus berupa JPEG, PNG, WebP, atau GIF yang valid.");
+  const bytes = Buffer.from(match[2], "base64");
+  if (!bytes.length || bytes.length > TOKEN_PHOTO_MAX_BYTES || bytes.toString("base64") !== match[2]) {
+    throw tokenInputError("Foto kosong, tidak valid, atau lebih besar dari 8 MB.");
+  }
+  let metadata;
+  try {
+    metadata = await sharp(bytes, { limitInputPixels: 40_000_000 }).metadata();
+    await sharp(bytes, { limitInputPixels: 40_000_000 }).resize(1, 1).toBuffer();
+  } catch {
+    throw tokenInputError("Foto tidak dapat dibaca sebagai gambar.");
+  }
+  const formats = { "image/jpeg": "jpeg", "image/png": "png", "image/webp": "webp", "image/gif": "gif" };
+  if (metadata.format !== formats[match[1]]) throw tokenInputError("Jenis foto tidak sesuai dengan isi file.");
+  return { bytes, type: match[1], extension: formats[match[1]] === "jpeg" ? "jpg" : formats[match[1]] };
+}
+
+export function normalizeTokenAlertConfig(input = {}) {
+  const threshold = Number(input.threshold ?? TOKEN_ALERT_DEFAULT_THRESHOLD);
+  if (!Number.isSafeInteger(threshold) || threshold < 0) {
+    const error = new Error("Batas saldo harus berupa bilangan rupiah bulat yang tidak negatif.");
+    error.statusCode = 400;
+    throw error;
+  }
+  const rawRecipients = Array.isArray(input.recipients) ? input.recipients : [];
+  const seen = new Set();
+  const recipients = [];
+  for (const item of rawRecipients) {
+    const id = String(item?.id || "").trim();
+    if (!/^\d{5,20}@c\.us$/.test(id)) {
+      const error = new Error("Penerima harus berupa kontak WhatsApp yang valid.");
+      error.statusCode = 400;
+      throw error;
+    }
+    if (seen.has(id)) continue;
+    seen.add(id);
+    recipients.push({ id, name: String(item?.name || "").trim().slice(0, 80) });
+  }
+  if (recipients.length > TOKEN_ALERT_MAX_RECIPIENTS) {
+    const error = new Error(`Maksimal ${TOKEN_ALERT_MAX_RECIPIENTS} penerima notifikasi.`);
+    error.statusCode = 400;
+    throw error;
+  }
+  return {
+    enabled: input.enabled === true,
+    threshold,
+    recipients,
+    notified: input.notified === true,
+    notified_at: String(input.notified_at || ""),
+  };
+}
 
 const BOT_TICKET_FIELDS = [
   ["ticket_id", "text"],
@@ -43,21 +130,24 @@ const BOT_TICKET_FIELDS = [
   ["closed_at", "text"],
   ["updated_by", "text"],
   ["message_id", "text"],
+  ["source_sender_id", "text"],
+  { name: "source_message", type: "text", max: 1000000 },
+  ["source_recorded_at", "text"],
   ["schedule_run_id", "text"],
   {
     name: "photo",
     type: "file",
     maxSelect: 1,
-    maxSize: 8 * 1024 * 1024,
-    mimeTypes: ["image/jpeg", "image/png", "image/webp", "image/gif"],
+    maxSize: 30 * 1024 * 1024,
+    mimeTypes: ["image/jpeg", "image/png", "image/webp", "image/gif", "video/mp4"],
     protected: false,
   },
   {
     name: "photos",
     type: "file",
     maxSelect: MAX_TICKET_PHOTOS,
-    maxSize: 8 * 1024 * 1024,
-    mimeTypes: ["image/jpeg", "image/png", "image/webp", "image/gif"],
+    maxSize: 30 * 1024 * 1024,
+    mimeTypes: ["image/jpeg", "image/png", "image/webp", "image/gif", "video/mp4"],
     protected: false,
   },
 ];
@@ -115,6 +205,10 @@ const BOT_SCHEDULE_RUN_FIELDS = [
   ["reminder_sent_at", "text"],
   ["ticket_id", "text"],
   ["status", "text"],
+  ["due_at", "text"],
+  ["completion", "text"],
+  ["completed_at", "text"],
+  ["overdue_notified_at", "text"],
   ["last_error", "text"],
   ["created_at", "text"],
   ["updated_at", "text"],
@@ -124,6 +218,7 @@ const BOT_TOKEN_PURCHASE_FIELDS = [
   ["room_name", "text"],
   ["amount", "number"],
   ["amount_raw", "text"],
+  ["admin_fee", "number"],
   ["purpose", "text"],
   ["sender", "text"],
   ["sender_phone", "text"],
@@ -145,6 +240,9 @@ const BOT_TOKEN_BALANCE_FIELDS = [
   ["key", "text"],
   ["balance", "number"],
   ["spent_at_credit", "number"],
+  ["adjustment_mode", "bool"],
+  ["admin_fee", "number"],
+  ["alert_config", "text"],
   ["updated_at", "text"],
 ];
 
@@ -152,6 +250,7 @@ export const BOT_STATUSES = ["BARU", "DIKERJAKAN", "MENUNGGU", "SELESAI", "DIBAT
 
 export const BOT_TYPES = ["COMPLAIN", "MAINTENANCE", "REPORT"];
 export const BOT_TICKET_PAGE_SIZE = 10;
+const PUBLIC_TICKET_PAGE_SIZE = 50;
 const BOT_TICKET_EXPORT_PAGE_SIZE = 200;
 export const BOT_TOKEN_PURCHASE_PAGE_SIZE = 10;
 const BOT_TOKEN_PURCHASE_EXPORT_PAGE_SIZE = 200;
@@ -211,7 +310,9 @@ function buildTicketFilter({ query = "", status = "", type = "" } = {}) {
   const normalizedStatus = rawStatus ? normalizeBotStatus(rawStatus) : "";
   const normalizedType = String(type || "").trim().toUpperCase();
   if (BOT_STATUSES.includes(normalizedStatus)) {
-    filterParts.push(`status = "${escapeFilter(normalizedStatus)}"`);
+    filterParts.push(normalizedStatus === "DIKERJAKAN"
+      ? '(status = "DIKERJAKAN" || status = "DIBERJAKAN")'
+      : `status = "${escapeFilter(normalizedStatus)}"`);
   }
   if (BOT_TYPES.includes(normalizedType)) {
     filterParts.push(`type = "${escapeFilter(normalizedType)}"`);
@@ -353,7 +454,10 @@ export class BotBackend {
     this.available = false;
     this.lastError = "";
     this.statsCache = null;
+    this.publicTicketStatsCache = null;
     this.tokenPurchaseSummaryCache = null;
+    this.tokenPurchaseSummaryVersion = 0;
+    this.tokenBalanceOperation = Promise.resolve();
   }
 
   get pb() {
@@ -424,6 +528,7 @@ export class BotBackend {
       ]);
       this.available = true;
       this.lastError = "";
+      this.startTokenAlertWatcher();
     } catch (error) {
       this.available = false;
       this.lastError = error?.message || String(error);
@@ -441,7 +546,7 @@ export class BotBackend {
     return records.map((record) => this.ticketWithPhotoUrl(record));
   }
 
-  async listTicketPage({ page = 1, query = "", status = "", type = "" } = {}) {
+  async listTicketPage({ page = 1, query = "", status = "", type = "" } = {}, pageSize = BOT_TICKET_PAGE_SIZE) {
     if (!this.pb) throw new Error("PocketBase belum dikonfigurasi untuk data bot.");
     await this.app.ensurePocketBaseAuth();
 
@@ -451,14 +556,14 @@ export class BotBackend {
     const requestedPage = Number.isFinite(pageNumber) && pageNumber >= 1
       ? Math.min(Math.floor(pageNumber), 1_000_000)
       : 1;
-    let result = await collection.getList(requestedPage, BOT_TICKET_PAGE_SIZE, {
+    let result = await collection.getList(requestedPage, pageSize, {
       sort: "-created_at",
       ...(filter ? { filter } : {}),
     });
     const totalPages = Math.max(1, Number(result.totalPages) || 1);
     const actualPage = Math.min(requestedPage, totalPages);
     if (actualPage !== requestedPage) {
-      result = await collection.getList(actualPage, BOT_TICKET_PAGE_SIZE, {
+      result = await collection.getList(actualPage, pageSize, {
         sort: "-created_at",
         ...(filter ? { filter } : {}),
       });
@@ -468,11 +573,57 @@ export class BotBackend {
       tickets: result.items.map((record) => this.ticketWithPhotoUrl(record)),
       pagination: {
         page: actualPage,
-        perPage: BOT_TICKET_PAGE_SIZE,
+        perPage: pageSize,
         totalPages,
         totalItems: Number(result.totalItems) || 0,
       },
     };
+  }
+
+  async listIncomingTickets(filters = {}) {
+    const [page, stats] = await Promise.all([
+      this.listTicketPage(filters, PUBLIC_TICKET_PAGE_SIZE),
+      this.getPublicTicketStats(),
+    ]);
+    return {
+      ...page,
+      tickets: page.tickets.map((ticket) => this.ticketForIncoming(ticket)),
+      stats,
+      updated_at: new Date().toISOString(),
+    };
+  }
+
+  async getPublicTicketStats() {
+    if (!this.pb) throw new Error("PocketBase belum dikonfigurasi untuk data bot.");
+    const now = Date.now();
+    if (this.publicTicketStatsCache && this.publicTicketStatsCache.expiresAt > now) {
+      return this.publicTicketStatsCache.value;
+    }
+    await this.app.ensurePocketBaseAuth();
+    const collection = this.pb.collection(POCKETBASE_BOT_TICKETS_COLLECTION);
+    const count = async (filter = "") => {
+      const result = await collection.getList(1, 1, { fields: "id", ...(filter ? { filter } : {}) });
+      return result.totalItems;
+    };
+    const [total, baru, dikerjakan, menunggu, selesai, dibatalkan, complain, maintenance, report] = await Promise.all([
+      count(),
+      count('status = "BARU"'),
+      count('(status = "DIKERJAKAN" || status = "DIBERJAKAN")'),
+      count('status = "MENUNGGU"'),
+      count('status = "SELESAI"'),
+      count('status = "DIBATALKAN"'),
+      count('type = "COMPLAIN"'),
+      count('type = "MAINTENANCE"'),
+      count('type = "REPORT"'),
+    ]);
+    const stats = {
+      total,
+      open: total - selesai - dibatalkan,
+      byStatus: { BARU: baru, DIKERJAKAN: dikerjakan, MENUNGGU: menunggu, SELESAI: selesai, DIBATALKAN: dibatalkan },
+      byType: { COMPLAIN: complain, MAINTENANCE: maintenance, REPORT: report },
+    };
+    this.publicTicketStatsCache = { value: stats, expiresAt: now + BOT_STATS_CACHE_MS };
+    return stats;
   }
 
   async listTicketsForExport({ query = "", status = "", type = "" } = {}) {
@@ -534,6 +685,7 @@ export class BotBackend {
     if (this.tokenPurchaseSummaryCache && this.tokenPurchaseSummaryCache.expiresAt > now) {
       return this.tokenPurchaseSummaryCache.value;
     }
+    const version = this.tokenPurchaseSummaryVersion;
     await this.app.ensurePocketBaseAuth();
     const records = await this.pb
       .collection(POCKETBASE_BOT_TOKEN_PURCHASES_COLLECTION)
@@ -561,11 +713,106 @@ export class BotBackend {
         summary.monthAmount += amount;
       }
     }
-    this.tokenPurchaseSummaryCache = {
-      value: summary,
-      expiresAt: now + BOT_STATS_CACHE_MS,
-    };
+    if (version === this.tokenPurchaseSummaryVersion) {
+      this.tokenPurchaseSummaryCache = {
+        value: summary,
+        expiresAt: now + BOT_STATS_CACHE_MS,
+      };
+    }
     return summary;
+  }
+
+  async runTokenBalanceOperation(operation) {
+    const previous = this.tokenBalanceOperation;
+    let release;
+    this.tokenBalanceOperation = new Promise((resolve) => { release = resolve; });
+    await previous;
+    try {
+      return await operation();
+    } finally {
+      release();
+    }
+  }
+
+  async saveManualTokenPurchase(input, id = "") {
+    return this.runTokenBalanceOperation(() => this.saveManualTokenPurchaseUnlocked(input, id));
+  }
+
+  async saveManualTokenPurchaseUnlocked(input, id = "") {
+    if (!this.pb) throw new Error("PocketBase belum dikonfigurasi untuk pembelian token.");
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw tokenInputError("Data transaksi tidak valid.");
+    if (id && !/^[a-zA-Z0-9]+$/.test(id)) throw tokenInputError("ID transaksi tidak valid.");
+    const roomName = typeof input.room_name === "string" ? input.room_name.trim() : "";
+    const purpose = typeof input.purpose === "string" ? input.purpose.trim() : "";
+    if (!roomName || roomName.length > 100) throw tokenInputError("Nama ruangan wajib diisi, maksimal 100 karakter.");
+    if (!purpose || purpose.length > 500) throw tokenInputError("Keperluan wajib diisi, maksimal 500 karakter.");
+    const amount = tokenInteger(input.amount, "Nominal", 1);
+    const fee = tokenInteger(input.admin_fee, "Biaya admin");
+    let createdAt;
+    if (input.created_at !== undefined) {
+      if (typeof input.created_at !== "string" ||
+          !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(input.created_at)) {
+        throw tokenInputError("Waktu transaksi tidak valid.");
+      }
+      const date = new Date(input.created_at);
+      if (!Number.isFinite(date.getTime()) || date.toISOString() !== input.created_at.replace(/Z$/, input.created_at.includes(".") ? "Z" : ".000Z")) {
+        throw tokenInputError("Waktu transaksi tidak valid.");
+      }
+      createdAt = date.toISOString();
+    } else if (!id) {
+      throw tokenInputError("Waktu transaksi wajib diisi.");
+    }
+    const photo = input.photo ? await tokenPhoto(input.photo) : null;
+    await this.app.ensurePocketBaseAuth();
+    const collection = this.pb.collection(POCKETBASE_BOT_TOKEN_PURCHASES_COLLECTION);
+    const existing = id ? await collection.getOne(id) : null;
+    if (existing) {
+      const current = tokenPurchaseSnapshot(existing);
+      if (!input.expected || typeof input.expected !== "object" ||
+          Object.keys(current).some((key) => input.expected[key] !== current[key])) {
+        const error = new Error("Transaksi telah berubah. Muat ulang data sebelum mengedit kembali.");
+        error.statusCode = 409;
+        throw error;
+      }
+    }
+    const balanceState = await this.readTokenBalanceState();
+    const oldAmount = Number(existing?.amount ?? 0);
+    const oldFee = Number(existing?.admin_fee ?? 0);
+    const difference = amount + fee - oldAmount - oldFee;
+    if (!Number.isSafeInteger(amount + fee) || !Number.isSafeInteger(difference) ||
+        !Number.isSafeInteger(balanceState.total_spent + difference) ||
+        (balanceState.balance !== null && !Number.isSafeInteger(balanceState.balance - difference))) {
+      throw tokenInputError("Nominal transaksi melebihi batas perhitungan saldo yang aman.");
+    }
+    if (balanceState.record_id && !balanceState.adjustment_mode) {
+      const migrated = await this.pb.collection(POCKETBASE_BOT_TOKEN_BALANCE_COLLECTION).update(balanceState.record_id, {
+        balance: balanceState.balance,
+        spent_at_credit: balanceState.total_spent,
+        adjustment_mode: true,
+      });
+      if (migrated.adjustment_mode !== true) {
+        throw new Error("Pengaturan koreksi saldo belum tersedia di PocketBase. Periksa inisialisasi koleksi backend.");
+      }
+    }
+    const data = {
+      room_name: roomName,
+      amount,
+      admin_fee: fee,
+      purpose,
+      ...(!existing || Number(existing.amount) !== amount ? { amount_raw: String(amount) } : {}),
+      ...(createdAt ? { created_at: createdAt } : {}),
+      ...(!existing ? { sender: "Input manual (admin)", message_id: "" } : {}),
+    };
+    let payload = data;
+    if (photo) {
+      payload = new FormData();
+      for (const [key, value] of Object.entries(data)) payload.append(key, String(value));
+      payload.append("photo", new Blob([photo.bytes], { type: photo.type }), `bukti.${photo.extension}`);
+    }
+    const record = existing ? await collection.update(id, payload) : await collection.create(payload);
+    this.tokenPurchaseSummaryVersion += 1;
+    this.tokenPurchaseSummaryCache = null;
+    return this.tokenPurchaseWithPhotoUrl(record);
   }
 
   async listTokenPurchasesForExport({ query = "" } = {}) {
@@ -589,13 +836,14 @@ export class BotBackend {
   async getTokenPurchaseTotalAmount() {
     const records = await this.pb
       .collection(POCKETBASE_BOT_TOKEN_PURCHASES_COLLECTION)
-      .getFullList({ fields: "amount" });
+      .getFullList({ fields: "amount,admin_fee" });
     const total = records.reduce((sum, record) => {
       const amount = Number(record.amount);
-      if (!Number.isSafeInteger(amount) || amount < 0) {
+      const fee = Number(record.admin_fee) || 0;
+      if (!Number.isSafeInteger(amount) || amount < 0 || !Number.isSafeInteger(fee) || fee < 0) {
         throw new Error("Nominal transaksi token tidak valid untuk perhitungan saldo.");
       }
-      return sum + amount;
+      return sum + amount + fee;
     }, 0);
     if (!Number.isSafeInteger(total)) {
       throw new Error("Total pengeluaran token melebihi batas perhitungan yang aman.");
@@ -628,7 +876,9 @@ export class BotBackend {
     if (!Number.isSafeInteger(storedBalance)) {
       throw new Error("Saldo awal token tersimpan tidak valid.");
     }
-    const balance = storedBalance - Math.max(0, totalSpent - spentAtCredit);
+    const difference = totalSpent - spentAtCredit;
+    const adjustmentMode = record.adjustment_mode === true;
+    const balance = storedBalance - (adjustmentMode ? difference : Math.max(0, difference));
     if (!Number.isSafeInteger(balance)) {
       throw new Error("Saldo token melebihi batas perhitungan yang aman.");
     }
@@ -637,19 +887,272 @@ export class BotBackend {
       updated_at: String(record.updated_at || ""),
       total_spent: totalSpent,
       record_id: record.id,
+      adjustment_mode: adjustmentMode,
     };
   }
 
+  async getTokenAdminFeeRecord() {
+    try {
+      return await this.pb.collection(POCKETBASE_BOT_TOKEN_BALANCE_COLLECTION).getFirstListItem('key="admin_fee"');
+    } catch (error) {
+      if (isPocketBaseNotFound(error)) return null;
+      throw error;
+    }
+  }
+
+  /** Biaya admin per transaksi yang dibebankan aplikasi dompet digital. */
+  async getTokenAdminFee() {
+    if (!this.pb) throw new Error("PocketBase belum dikonfigurasi untuk balance token.");
+    await this.app.ensurePocketBaseAuth();
+    const record = await this.getTokenAdminFeeRecord();
+    const fee = Number(record?.admin_fee);
+    return Number.isSafeInteger(fee) && fee > 0 ? fee : 0;
+  }
+
+  async saveTokenAdminFee(value) {
+    if (!this.pb) throw new Error("PocketBase belum dikonfigurasi untuk balance token.");
+    const raw = typeof value === "string" ? value.trim() : value;
+    const fee = typeof raw === "number" || (typeof raw === "string" && /^\d+$/.test(raw)) ? Number(raw) : Number.NaN;
+    if (!Number.isSafeInteger(fee) || fee < 0) {
+      const error = new Error("Biaya admin harus berupa bilangan rupiah bulat yang tidak negatif.");
+      error.statusCode = 400;
+      throw error;
+    }
+    await this.app.ensurePocketBaseAuth();
+    const collection = this.pb.collection(POCKETBASE_BOT_TOKEN_BALANCE_COLLECTION);
+    const data = { key: "admin_fee", admin_fee: fee, updated_at: new Date().toISOString() };
+    const existing = await this.getTokenAdminFeeRecord();
+    if (existing) await collection.update(existing.id, data);
+    else await collection.create(data);
+    return this.getTokenBalance();
+  }
+
+  async getTokenAlertRecord() {
+    try {
+      return await this.pb.collection(POCKETBASE_BOT_TOKEN_BALANCE_COLLECTION).getFirstListItem('key="alert"');
+    } catch (error) {
+      if (isPocketBaseNotFound(error)) return null;
+      throw error;
+    }
+  }
+
+  async getTokenAlert() {
+    if (!this.pb) throw new Error("PocketBase belum dikonfigurasi untuk balance token.");
+    await this.app.ensurePocketBaseAuth();
+    const record = await this.getTokenAlertRecord();
+    let stored = {};
+    try {
+      stored = record?.alert_config ? JSON.parse(record.alert_config) : {};
+    } catch {
+      stored = {};
+    }
+    try {
+      return normalizeTokenAlertConfig(stored);
+    } catch {
+      return normalizeTokenAlertConfig({});
+    }
+  }
+
+  async writeTokenAlert(config) {
+    const collection = this.pb.collection(POCKETBASE_BOT_TOKEN_BALANCE_COLLECTION);
+    const data = { key: "alert", alert_config: JSON.stringify(config), updated_at: new Date().toISOString() };
+    const existing = await this.getTokenAlertRecord();
+    if (existing) await collection.update(existing.id, data);
+    else await collection.create(data);
+    return config;
+  }
+
+  async saveTokenAlert(input = {}) {
+    if (!this.pb) throw new Error("PocketBase belum dikonfigurasi untuk balance token.");
+    const current = await this.getTokenAlert();
+    const next = normalizeTokenAlertConfig({ ...input, notified: current.notified, notified_at: current.notified_at });
+    // Perubahan batas membuka kembali notifikasi agar dievaluasi ulang.
+    if (next.threshold !== current.threshold || (next.enabled && !current.enabled)) {
+      next.notified = false;
+      next.notified_at = "";
+    }
+    await this.writeTokenAlert(next);
+    this.checkTokenAlert().catch((error) => console.warn("[bot] cek notifikasi saldo gagal:", error.message));
+    return next;
+  }
+
+  async listWhatsAppContacts() {
+    const result = await this.botService("/bot/contacts");
+    if (!result.ok) throw new Error(result.error || "Daftar kontak WhatsApp tidak tersedia.");
+    if (!Array.isArray(result.contacts)) throw new Error("Respons daftar kontak WhatsApp tidak valid.");
+    return result.contacts;
+  }
+
+  async saveAllowedTokenSenders(ids) {
+    if (!Array.isArray(ids) || ids.length > 500 || ids.some((id) => typeof id !== "string" || !/^\d+@c\.us$/.test(id))) {
+      const error = new Error("Daftar kontak admin token tidak valid.");
+      error.statusCode = 400;
+      throw error;
+    }
+    const allowedTokenSenderIds = [...new Set(ids)];
+    let contacts;
+    try {
+      contacts = await this.listWhatsAppContacts();
+    } catch (error) {
+      error.statusCode = 503;
+      throw error;
+    }
+    const current = await this.getSettings();
+    const availableIds = new Set([
+      ...contacts.map((contact) => contact.id),
+      ...(Array.isArray(current.allowedTokenSenderIds) ? current.allowedTokenSenderIds : []),
+    ]);
+    if (allowedTokenSenderIds.some((id) => !availableIds.has(id))) {
+      const error = new Error("Kontak tidak ditemukan pada sesi WhatsApp. Muat ulang daftar kontak.");
+      error.statusCode = 400;
+      throw error;
+    }
+    return this.saveSettings({ allowedTokenSenderIds });
+  }
+
+  async buildTokenReportXlsx(balance) {
+    const purchases = await this.listTokenPurchasesForExport();
+    const stamp = (value) => {
+      const date = new Date(value || "");
+      return Number.isNaN(date.getTime())
+        ? String(value || "")
+        : date.toLocaleString("id-ID", { timeZone: BOT_TIMEZONE });
+    };
+    const rows = [["Tanggal", "Ruangan", "Nominal (Rp)", "Biaya admin (Rp)", "Total terpotong (Rp)", "Keperluan", "Foto bukti", "Pengirim", "No. HP", "Grup"]];
+    const images = [];
+    for (const purchase of purchases) {
+      const amount = Number(purchase.amount) || 0;
+      const fee = Number(purchase.admin_fee) || 0;
+      rows.push([
+        stamp(purchase.created_at), purchase.room_name || "", amount, fee, amount + fee,
+        purchase.purpose || "", purchase.photo_url ? "" : "-", purchase.sender || "",
+        purchase.sender_phone || "", purchase.group_name || "",
+      ]);
+      if (purchase.photo_url) {
+        const photo = await this.readTokenPurchasePhoto(purchase);
+        const { data, info } = await sharp(photo.bytes)
+          .rotate()
+          .resize({ width: 1200, height: 900, fit: "inside", withoutEnlargement: true })
+          .flatten({ background: "#ffffff" })
+          .jpeg({ quality: 82 })
+          .toBuffer({ resolveWithObject: true });
+        const scale = Math.min(1, 150 / info.width, 100 / info.height);
+        images.push({
+          bytes: data, row: rows.length, column: 6,
+          widthPx: Math.max(1, Math.round(info.width * scale)),
+          heightPx: Math.max(1, Math.round(info.height * scale)),
+          description: `Bukti ${purchase.room_name || purchase.id}`,
+        });
+      }
+    }
+    rows.push([], ["Sisa saldo", "", Number(balance) || 0]);
+    const blob = makeXlsxBlob(rows, [24, 24, 18, 18, 22, 48, 24, 24, 20, 32], { sheetName: "Pembelian Token", images });
+    return Buffer.from(await blob.arrayBuffer());
+  }
+
+  async readTokenPurchasePhoto(record) {
+    const fileName = Array.isArray(record.photo) ? record.photo[0] : record.photo;
+    if (!fileName) throw new Error("Foto bukti pembelian token tidak tersedia.");
+    await this.app.ensurePocketBaseAuth();
+    const fileUrl = this.pb.files.getURL(record, fileName);
+    const token = this.pb.authStore?.token;
+    const response = await fetch(fileUrl, { headers: token ? { Authorization: token } : {} });
+    if (!response.ok) throw new Error(`Gagal membaca foto bukti token dari PocketBase (HTTP ${response.status}).`);
+    const contentType = String(response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase().replace(/^image\/jpg$/, "image/jpeg");
+    if (!["image/jpeg", "image/png", "image/webp", "image/gif"].includes(contentType)) {
+      throw new Error("Foto bukti token bukan berkas gambar yang didukung.");
+    }
+    return { bytes: Buffer.from(await response.arrayBuffer()), contentType };
+  }
+
+  async getTokenPurchasePhoto(id) {
+    if (!this.pb) throw new Error("PocketBase belum dikonfigurasi untuk pembelian token.");
+    await this.app.ensurePocketBaseAuth();
+    let record;
+    try {
+      record = await this.pb.collection(POCKETBASE_BOT_TOKEN_PURCHASES_COLLECTION).getOne(id);
+    } catch (error) {
+      if (isPocketBaseNotFound(error)) return null;
+      throw error;
+    }
+    if (!record.photo || (Array.isArray(record.photo) && !record.photo.length)) return null;
+    return this.readTokenPurchasePhoto(record);
+  }
+
+  async checkTokenAlert() {
+    if (!this.pb || this.tokenAlertRunning) return { sent: 0 };
+    this.tokenAlertRunning = true;
+    try {
+      const config = await this.getTokenAlert();
+      if (!config.enabled) return { sent: 0 };
+      const { balance } = await this.getTokenBalance();
+      if (!Number.isSafeInteger(balance)) return { sent: 0 };
+      if (balance > config.threshold) {
+        if (config.notified) await this.writeTokenAlert({ ...config, notified: false, notified_at: "" });
+        return { sent: 0 };
+      }
+      if (config.notified || !config.recipients.length) return { sent: 0 };
+
+      const formatRp = (value) => `Rp${new Intl.NumberFormat("id-ID").format(value)}`;
+      const report = await this.buildTokenReportXlsx(balance);
+      const filename = `rekap-token-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      const caption = [
+        "⚠️ *Saldo token listrik menipis*",
+        `Sisa saldo: *${formatRp(balance)}*`,
+        `Batas notifikasi: ${formatRp(config.threshold)}`,
+        "Rekap pembelian token terlampir.",
+      ].join("\n");
+      let sent = 0;
+      for (const recipient of config.recipients) {
+        const result = await this.botService("/bot/send-document", {
+          method: "POST",
+          body: JSON.stringify({
+            chatId: recipient.id,
+            filename,
+            mimetype: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            base64: report.toString("base64"),
+            caption,
+          }),
+        });
+        if (result.ok) sent += 1;
+        else console.warn(`[bot] notifikasi saldo ke ${recipient.id} gagal: ${result.error}`);
+      }
+      if (sent > 0) {
+        await this.writeTokenAlert({ ...config, notified: true, notified_at: new Date().toISOString() });
+      }
+      return { sent };
+    } finally {
+      this.tokenAlertRunning = false;
+    }
+  }
+
+  startTokenAlertWatcher() {
+    if (this.tokenAlertTimer) return;
+    this.tokenAlertTimer = setInterval(() => {
+      this.checkTokenAlert().catch((error) => console.warn("[bot] cek notifikasi saldo gagal:", error.message));
+    }, TOKEN_ALERT_INTERVAL_MS);
+    this.tokenAlertTimer.unref?.();
+  }
+
   async getTokenBalance() {
+    return this.runTokenBalanceOperation(() => this.getTokenBalanceUnlocked());
+  }
+
+  async getTokenBalanceUnlocked() {
     const { balance, updated_at } = await this.readTokenBalanceState();
     return {
       balance,
       updated_at,
+      admin_fee: await this.getTokenAdminFee(),
       low_balance_threshold: BOT_TOKEN_BALANCE_LOW_THRESHOLD,
     };
   }
 
   async saveTokenBalance(value) {
+    return this.runTokenBalanceOperation(() => this.saveTokenBalanceUnlocked(value));
+  }
+
+  async saveTokenBalanceUnlocked(value) {
     if (!this.pb) throw new Error("PocketBase belum dikonfigurasi untuk balance token.");
     const rawBalance = typeof value === "string" ? value.trim() : value;
     const isNumericInput = typeof rawBalance === "number" ||
@@ -681,11 +1184,16 @@ export class BotBackend {
     return {
       balance,
       updated_at: data.updated_at,
+      admin_fee: await this.getTokenAdminFee(),
       low_balance_threshold: BOT_TOKEN_BALANCE_LOW_THRESHOLD,
     };
   }
 
   async topUpTokenBalance(value) {
+    return this.runTokenBalanceOperation(() => this.topUpTokenBalanceUnlocked(value));
+  }
+
+  async topUpTokenBalanceUnlocked(value) {
     if (!this.pb) throw new Error("PocketBase belum dikonfigurasi untuk balance token.");
     const rawAmount = typeof value === "string" ? value.trim() : value;
     const isNumericInput = typeof rawAmount === "number" ||
@@ -721,6 +1229,7 @@ export class BotBackend {
     return {
       balance,
       updated_at: updatedAt,
+      admin_fee: await this.getTokenAdminFee(),
       low_balance_threshold: BOT_TOKEN_BALANCE_LOW_THRESHOLD,
     };
   }
@@ -812,6 +1321,21 @@ export class BotBackend {
     return this.ticketWithPhotoUrl(record);
   }
 
+  async updateTicketFromDashboard(input, author) {
+    const result = await this.botService("/bot/tickets/dashboard-update", {
+      method: "POST",
+      body: JSON.stringify({ ...input, author: String(author || "admin").slice(0, 80) }),
+    });
+    if (!result.ok) {
+      const error = new Error(result.error || "Perubahan ticket gagal disimpan.");
+      error.statusCode = result.offline ? 503 : (result.status || 500);
+      throw error;
+    }
+    this.statsCache = null;
+    this.publicTicketStatsCache = null;
+    return result;
+  }
+
   /** Ubah status ticket dari dashboard (dengan validasi transisi). */
   async changeTicketStatus(ticketId, newStatus, note = "", updatedBy = "admin") {
     const ticket = await this.findTicket(ticketId);
@@ -839,6 +1363,7 @@ export class BotBackend {
 
     const updated = await this.updateTicket(ticket.ticket_id, patch);
     this.statsCache = null;
+    this.publicTicketStatsCache = null;
     return { ok: true, ticket: updated, changed: true };
   }
 
@@ -851,6 +1376,7 @@ export class BotBackend {
       updated_by: updatedBy,
     });
     this.statsCache = null;
+    this.publicTicketStatsCache = null;
     return { ok: true, ticket: updated };
   }
 
@@ -861,6 +1387,7 @@ export class BotBackend {
     await this.app.ensurePocketBaseAuth();
     await this.pb.collection(POCKETBASE_BOT_TICKETS_COLLECTION).delete(existing.id);
     this.statsCache = null;
+    this.publicTicketStatsCache = null;
     return true;
   }
 
@@ -972,6 +1499,24 @@ export class BotBackend {
     return groups.filter((group) => allowedIds.has(group.id));
   }
 
+  async saveChecklistReminderGroups(groupIds) {
+    if (!Array.isArray(groupIds) || groupIds.length > 500 ||
+        groupIds.some((id) => typeof id !== "string" || !id.endsWith("@g.us"))) {
+      const error = new Error("Daftar grup pengingat checklist tidak valid.");
+      error.statusCode = 400;
+      throw error;
+    }
+    const settings = await this.getSettings();
+    const allowed = new Set(Array.isArray(settings.allowedGroupIds) ? settings.allowedGroupIds : []);
+    const checklistReminderGroupIds = [...new Set(groupIds)];
+    if (checklistReminderGroupIds.some((id) => !allowed.has(id))) {
+      const error = new Error("Grup pengingat checklist harus termasuk grup yang diizinkan.");
+      error.statusCode = 400;
+      throw error;
+    }
+    return this.saveSettings({ checklistReminderGroupIds });
+  }
+
   async createSchedule(input, createdBy) {
     if (!this.pb) throw new Error("PocketBase belum dikonfigurasi untuk jadwal bot.");
     await this.app.ensurePocketBaseAuth();
@@ -1008,6 +1553,7 @@ export class BotBackend {
       updated_at: timestamp,
     });
     this.statsCache = null;
+    this.publicTicketStatsCache = null;
     return {
       ...record,
       weekdays: schedule.weekdays,

@@ -33,13 +33,49 @@ Admin dapat membuat laporan Excel dari tab tersebut. Workbook memuat ringkasan
 ticket dan sheet **Dokumentasi Foto** dengan gambar foto awal, progress, dan
 penyelesaian yang tertanam di file.
 
+Admin dapat memeriksa dan memulihkan riwayat melalui **Bot Engineering →
+Riwayat Ticket**. Buat backup PocketBase terlebih dahulu, hubungkan WhatsApp,
+pilih tiga grup sumber serta grup laporan `#done`, lalu pilih rentang tanggal
+WITA dan mulai. Konfirmasikan backup pada panel yang muncul di halaman; status
+pengiriman dan kesalahan validasi ditampilkan sebelum proses dimulai. Nomor
+hanya dipulihkan bila balasan akun bot yang memuat satu ID
+benar-benar mengutip pesan pembuatan. Status selesai dicocokkan berdasarkan ID.
+Tanggal tersebut membatasi pesan pembuatan; laporan `#done` diperiksa sejak
+awal rentang sampai sebelum proses dimulai.
+Konflik, kutipan yang tidak tersedia, lampiran gagal, dan perubahan yang lebih
+baru tidak ditimpa; periksa laporan hasil.
+
+Pemeriksaan memuat paling banyak 5.000 pesan terbaru per grup. Bila riwayat tidak
+mencapai awal rentang, proses berhenti tanpa memulihkan ticket. WhatsApp tetap
+tidak menjamin semua pesan tersedia meskipun batas awal telah tercapai. Foto pada
+perintah dan foto susulan yang memiliki balasan bot yang mengutip foto dicoba
+dipulihkan; lampiran lain perlu pemeriksaan manual.
+
+Selama pemeriksaan, pesan bot ditahan sementara dalam memori, jadwal ticket dan
+perubahan ticket dari website dijeda. Jangan mengubah ticket langsung melalui
+PocketBase atau menjalankan instance bot/backend lain selama proses ini.
+Jangan restart bot: antrean dan laporan hanya berada di memori dan dapat hilang.
+Jika bot terputus atau proses gagal setelah sebagian ticket tersimpan, periksa
+hasil dan ulangi setelah kondisi normal. Demi keamanan, perubahan ticket dari
+website juga ditolak bila status pemulihan dari service bot tidak tersedia.
+
 Service bot berjalan sebagai container terpisah (`digitels-bot`) agar crash
 Chromium tidak menjatuhkan backend utama.
 
 Admin mengatur grup yang dapat diproses bot melalui tab **Bot Engineering → Grup**.
 Pesan masuk, balasan, pengiriman manual, dan pengingat hanya diproses untuk grup
 yang diizinkan. Chat pribadi mengikuti pengaturan **Hanya proses pesan dari grup**,
-kecuali perintah `#ticket` untuk tamu dan pencatatan pembelian token.
+kecuali perintah `#ticket` untuk tamu.
+
+Pengingat checklist dikirim ke grup yang dipilih pada **Bot Engineering → Grup →
+Grup Pengingat Checklist**. Izinkan grup terlebih dahulu, lalu pilih satu atau
+beberapa grup dan simpan. Kosongkan pilihan dan simpan untuk menghentikan
+pengiriman checklist; pengaturan ini tidak mengubah tujuan ringkasan harian.
+Sebelum pilihan disimpan, perilaku lama tetap berlaku: grup ringkasan, atau grup
+terakhir yang diizinkan. Grup yang kemudian dicabut izinnya tidak lagi menerima
+pengingat. Pengingat dikirim pada awal shift dan diulangi setelah empat jam hanya
+untuk formulir yang belum diisi. Jika satu grup gagal menerima pesan, bot mencoba
+ulang grup tersebut tanpa mengirim ulang ke grup yang sudah berhasil.
 
 ---
 
@@ -65,22 +101,88 @@ ticket tetap dibatasi ke grup.
 | `#<ruangan> <nominal> <keperluan>` | `#Kamar 203 20k isi token AC` | Catat pembelian token listrik |
 | `#help` (`#bantuan`) | `#help` | Daftar perintah |
 
+Pembelian token hanya dicatat dari kontak admin yang dipilih pada dashboard
+**Bot Engineering → Token → Kontak Admin Engineering**, dan hanya dalam grup
+yang diizinkan. Muat kontak WhatsApp, pilih satu atau beberapa admin, lalu simpan.
+Jika belum ada kontak dipilih, tidak ada pembelian token yang dicatat. Pesan
+pribadi dan pesan dari kontak lain tidak dicatat.
+Pemilihan berdasarkan nomor kontak, bukan nama profil WhatsApp; pilih kontak
+**Admin Engineers** secara eksplisit bila nomor tersebut perlu diberi akses.
+Pengirim yang tidak terpilih tidak menerima respons untuk perintah token.
+Nama ruangan wajib cocok dengan nama lengkap atau Room Short di Database Room,
+atau nama room di Electricity, tanpa membedakan huruf besar/kecil. Transaksi
+disimpan dengan nama lengkap Database Room bila tersedia. Jika satu nama cocok
+dengan beberapa nama lengkap yang berbeda, bot menolak transaksi sampai nama
+tersebut dibuat unik. Nominal harus tepat setelah nama room dan diikuti
+keperluan; hashtag lain tidak dicatat.
+
+Pada tab Token, pilih grup sumber pendataan dan grup Save yang berbeda dan sudah
+diizinkan di Grup Bot. Setiap pesan dan media dari kontak admin token di grup
+sumber diteruskan ke grup Save, termasuk pesan berformat salah. Semua anggota
+grup Save dapat melihatnya. Kegagalan penerusan diberitahukan ke grup sumber.
+Kosongkan kedua pilihan untuk menonaktifkan penerusan; pendataan kemudian tetap
+berlaku di semua grup bot yang diizinkan.
+
+Jika pesan tidak diproses, pastikan bot aktif dan terhubung, pengirim bukan akun
+WhatsApp bot sendiri, nomornya dipilih sebagai admin token, dan kedua grup masih
+diizinkan. Grup sumber harus sesuai pilihan pada tab Token. Untuk pengirim dengan
+ID LID, bot harus dapat memperoleh nomor yang terverifikasi dari WhatsApp; jika
+tidak, pesan tidak diteruskan maupun dicatat. Periksa log layanan bot untuk
+peringatan identitas atau format, lalu cocokkan nama room dengan Database Room
+atau Electricity. Peringatan format tidak memuat isi pesan.
+Jika modul penerusan WhatsApp belum dimuat, bot mencoba memuatnya sebelum
+meneruskan pesan. Kegagalan tetap dilaporkan; periksa log jika masalah berlanjut.
+
 Nominal token mendukung `k`, `rb`, `ribu` (ribuan), serta `jt`, `juta`, `mil`,
 `million` (jutaan), juga angka rupiah biasa. Contoh: `#Lobby 1 jt perawatan`
 dan `#Kamar 204 25000 isi token listrik`. Bot membalas setelah transaksi
 tersimpan; transaksi yang sama tidak digandakan berdasarkan ID pesan WhatsApp.
 Lampirkan foto bukti dengan caption perintah token agar tersimpan dan tampil pada
 daftar transaksi di dashboard.
+Ekspor Excel dari dashboard dan rekap saldo yang dikirim melalui WhatsApp
+menyertakan foto bukti yang tertanam. Bila foto tersimpan gagal dimuat, laporan
+tidak dibuat agar tidak menghasilkan laporan tanpa bukti secara diam-diam.
+Unduh PDF membuat laporan gabungan transaksi yang sesuai pencarian aktif beserta
+foto bukti yang tersedia; kegagalan memuat foto juga membatalkan ekspor PDF.
+
+Admin juga dapat membuka **Bot Engineering → Tickets**, lalu memperbarui status
+dan PIC serta menambahkan keterangan progress/penyelesaian dan foto atau video.
+Lampiran yang ditambahkan masuk ke riwayat progress atau penyelesaian ticket.
+Maksimal 20 lampiran per ticket, foto maksimal 8 MB, total lampiran 64 MB dan satu
+video per penyimpanan. Video MP4, MOV, 3GP, WebM, dan MKV dikompres oleh layanan
+bot menggunakan FFmpeg bawaan. Layanan bot harus berjalan; bila koneksi terputus
+saat menyimpan, periksa riwayat sebelum mengulangi agar dokumentasi tidak ganda.
 
 Saldo awal token diatur dari **Bot Engineering → Token**. Pengeluaran dari transaksi
 yang tercatat otomatis mengurangi saldo; form top up tersedia setelah saldo awal
 diatur dan dashboard memberi peringatan jika saldo di bawah Rp2.000.000.
+
+Admin website dapat memilih **Pembelian Token → Tambah Manual** atau **Edit**
+untuk memasukkan ruangan, waktu WITA, nominal, biaya admin, dan keperluan.
+Foto JPEG/PNG/WebP/GIF maksimal 8 MB bersifat opsional; saat edit, foto lama
+tetap tersimpan jika tidak memilih pengganti. Pengirim, grup, dan ID pesan
+WhatsApp pada transaksi yang diedit tetap dipertahankan.
+Transaksi manual mengurangi saldo jika saldo awal telah diatur. Perubahan nominal
+atau biaya admin menyesuaikan saldo sebesar selisih, termasuk untuk transaksi
+sebelum top up; perubahan waktu saja tidak mengubah saldo. Ringkasan nominal
+tidak termasuk biaya admin. Saldo lama dipertahankan saat fitur pertama kali
+digunakan sebelum koreksi diterapkan. Jalankan satu instance backend agar
+perubahan transaksi dan top up dari website tidak saling menimpa. Jika transaksi
+diubah admin lain selama form terbuka, penyimpanan ditolak dan data harus dimuat ulang.
 
 Alias Indonesia: `#tiket`, `#perbaikan`, `#servis`, `#laporan`,
 `#daftar`, `#rekap`, `#selesai`, `#perbarui`, `#batal`, `#bantuan`.
 
 Setelah ticket tersimpan, bot membalas pesan `#ticket`/`#tiket` dengan ID
 ticket, misalnya `tkt1220261`.
+Pesan pembuatan ticket yang teksnya persis sama, dari pengirim dan chat yang sama
+dalam lima menit, tidak membuat ticket baru; bot membalas dengan ID ticket
+sebelumnya. Lampiran pada pesan duplikat tidak ditambahkan; gunakan `#update`
+untuk menambahkannya. ID pesan WhatsApp yang sama juga dikenali setelah bot
+dimulai ulang. Pemeriksaan isi berlaku untuk ticket yang dibuat setelah fitur
+ini dipasang dan dijalankan pada satu instance bot.
+Teks pesan asli dan identitas pengirim disimpan pada koleksi `bot_tickets` untuk
+pemeriksaan ini; akses ke PocketBase harus dibatasi sesuai kebutuhan privasi.
 Untuk mengubah progress atau menyelesaikan ticket, balas pesan bot tersebut
 dengan `#update Filter sudah dibersihkan` atau `#done Kompresor diganti`;
 ID akan diambil dari pesan yang dibalas. Cara lama dengan menulis ID langsung
@@ -337,6 +439,8 @@ Admin / login:
 | GET | `/api/bot/status` | Status sesi WhatsApp |
 | GET | `/api/bot/tickets` | Ticket + statistik |
 | GET | `/api/bot/token-purchases` | Riwayat pembelian token berpaginasi dan ringkasan biaya |
+| POST | `/api/bot/token-purchases` | Tambah transaksi token manual |
+| PUT | `/api/bot/token-purchases?id=ID` | Edit transaksi token dan opsional ganti foto |
 | GET | `/api/bot/token-purchases/export` | Seluruh transaksi token untuk laporan Excel |
 | PUT | `/api/bot/token-balance` | Atur saldo awal token |
 | POST | `/api/bot/token-balance/topup` | Tambah saldo token |

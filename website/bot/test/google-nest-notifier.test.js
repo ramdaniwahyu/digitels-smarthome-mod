@@ -3,14 +3,15 @@ import assert from "node:assert/strict";
 
 import { formatTicketAnnouncement, GoogleNestNotifier } from "../src/googleNestNotifier.js";
 
-test("formatTicketAnnouncement includes ticket ID, type, and normalized detail", () => {
+test("formatTicketAnnouncement reads only normalized ticket content", () => {
   const text = formatTicketAnnouncement({
     ticket_id: "tkt1220261",
     type: "COMPLAIN",
     content: "AC kamar 203\n  tidak dingin",
   });
 
-  assert.equal(text, "Tiket baru tkt1220261. Jenis komplain. Detail: AC kamar 203 tidak dingin.");
+  assert.equal(text, "AC kamar 203 tidak dingin");
+  assert.throws(() => formatTicketAnnouncement({ ticket_id: "tkt1220261", content: " " }), /Isi ticket wajib/);
 });
 
 test("formatTicketAnnouncement limits speech to 200 characters without splitting emoji", () => {
@@ -81,7 +82,7 @@ test("GoogleNestNotifier can update its selected IPv4 address at runtime", async
   });
 
   speaker.setIp("192.168.1.55");
-  await speaker.announce({ ticket_id: "tkt1220261" });
+  await speaker.announce({ ticket_id: "tkt1220261", content: "Tes" });
   assert.deepEqual(calls, ["192.168.1.55"]);
   assert.throws(() => speaker.setIp("not-an-ip"), /IPv4 yang valid/);
 });

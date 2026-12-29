@@ -218,3 +218,24 @@ export function normalizeScheduleInput(input, {
 function intervalMonthsForFrequency(frequency) {
   return MONTH_INTERVALS[frequency] || 0;
 }
+
+export const OVERDUE_REMINDER_DELAY_MS = 8 * 60 * 60 * 1000;
+
+/** Batas penyelesaian: akhir hari (harian), akhir minggu (mingguan), akhir bulan (bulanan dst.). */
+export function scheduleDueAt(frequency, scheduledFor, timezone = "Asia/Makassar") {
+  const scheduled = new Date(scheduledFor);
+  if (!Number.isFinite(scheduled.getTime())) return "";
+  const parts = localParts(scheduled, timezone);
+  const endOf = { hour: 23, minute: 59 };
+  let target;
+  if (String(frequency).toUpperCase() === "WEEKLY") {
+    const base = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + (7 - parts.weekday)));
+    target = { year: base.getUTCFullYear(), month: base.getUTCMonth() + 1, day: base.getUTCDate(), ...endOf };
+  } else if (intervalMonthsForFrequency(String(frequency).toUpperCase())) {
+    const lastDay = new Date(Date.UTC(parts.year, parts.month, 0)).getUTCDate();
+    target = { year: parts.year, month: parts.month, day: lastDay, ...endOf };
+  } else {
+    target = { year: parts.year, month: parts.month, day: parts.day, ...endOf };
+  }
+  return localDateToUtc(target, timezone).toISOString();
+}

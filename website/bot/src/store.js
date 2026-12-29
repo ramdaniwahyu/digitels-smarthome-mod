@@ -1,8 +1,11 @@
 import { File } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import PocketBase from "pocketbase";
-import { BOT_CONFIG, monthYearKey, nowLocal } from "./commands.js";
+import { BOT_CONFIG, monthYearKey, normalizeStatus, nowLocal } from "./commands.js";
 import config from "./config.js";
+
+const TICKET_FILE_MAX_BYTES = 30 * 1024 * 1024;
+const TICKET_FILE_MIME_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif", "video/mp4"];
 
 const TICKET_FIELDS = [
   ["ticket_id", "text"],
@@ -23,21 +26,24 @@ const TICKET_FIELDS = [
   ["closed_at", "text"],
   ["updated_by", "text"],
   ["message_id", "text"],
+  ["source_sender_id", "text"],
+  { name: "source_message", type: "text", max: 1000000 },
+  ["source_recorded_at", "text"],
   ["schedule_run_id", "text"],
   {
     name: "photo",
     type: "file",
     maxSelect: 1,
-    maxSize: 8 * 1024 * 1024,
-    mimeTypes: ["image/jpeg", "image/png", "image/webp", "image/gif"],
+    maxSize: TICKET_FILE_MAX_BYTES,
+    mimeTypes: TICKET_FILE_MIME_TYPES,
     protected: false,
   },
   {
     name: "photos",
     type: "file",
     maxSelect: BOT_CONFIG.MAX_TICKET_PHOTOS,
-    maxSize: 8 * 1024 * 1024,
-    mimeTypes: ["image/jpeg", "image/png", "image/webp", "image/gif"],
+    maxSize: TICKET_FILE_MAX_BYTES,
+    mimeTypes: TICKET_FILE_MIME_TYPES,
     protected: false,
   },
 ];
@@ -46,6 +52,7 @@ const TOKEN_PURCHASE_FIELDS = [
   ["room_name", "text"],
   ["amount", "number"],
   ["amount_raw", "text"],
+  ["admin_fee", "number"],
   ["purpose", "text"],
   ["sender", "text"],
   ["sender_phone", "text"],
@@ -64,6 +71,15 @@ const TOKEN_PURCHASE_FIELDS = [
 ];
 const TOKEN_PURCHASE_INDEXES = [
   "CREATE UNIQUE INDEX idx_bot_token_purchases_message_id ON bot_token_purchases (message_id) WHERE message_id != ''",
+];
+
+const MATERIAL_FIELDS = [
+  ["item_id", "text"],
+  ["name", "text"],
+  ["stock_in", "number"],
+  ["used", "number"],
+  ["stock", "number"],
+  ["updated_at", "text"],
 ];
 
 const LOG_FIELDS = [
@@ -119,6 +135,10 @@ const SCHEDULE_RUN_FIELDS = [
   ["reminder_sent_at", "text"],
   ["ticket_id", "text"],
   ["status", "text"],
+  ["due_at", "text"],
+  ["completion", "text"],
+  ["completed_at", "text"],
+  ["overdue_notified_at", "text"],
   ["last_error", "text"],
   ["created_at", "text"],
   ["updated_at", "text"],
@@ -150,6 +170,7 @@ function ticketPhotoFile(ticketId, photo) {
     "image/png": "png",
     "image/webp": "webp",
     "image/gif": "gif",
+    "video/mp4": "mp4",
   };
   const extension = extensionByMimeType[photo.mimeType];
   if (!extension) throw new Error("Format foto ticket tidak didukung.");
@@ -274,17 +295,42 @@ function logFromRecord(record) {
 export class BotStore {
   constructor() {
     this.pb = config.pocketbaseUrl ? new PocketBase(config.pocketbaseUrl) : null;
+    this.reauthenticating = false;
+    this.installAuthRetry();
     this.ticketsCollection = config.ticketsCollection;
     this.logsCollection = config.logsCollection;
     this.settingsCollection = config.settingsCollection;
     this.schedulesCollection = "bot_schedules";
     this.scheduleRunsCollection = "bot_schedule_runs";
     this.tokenPurchasesCollection = "bot_token_purchases";
+    this.roomsCollection = config.roomsCollection;
+    this.materialsCollection = "materials";
     this.ready = false;
   }
 
   get available() {
     return Boolean(this.pb);
+  }
+
+  // Sesi PocketBase bisa tidak valid di server walau token belum kedaluwarsa; login ulang lalu ulangi sekali.
+  installAuthRetry() {
+    if (!this.pb) return;
+    const originalSend = this.pb.send.bind(this.pb);
+    this.pb.send = async (path, options) => {
+      try {
+        return await originalSend(path, options);
+      } catch (error) {
+        if (error?.status !== 401 || this.reauthenticating || String(path).includes("auth-with-password")) throw error;
+        this.reauthenticating = true;
+        try {
+          this.pb.authStore.clear();
+          if (!(await this.ensureAuth())) throw error;
+        } finally {
+          this.reauthenticating = false;
+        }
+        return originalSend(path, options);
+      }
+    };
   }
 
   async init() {
@@ -336,11 +382,28 @@ export class BotStore {
     const current = collection.fields || collection.schema || [];
     const names = new Set(current.map((f) => f.name));
     const missing = fields.map(pbField).filter((f) => !names.has(f.name));
+    const wantedFiles = new Map(fields.filter((f) => !Array.isArray(f) && f.type === "file").map((f) => [f.name, f]));
+    const sourceMessage = fields.find((f) => !Array.isArray(f) && f.name === "source_message" && f.type === "text");
+    let filesChanged = false;
+    let sourceMessageChanged = false;
+    const updatedCurrent = current.map((f) => {
+      if (sourceMessage && f.name === sourceMessage.name && f.type === "text" && f.max !== sourceMessage.max) {
+        sourceMessageChanged = true;
+        return { ...f, max: sourceMessage.max };
+      }
+      const wanted = wantedFiles.get(f.name);
+      if (!wanted || f.type !== "file") return f;
+      const same = f.maxSize === wanted.maxSize
+        && JSON.stringify(f.mimeTypes || []) === JSON.stringify(wanted.mimeTypes || []);
+      if (same) return f;
+      filesChanged = true;
+      return { ...f, maxSize: wanted.maxSize, mimeTypes: wanted.mimeTypes };
+    });
     const currentIndexes = collection.indexes || [];
     const missingIndexes = indexes.filter((index) => !currentIndexes.includes(index));
-    if (missing.length || missingIndexes.length) {
+    if (missing.length || missingIndexes.length || filesChanged || sourceMessageChanged) {
       await this.pb.collections.update(collection.id, {
-        ...(missing.length ? { fields: [...current, ...missing] } : {}),
+        ...(missing.length || filesChanged || sourceMessageChanged ? { fields: [...updatedCurrent, ...missing] } : {}),
         ...(missingIndexes.length ? { indexes: [...currentIndexes, ...missingIndexes] } : {}),
       });
       if (missing.length) {
@@ -360,7 +423,26 @@ export class BotStore {
       this.ensureCollection(this.schedulesCollection, SCHEDULE_FIELDS),
       this.ensureCollection(this.scheduleRunsCollection, SCHEDULE_RUN_FIELDS, SCHEDULE_RUN_INDEXES),
       this.ensureCollection(this.tokenPurchasesCollection, TOKEN_PURCHASE_FIELDS, TOKEN_PURCHASE_INDEXES),
+      this.ensureCollection(this.materialsCollection, MATERIAL_FIELDS),
     ]);
+  }
+
+  /* ---------------- Material ---------------- */
+
+  async listMaterials() {
+    if (!this.pb) throw new Error("PocketBase belum dikonfigurasi untuk material.");
+    return this.pb.collection(this.materialsCollection).getFullList({ sort: "item_id" });
+  }
+
+  async createMaterial(material) {
+    if (!this.pb) throw new Error("PocketBase belum dikonfigurasi untuk material.");
+    return this.pb.collection(this.materialsCollection).create(material);
+  }
+
+  async updateMaterial(itemId, patch) {
+    if (!this.pb) throw new Error("PocketBase belum dikonfigurasi untuk material.");
+    const record = await this.pb.collection(this.materialsCollection).getFirstListItem(`item_id="${escapeFilter(itemId)}"`);
+    return this.pb.collection(this.materialsCollection).update(record.id, patch);
   }
 
   /* ---------------- Recurring schedules ---------------- */
@@ -401,6 +483,15 @@ export class BotStore {
     const staleClaimBefore = new Date(Date.now() - 2 * 60 * 1000).toISOString();
     return this.pb.collection(this.scheduleRunsCollection).getFullList({
       filter: `(reminder_status = "PENDING" && reminder_sent_at = "") || (reminder_status = "SENDING" && reminder_claimed_at < "${staleClaimBefore}")`,
+      sort: "scheduled_for",
+    });
+  }
+
+  async listOpenScheduleRuns() {
+    if (!this.pb) throw new Error("PocketBase belum dikonfigurasi untuk riwayat jadwal bot.");
+    const since = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000).toISOString();
+    return this.pb.collection(this.scheduleRunsCollection).getFullList({
+      filter: `status = "CREATED" && ticket_id != "" && completion != "DONE" && completion != "CANCELLED" && scheduled_for >= "${since}"`,
       sort: "scheduled_for",
     });
   }
@@ -463,6 +554,15 @@ export class BotStore {
     }
   }
 
+  async listTicketsStrict() {
+    if (!this.pb) throw new Error("PocketBase belum dikonfigurasi untuk memeriksa ticket.");
+    const records = await this.pb.collection(this.ticketsCollection).getFullList({
+      sort: "created_at",
+      requestKey: null,
+    });
+    return records.map(ticketFromRecord);
+  }
+
   async findTicket(ticketId) {
     if (!this.pb) return null;
     try {
@@ -470,13 +570,40 @@ export class BotStore {
         .collection(this.ticketsCollection)
         .getFirstListItem(`ticket_id="${escapeFilter(ticketId)}"`);
       return ticketFromRecord(record);
-    } catch {
-      return null;
+    } catch (error) {
+      if (isPocketBaseNotFound(error)) return null;
+      throw error;
     }
   }
 
+  async findDuplicateTicket({ messageId, chatId, senderId, rawMessage, now = new Date() }) {
+    if (!this.pb) throw new Error("PocketBase belum dikonfigurasi untuk memeriksa duplikasi ticket.");
+    const collection = this.pb.collection(this.ticketsCollection);
+    if (messageId) {
+      try {
+        return ticketFromRecord(await collection.getFirstListItem(`message_id="${escapeFilter(messageId)}"`, { requestKey: null }));
+      } catch (error) {
+        if (!isPocketBaseNotFound(error)) throw error;
+      }
+    }
+    if (!chatId || !senderId || !rawMessage) return null;
+    const nowMs = now.getTime();
+    const since = new Date(nowMs - 5 * 60 * 1000).toISOString();
+    const records = await collection.getFullList({
+      filter: `group_id="${escapeFilter(chatId)}" && source_sender_id="${escapeFilter(senderId)}" && source_recorded_at >= "${since}" && source_recorded_at <= "${now.toISOString()}"`,
+      sort: "-source_recorded_at",
+      requestKey: null,
+    });
+    const match = records.find((record) => {
+      const age = nowMs - Date.parse(record.source_recorded_at);
+      return record.group_id === chatId && record.source_sender_id === senderId &&
+        record.source_message === rawMessage && age >= 0 && age <= 5 * 60 * 1000;
+    });
+    return match ? ticketFromRecord(match) : null;
+  }
+
   async createTicket(ticket) {
-    if (!this.pb) return null;
+    if (!this.pb) throw new Error("PocketBase belum dikonfigurasi untuk ticket.");
     const data = { ...ticket };
     const photos = Array.isArray(data.photos) ? [...data.photos] : [];
     if (!photos.length && data.photo) photos.push(data.photo);
@@ -499,6 +626,47 @@ export class BotStore {
     return ticketFromRecord(record);
   }
 
+  /** Kunci "form_id|slot" untuk checklist yang sudah terisi pada tanggal tersebut (termasuk slot mingguan). */
+  async listChecklistFilled(date, weekSlot) {
+    if (!this.pb) throw new Error("PocketBase belum dikonfigurasi untuk checklist.");
+    const records = await this.pb.collection("checklist_entries").getFullList({
+      filter: `date="${escapeFilter(date)}" || slot="${escapeFilter(weekSlot)}"`,
+      fields: "form_id,slot",
+    });
+    return new Set(records.map((record) => `${record.form_id}|${record.slot}`));
+  }
+
+  async listTokenRoomNames() {
+    if (!this.pb || !(await this.ensureAuth())) throw new Error("Database room tidak tersedia.");
+    const records = await this.pb.collection(this.roomsCollection).getFullList({
+      filter: 'room_name != "" || kwh_room_name != ""',
+      fields: "room_name,room_short,room_id,kwh_room_name",
+    });
+    return records.flatMap((record) => {
+      const fullName = String(record.room_name || "").trim();
+      const electricityName = String(record.kwh_room_name || "").trim();
+      const shortName = String(record.room_short || "").trim() || String(record.room_id || "").trim();
+      const roomName = fullName || electricityName;
+      if (!roomName) return [];
+      return [fullName, shortName, electricityName]
+        .filter(Boolean)
+        .map((name) => ({ name, room_name: roomName }));
+    });
+  }
+
+  async getTokenAdminFee() {
+    try {
+      const record = await this.pb
+        .collection(this.tokenBalanceCollection || "bot_token_balance")
+        .getFirstListItem('key="admin_fee"');
+      const fee = Number(record.admin_fee);
+      return Number.isSafeInteger(fee) && fee > 0 ? fee : 0;
+    } catch (error) {
+      if (isPocketBaseNotFound(error)) return 0;
+      throw error;
+    }
+  }
+
   async createTokenPurchase(purchase) {
     if (!this.pb) throw new Error("PocketBase belum dikonfigurasi untuk pembelian token.");
     const collection = this.pb.collection(this.tokenPurchasesCollection);
@@ -513,7 +681,7 @@ export class BotStore {
       }
     }
 
-    const data = { ...purchase };
+    const data = { ...purchase, admin_fee: await this.getTokenAdminFee() };
     const photo = data.photo;
     delete data.photo;
     let payload = data;
@@ -552,6 +720,76 @@ export class BotStore {
     formData.append("photos+", ticketPhotoFile(ticketId, photo));
     const record = await this.pb.collection(this.ticketsCollection).update(ticket.id, formData);
     return ticketFromRecord(record);
+  }
+
+  async updateTicketFromDashboard(ticketId, input) {
+    if (!this.pb) throw new Error("PocketBase belum dikonfigurasi untuk ticket.");
+    const ticket = await this.findTicket(ticketId);
+    if (!ticket) return { ok: false, error: "Ticket tidak ditemukan.", status: 404 };
+    const current = normalizeStatus(ticket.status);
+    const target = normalizeStatus(input.status);
+    if (current !== normalizeStatus(input.expectedStatus)) {
+      return { ok: false, error: "Status ticket berubah. Muat ulang ticket sebelum menyimpan.", status: 409 };
+    }
+    if (!target || !BOT_CONFIG.STATUSES.includes(target)) {
+      return { ok: false, error: "Status ticket tidak valid.", status: 400 };
+    }
+    if (target !== current && !(BOT_CONFIG.ALLOWED_TRANSITIONS[current] || []).includes(target)) {
+      return { ok: false, error: `Status ${current} tidak bisa diubah ke ${target}.`, status: 400 };
+    }
+    const photos = input.photos || [];
+    if (ticket.photos.length + photos.length > BOT_CONFIG.MAX_TICKET_PHOTOS) {
+      return { ok: false, error: `Maksimal ${BOT_CONFIG.MAX_TICKET_PHOTOS} foto atau video per ticket.`, status: 400 };
+    }
+    const stamp = nowLocal(config.timezone);
+    const note = input.note.trim();
+    const completion = target === "SELESAI";
+    const hasUpdate = Boolean(note || photos.length || (completion && current !== target));
+    const patch = {
+      status: target,
+      pic: input.pic.trim(),
+      updated_at: stamp,
+      updated_by: input.author,
+    };
+    if (target !== current && (completion || target === "DIBATALKAN")) patch.closed_at = stamp;
+    if (target !== current && target === "BARU") patch.closed_at = "";
+    if (note && (completion || target === "DIBATALKAN")) patch.resolution = note;
+    const updates = [...(ticket.progress_updates || [])];
+    let update;
+    if (hasUpdate) {
+      update = {
+        id: randomUUID(),
+        kind: completion ? "completion" : "progress",
+        note: note || (completion ? "Pekerjaan diselesaikan" : "Dokumentasi ditambahkan"),
+        author: input.author,
+        author_phone: "",
+        group_id: "",
+        created_at: stamp,
+        created_record_at: new Date().toISOString(),
+        message_id: "",
+        photos: [],
+      };
+      updates.push(update);
+      patch.progress_updates = JSON.stringify(updates);
+    }
+    let payload = patch;
+    if (photos.length) {
+      const form = new FormData();
+      for (const [key, value] of Object.entries(patch)) form.append(key, value);
+      for (const photo of photos) {
+        const file = ticketPhotoFile(ticketId, photo);
+        update.photos.push(file.name);
+        form.append("photos+", file);
+      }
+      form.set("progress_updates", JSON.stringify(updates));
+      payload = form;
+    }
+    const collection = this.pb.collection(this.ticketsCollection);
+    let record = await collection.update(ticket.id, payload);
+    if (photos.length) {
+      record = await persistStoredProgressPhotoNames(collection, ticket, record, updates, update.id, photos.length);
+    }
+    return { ok: true, ticket: ticketFromRecord(record) };
   }
 
   async createTicketUpdate(ticketId, input = {}) {
@@ -748,10 +986,14 @@ export class BotStore {
 
   /* ---------------- Settings ---------------- */
 
-  async getSettings() {
+  async getSettings({ strict = false } = {}) {
     const defaults = { ...BOT_CONFIG.DEFAULT_SETTINGS };
-    if (!this.pb) return defaults;
+    if (!this.pb) {
+      if (strict) throw new Error("PocketBase belum dikonfigurasi untuk pengaturan bot.");
+      return defaults;
+    }
     try {
+      if (strict && !(await this.ensureAuth())) throw new Error("Autentikasi PocketBase untuk pengaturan bot gagal.");
       const records = await this.pb.collection(this.settingsCollection).getFullList();
       const merged = { ...defaults };
       for (const record of records) {
@@ -764,30 +1006,32 @@ export class BotStore {
       }
       return merged;
     } catch (error) {
+      if (strict) throw error;
       console.warn("[bot] getSettings gagal:", error.message);
       return defaults;
     }
   }
 
   async saveSettings(patch) {
-    if (!this.pb) return this.getSettings();
+    if (!this.pb) throw new Error("PocketBase belum dikonfigurasi untuk pengaturan bot.");
     const stamp = nowLocal();
     for (const [key, value] of Object.entries(patch || {})) {
       const serialized = JSON.stringify(value);
+      let existing;
       try {
-        const existing = await this.pb
+        existing = await this.pb
           .collection(this.settingsCollection)
           .getFirstListItem(`key="${escapeFilter(key)}"`);
+      } catch (error) {
+        if (!isPocketBaseNotFound(error)) throw error;
+      }
+      if (existing) {
         await this.pb.collection(this.settingsCollection).update(existing.id, {
           value: serialized,
           updated_at: stamp,
         });
-      } catch {
-        try {
-          await this.pb.collection(this.settingsCollection).create({ key, value: serialized, updated_at: stamp });
-        } catch (error) {
-          console.warn(`[bot] simpan setting ${key} gagal:`, error.message);
-        }
+      } else {
+        await this.pb.collection(this.settingsCollection).create({ key, value: serialized, updated_at: stamp });
       }
     }
     return this.getSettings();
