@@ -76,8 +76,8 @@ static bool ensure_peer_registered(const uint8_t *mac) {
     esp_now_peer_info_t peer;
     memset(&peer, 0, sizeof(peer));
     memcpy(peer.peer_addr, mac, 6);
-    // Use specific channel instead of wildcard (0) for better reliability during channel switches
-    peer.channel = s_current_channel;
+    // 0 = selalu pakai channel radio saat ini, sehingga peer tidak pernah basi
+    peer.channel = 0;
     peer.ifidx = WIFI_IF_STA;
     peer.encrypt = false;
 
@@ -576,13 +576,8 @@ bool radio_link_remove_peer(const uint8_t *mac) {
 void radio_link_remove_all_peers(void) {
     ESP_LOGW(TAG, "radio_link: removing all peers");
 
-    // Clear all ESP-NOW peers by deinit/reinit
-    esp_now_deinit();
-    esp_err_t err = esp_now_init();
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "ESP-NOW re-init failed: %s", esp_err_to_name(err));
-        return;
-    }
+    // Clear all ESP-NOW peers by deinit/reinit (callbacks must be registered again)
+    if (!espnow_init_on_current_channel()) return;
 
     // Restore broadcast peer
     uint8_t bcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};

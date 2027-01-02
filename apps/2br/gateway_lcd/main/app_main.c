@@ -33,7 +33,7 @@ void lcd_logic_on_gateway_lamp_state(int lamp_id, int value);
 static const char *TAG = "2br_gateway_lcd";
 
 static uint8_t s_broadcast_mac[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
-static uint8_t s_current_gw_channel = DIGITELS_GW_WIFI_CHANNEL;
+static uint8_t s_espnow_channel = DIGITELS_GW_WIFI_CHANNEL;
 static TaskHandle_t s_wifi_event_task;
 
 #define WIFI_WORK_CONNECTED BIT0
@@ -46,31 +46,21 @@ static void notify_wifi_event_task(uint32_t events)
     }
 }
 
-static void sync_espnow_channel_with_wifi(void)
+// Channel ESP-NOW tetap dan tidak pernah mengikuti router. Selama STA terhubung,
+// radio dipaksa memakai channel router, jadi beda channel hanya bisa dilaporkan.
+static void check_wifi_channel(void)
 {
     uint8_t wifi_channel;
     wifi_second_chan_t second;
     if (esp_wifi_get_channel(&wifi_channel, &second) != ESP_OK) return;
-    if (wifi_channel == s_current_gw_channel) return;
+    if (wifi_channel == s_espnow_channel) return;
 
-    ESP_LOGI(TAG, "WiFi channel=%u, ESP-NOW channel=%u; syncing",
-             wifi_channel, s_current_gw_channel);
-    gw_protocol_broadcast_channel_change(wifi_channel);
-    vTaskDelay(pdMS_TO_TICKS(100));
-
-    s_current_gw_channel = wifi_channel;
-    if (!radio_link_restart(wifi_channel)) {
-        ESP_LOGE(TAG, "ESP-NOW restart failed on channel %u", wifi_channel);
-        return;
-    }
-
-    radio_link_refresh_all_peers();
-    radio_link_add_peer(s_broadcast_mac);
-    for (int i = 0; i < gw_node_count(); i++) {
-        node_entry_t *n = gw_node_at(i);
-        if (n && n->active) radio_link_add_peer(n->mac);
-    }
-    gw_protocol_send_channel_announce_beacon(wifi_channel);
+    ESP_LOGW(TAG, "Channel WiFi=%u beda dengan channel ESP-NOW=%u; node tidak terjangkau. "
+                  "Set router 2.4GHz ke channel %u",
+             wifi_channel, s_espnow_channel, s_espnow_channel);
+    char msg[32];
+    snprintf(msg, sizeof(msg), "Set router ke CH %u", s_espnow_channel);
+    lcd_logic_post_log(msg);
 }
 
 static void wifi_event_task(void *arg)
@@ -82,7 +72,7 @@ static void wifi_event_task(void *arg)
         xTaskNotifyWait(0, UINT32_MAX, &events, portMAX_DELAY);
 
         if (events & (WIFI_WORK_CONNECTED | WIFI_WORK_GOT_IP)) {
-            sync_espnow_channel_with_wifi();
+            check_wifi_channel();
         }
 
         if (events & WIFI_WORK_GOT_IP) {
@@ -143,6 +133,8 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
             // Normal behavior when not during OTA download
             gw_sync_set_wifi_connected(false);
             radio_link_set_wifi_connected(false);
+            // Scan/connect WiFi bisa meninggalkan radio di channel lain
+            radio_link_set_channel(s_espnow_channel);
             gw_protocol_on_wifi_disconnect();  // Clear pending commands immediately
 
             // Update LCD immediately about wifi status
@@ -182,7 +174,7 @@ static void gateway_capability_start(const digitels_runtime_config_t *cfg)
     gw_sync_init();
     gw_mqtt_init();
 
-    s_current_gw_channel = cfg->gw_channel;
+    s_espnow_channel = cfg->gw_channel;
     if (!radio_link_init(cfg->gw_channel, gateway_radio_rx_handler)) {
         ESP_LOGE(TAG, "radio init failed");
         return;

@@ -26,7 +26,6 @@ static const char *TAG = "DIM_PROTO";
 #define COMPACT_FROM_GW 2
 static uint8_t s_gw_mac[6] = {0};
 static bool s_gw_paired = false;
-static uint8_t s_current_channel = 1;
 
 // Track known LCD controllers for status broadcast
 static uint8_t s_known_lcd_macs[DIGITELS_MAX_LCD_CONTROLLERS][6];
@@ -43,53 +42,26 @@ static bool s_gw_pairing_mode = false;
 static uint32_t s_gw_pairing_timeout = 0;
 static int s_rf_pairing_retry_count = 0;  // For robust RF pairing
 #define STATUS_INTERVAL_MS 30000UL
-#define GATEWAY_HEARTBEAT_MISSED_LIMIT 3
-#define GATEWAY_RX_SCAN_AFTER_MS 10000UL
-#define GATEWAY_RECOVERY_STEP_MS 1500UL
-
-// Fast Recovery - Improved timings
-#define BEACON_TIMEOUT_MS       15000UL  // 15 detik (bukan 90 detik wait heartbeat)
-#define BEACON_CHECK_INTERVAL   3000UL   // Check beacon setiap 3 detik
-#define FAST_SCAN_INTERVAL_MS   300UL    // Fast scan: 300ms per channel (bukan 1500ms)
-#define RECOVERY_HELLO_MS      500UL    // Hello lebih sering saat recovery
+#define GW_PAIRING_HELLO_MS 1500UL
+// Lebih lama dari total retry pengirim (LCD ~2 dtk, gateway ~4 dtk). Setelah itu
+// nomor yang sama dianggap perintah baru, mis. setelah pengirim reboot.
+#define CMD_DEDUP_WINDOW_MS 8000UL
 
 #define RF_SAVE_DEFER_MS 500UL
 #define RF_PAIRING_DUP_MS 1000UL
 
-// Fast recovery state
-typedef enum {
-    RECOVERY_IDLE = 0,
-    RECOVERY_FAST_SCAN,     // Scan 5 channel terdekat
-    RECOVERY_FULL_SCAN,     // Full scan 13 channel
-    RECOVERY_EXTENDED       // Extended scan + hello
-} recovery_phase_t;
-
-static recovery_phase_t s_recovery_phase = RECOVERY_IDLE;
-static uint32_t s_last_beacon_rx_ms = 0;
-static uint32_t s_fast_scan_start_ms = 0;
-
-static bool s_pairing_indicator_active = false;
 static uint32_t s_last_status_ms = 0;
-static uint32_t s_last_gateway_scan_ms = 0;
-static uint32_t s_recovery_started_ms = 0;
-static uint32_t s_last_recovery_step_ms = 0;
-static uint8_t s_missed_heartbeat_ack = 0;
-static bool s_waiting_heartbeat_ack = false;
-static bool s_gateway_recovery_active = false;
-static bool s_gateway_recovery_scanning = false;
+static uint32_t s_last_pairing_hello_ms = 0;
 static uint32_t s_last_rf_code = 0;
 static uint32_t s_last_rf_ms = 0;
 static bool s_rf_routes_dirty = false;
 static uint32_t s_rf_dirty_since_ms = 0;
 static uint16_t s_last_executed_cmd_id = 0;
 
-// Phase 1-3: Channel change tracking
-static uint32_t s_last_ch_change_seq = 0;
-static uint32_t s_last_ch_change_time_ms = 0;
-
 typedef struct {
     uint8_t mac[6];
     uint16_t id;
+    uint32_t seen_ms;
 } recent_cmd_t;
 
 static recent_cmd_t s_recent_cmds[16];
@@ -122,14 +94,17 @@ static bool mac_equal(const uint8_t *a, const uint8_t *b) {
 }
 
 static bool remember_controller_cmd_id(const uint8_t *mac, uint16_t cmd_id) {
+    uint32_t now = radio_link_now_ms();
     for (int i = 0; i < 16; i++) {
-        if (s_recent_cmds[i].id == cmd_id && mac_equal(s_recent_cmds[i].mac, mac)) {
+        if (s_recent_cmds[i].id == cmd_id && mac_equal(s_recent_cmds[i].mac, mac) &&
+            (now - s_recent_cmds[i].seen_ms) < CMD_DEDUP_WINDOW_MS) {
             return false;
         }
     }
 
     memcpy(s_recent_cmds[s_recent_cmd_idx].mac, mac, 6);
     s_recent_cmds[s_recent_cmd_idx].id = cmd_id;
+    s_recent_cmds[s_recent_cmd_idx].seen_ms = now;
     s_recent_cmd_idx = (s_recent_cmd_idx + 1) % 16;
     return true;
 }
@@ -186,14 +161,10 @@ static void node_protocol_send_status_priority(bool urgent) {
     if (msg) {
         // Kirim ke gateway jika paired
         if (s_gw_paired) {
-            bool sent = false;
             if (urgent) {
-                sent = radio_link_send_urgent(s_gw_mac, msg);
+                radio_link_send_urgent(s_gw_mac, msg);
             } else {
-                sent = radio_link_send_queued(s_gw_mac, msg, false);
-            }
-            if (sent) {
-                s_waiting_heartbeat_ack = true;
+                radio_link_send_queued(s_gw_mac, msg, false);
             }
         }
         // Broadcast ke semua LCD yang dikenal
@@ -238,29 +209,12 @@ static void send_hello_packet(void) {
     if (msg) { radio_link_send_urgent(bcast, msg); cJSON_free(msg); }
 }
 
-static void restore_radio_peers(void) {
-    uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
-    radio_link_add_peer(bcast);
-    if (s_gw_paired) {
-        radio_link_add_peer(s_gw_mac);
-    }
-}
-
-static void note_gateway_rx(void) {
-    s_missed_heartbeat_ack = 0;
-    s_waiting_heartbeat_ack = false;
-    s_gateway_recovery_active = false;
-    s_gateway_recovery_scanning = false;
-    s_last_beacon_rx_ms = radio_link_now_ms();
-    s_recovery_phase = RECOVERY_IDLE;
-}
-
 void node_protocol_reset_pairing(void) {
     node_storage_erase_gw_mac();
     s_gw_paired = false;
     memset(s_gw_mac, 0, 6);
     s_gw_pairing_mode = true;
-    s_last_gateway_scan_ms = 0;
+    s_last_pairing_hello_ms = 0;
     s_gw_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(120000); // 2 menit timeout
     ESP_LOGI(TAG, "Pairing di-reset secara halus. Masuk mode pairing gateway 2 menit...");
     send_hello_packet();
@@ -269,7 +223,7 @@ void node_protocol_reset_pairing(void) {
 
 void node_protocol_start_gw_pairing(uint32_t timeout_ms) {
     s_gw_pairing_mode = true;
-    s_last_gateway_scan_ms = 0;
+    s_last_pairing_hello_ms = 0;
     s_gw_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(timeout_ms);
     ESP_LOGI(TAG, "Gateway Pairing mode aktif (%lu ms)", (unsigned long)timeout_ms);
     send_hello_packet();
@@ -313,7 +267,7 @@ static void handle_rotate_aes(cJSON *root) {
     memset(s_gw_mac, 0, sizeof(s_gw_mac));
     s_gw_paired = false;
     s_gw_pairing_mode = true;
-    s_last_gateway_scan_ms = 0;
+    s_last_pairing_hello_ms = 0;
     s_gw_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(120000);
 
     int reboot_ms = 3000;
@@ -338,83 +292,6 @@ static void publish_ota_status(const char *status, const char *message) {
 
     if (s_gw_paired) radio_link_send_queued(s_gw_mac, msg, true);
     cJSON_free(msg);
-}
-
-static void follow_gateway_channel_from_req(cJSON *root) {
-    cJSON *jch = cJSON_GetObjectItem(root, "ch");
-    if (!cJSON_IsNumber(jch) || jch->valueint < 1 || jch->valueint > 13) return;
-
-    uint8_t channel = (uint8_t)jch->valueint;
-    if (channel != s_current_channel) {
-        ESP_LOGI(TAG, "Mengikuti channel gateway %u -> %u", s_current_channel, channel);
-        s_current_channel = channel;
-        radio_link_restart(s_current_channel);
-    }
-}
-
-// Phase 1-3: Handle broadcast channel change from gateway
-static void handle_channel_change_broadcast(cJSON *root) {
-    cJSON *jch = cJSON_GetObjectItem(root, "ch");
-    cJSON *jseq = cJSON_GetObjectItem(root, "seq");
-
-    if (!cJSON_IsNumber(jch) || jch->valueint < 1 || jch->valueint > 13) {
-        return;
-    }
-
-    uint8_t new_channel = (uint8_t)jch->valueint;
-    uint32_t seq = cJSON_IsNumber(jseq) ? jseq->valueint : 0;
-
-    // Ignore if seq is older than last processed
-    if (seq > 0 && seq <= s_last_ch_change_seq) {
-        ESP_LOGD(TAG, "Ignore stale ch_change seq=%u (last=%u)", seq, s_last_ch_change_seq);
-        return;
-    }
-
-    // Ignore if same channel
-    if (new_channel == s_current_channel) {
-        note_gateway_rx();  // Still update beacon timestamp
-        ESP_LOGD(TAG, "Ignore ch_change to same channel %d", new_channel);
-        return;
-    }
-
-    // Update tracking
-    s_last_ch_change_seq = seq;
-    s_last_ch_change_time_ms = xTaskGetTickCount() * portTICK_PERIOD_MS;
-
-    ESP_LOGI(TAG, "Channel change broadcast: %u -> %u (seq=%u)", s_current_channel, new_channel, seq);
-
-    // Switch channel
-    s_current_channel = new_channel;
-    radio_link_restart(s_current_channel);
-    node_storage_save_gw_channel(s_current_channel);
-
-    // Force refresh all peers with new channel
-    radio_link_refresh_all_peers();
-    restore_radio_peers();
-
-    // Update beacon timestamp
-    note_gateway_rx();
-}
-
-// Handle enhanced beacon from gateway
-static void handle_gateway_beacon(cJSON *root) {
-    cJSON *jch = cJSON_GetObjectItem(root, "ch");
-    if (cJSON_IsNumber(jch) && jch->valueint >= 1 && jch->valueint <= 13) {
-        uint8_t beacon_ch = (uint8_t)jch->valueint;
-
-        // If gateway is on different channel, follow it
-        if (beacon_ch != s_current_channel && s_gw_paired) {
-            ESP_LOGI(TAG, "Following gateway to channel %u (beacon)", beacon_ch);
-            s_current_channel = beacon_ch;
-            radio_link_restart(s_current_channel);
-            node_storage_save_gw_channel(s_current_channel);
-            radio_link_refresh_all_peers();
-            restore_radio_peers();
-        }
-    }
-
-    // Update beacon timestamp
-    note_gateway_rx();
 }
 
 static bool execute_cmd(const char *cmd, cJSON *root) {
@@ -516,8 +393,9 @@ static bool handle_compact_runtime_cmd(const uint8_t *mac, cJSON *root) {
     ESP_LOGD(TAG, "Compact cmd: from_gw=%d from_lcd=%d req_lcd=%d req_gw=%d target=%d",
              from_gateway, from_lcd, req_from_lcd, req_from_gw, target_matches_node);
 
-    if (from_gateway) {
-        note_gateway_rx();
+    if (direct_lcd_controller) {
+        // Agar LCD langsung menerima status walau node baru reboot
+        add_known_lcd(mac);
     }
     if (has_ack_id) {
         if (from_gateway || from_lcd || (req_from_gw && from_gateway)) {
@@ -590,31 +468,11 @@ static void node_rx_task(void *arg) {
                 bool req_from_gw = cJSON_IsString(jfrom) && strcmp(jfrom->valuestring, "gw") == 0;
                 bool from_gateway = s_gw_paired && mac_equal(s_gw_mac, item.mac);
 
-                if (from_gateway &&
-                    cJSON_IsString(jtype) && strcmp(jtype->valuestring, "hb_ack") == 0) {
-                    cJSON *jch = cJSON_GetObjectItem(root, "ch");
-                    if (cJSON_IsNumber(jch) && jch->valueint >= 1 && jch->valueint <= 13 &&
-                        jch->valueint != s_current_channel) {
-                        s_current_channel = (uint8_t)jch->valueint;
-                        radio_link_restart(s_current_channel);
-                        node_storage_save_gw_channel(s_current_channel);
-                        restore_radio_peers();
-                    }
-                    note_gateway_rx();
-                    cJSON_Delete(root);
-                    continue;
-                }
-
-                // Phase 1-3: Handle broadcast channel change
-                if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "ch_change") == 0) {
-                    handle_channel_change_broadcast(root);
-                    cJSON_Delete(root);
-                    continue;
-                }
-
-                // Handle enhanced beacon
-                if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "beacon") == 0) {
-                    handle_gateway_beacon(root);
+                // Channel ESP-NOW tetap: info channel dari gateway diabaikan
+                if (cJSON_IsString(jtype) &&
+                    (strcmp(jtype->valuestring, "hb_ack") == 0 ||
+                     strcmp(jtype->valuestring, "ch_change") == 0 ||
+                     strcmp(jtype->valuestring, "beacon") == 0)) {
                     cJSON_Delete(root);
                     continue;
                 }
@@ -625,7 +483,7 @@ static void node_rx_task(void *arg) {
                 if (cJSON_IsBool(jhello) && cJSON_IsTrue(jhello) &&
                     cJSON_IsString(jrole) && strcmp(jrole->valuestring, "lcd") == 0) {
                     // LCD hello diterima - tambahkan ke known list dan peer
-                    bool new_lcd = add_known_lcd(item.mac);
+                    add_known_lcd(item.mac);
                     ESP_LOGI(TAG, "LCD hello diterima: %02X:%02X:%02X:%02X:%02X:%02X (AES security aktif)",
                              item.mac[0], item.mac[1], item.mac[2], item.mac[3], item.mac[4], item.mac[5]);
                     // Kirim ack ke LCD agar tahu dimmer sudah menerima
@@ -644,9 +502,8 @@ static void node_rx_task(void *arg) {
                             free(ack_msg);
                         }
                     }
-                    if (new_lcd) {
-                        node_protocol_send_status_priority(true);
-                    }
+                    // Selalu kirim status: LCD yang baru reboot butuh state terbaru
+                    node_protocol_send_status_priority(true);
                     cJSON_Delete(root);
                     continue;
                 }
@@ -664,23 +521,20 @@ static void node_rx_task(void *arg) {
                     cJSON_IsString(jcmd) && strcmp(jcmd->valuestring, "req") == 0) {
 
                     if (req_from_gw && (!s_gw_paired || from_gateway || target_matches_node)) {
-                        follow_gateway_channel_from_req(root);
                         memcpy(s_gw_mac, item.mac, 6);
                         s_gw_paired = true;
                         s_gw_pairing_mode = false; // Matikan mode pairing gateway
-                        note_gateway_rx();
                         node_storage_save_gw_mac(s_gw_mac);
-                        node_storage_save_gw_channel(s_current_channel); // Kunci channel ini!
-                        restore_radio_peers();
-                        ESP_LOGI(TAG, "Berhasil Pairing ke Gateway di Channel %d!", s_current_channel);
+                        radio_link_add_peer(s_gw_mac);
+                        ESP_LOGI(TAG, "Berhasil Pairing ke Gateway di Channel %d!", radio_link_current_channel());
                         update_pairing_led(); // Matikan LED indicator
                     }
                 }
 
                 bool direct_lcd_controller = req_from_lcd && target_matches_node;
                 if (direct_lcd_controller) {
-                    // Langsung tambahkan LCD sebagai peer, AES sudah jadi security layer
-                    radio_link_add_peer(item.mac);
+                    // AES sudah jadi security layer
+                    add_known_lcd(item.mac);
                 }
 
                 bool from_lcd = req_from_lcd;
@@ -688,9 +542,6 @@ static void node_rx_task(void *arg) {
                 bool set_cmd = cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0 &&
                                cJSON_IsString(jcmd) && strcmp(jcmd->valuestring, "set") == 0;
                 bool ack_after_execute = has_ack_id && controller_can_execute && set_cmd;
-                if (from_gateway) {
-                    note_gateway_rx();
-                }
                 if (has_ack_id) {
                     if (from_gateway || from_lcd || direct_lcd_controller) {
                         execute_packet = controller_can_execute && remember_controller_cmd_id(item.mac, cmd_id);
@@ -725,7 +576,6 @@ static void node_rx_task(void *arg) {
 }
 
 static void node_tick_task(void *arg) {
-    uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
     while (1) {
         flush_rf_routes_if_due(radio_link_now_ms());
         update_pairing_led();
@@ -737,137 +587,29 @@ static void node_tick_task(void *arg) {
             update_pairing_led();
         }
 
-        if (!s_gw_paired) {
-            if (s_gw_pairing_mode) {
-                uint32_t now = radio_link_now_ms();
-                if (s_last_gateway_scan_ms == 0 || (now - s_last_gateway_scan_ms) >= 1500UL) {
-                    s_last_gateway_scan_ms = now;
-                    s_current_channel++;
-                    if (s_current_channel > 13) s_current_channel = 1;
-                    ESP_LOGI(TAG, "Mencari gateway di channel %d...", s_current_channel);
-                    radio_link_restart(s_current_channel);
-                    radio_link_add_peer(bcast);
-                    vTaskDelay(pdMS_TO_TICKS(100)); // Beri waktu chip radio mengunci frekuensi
-                    send_hello_packet();
-                }
+        uint32_t now = radio_link_now_ms();
 
-                if (xTaskGetTickCount() > s_gw_pairing_timeout) {
-                    ESP_LOGW(TAG, "Timeout mencari gateway, mode pairing dihentikan.");
-                    s_gw_pairing_mode = false;
-                    update_pairing_led();
-                }
-                vTaskDelay(pdMS_TO_TICKS(100));
-            } else {
-                // Tidak dalam mode pairing gateway, standby saja
-                vTaskDelay(pdMS_TO_TICKS(100));
-            }
-        } else {
-            uint32_t now = radio_link_now_ms();
-
-            // Initialize beacon timestamp if not set
-            if (s_last_beacon_rx_ms == 0) {
-                s_last_beacon_rx_ms = now;
+        // Channel tetap: pairing gateway cukup mengirim hello berkala tanpa pindah channel
+        if (!s_gw_paired && s_gw_pairing_mode) {
+            if (s_last_pairing_hello_ms == 0 || (now - s_last_pairing_hello_ms) >= GW_PAIRING_HELLO_MS) {
+                s_last_pairing_hello_ms = now;
+                send_hello_packet();
             }
 
-            // Fast recovery: Check beacon timeout FIRST (faster than waiting 3 heartbeats)
-            if (!s_gateway_recovery_active) {
-                uint32_t beacon_age = now - s_last_beacon_rx_ms;
-                if (beacon_age >= BEACON_TIMEOUT_MS) {
-                    // Start fast recovery immediately
-                    s_gateway_recovery_active = true;
-                    s_gateway_recovery_scanning = false;
-                    s_recovery_phase = RECOVERY_FAST_SCAN;
-                    s_recovery_started_ms = now;
-                    s_last_recovery_step_ms = now;
-                    s_fast_scan_start_ms = now;
-                    ESP_LOGW(TAG, "Beacon timeout %ums, mulai fast recovery (phase=%d)",
-                             beacon_age, s_recovery_phase);
-                    radio_link_restart(s_current_channel);
-                    radio_link_refresh_all_peers();
-                    restore_radio_peers();
-                    send_hello_packet();
-                }
+            if (xTaskGetTickCount() > s_gw_pairing_timeout) {
+                ESP_LOGW(TAG, "Timeout mencari gateway, mode pairing dihentikan.");
+                s_gw_pairing_mode = false;
+                update_pairing_led();
             }
-
-            // Regular heartbeat tracking
-            if (s_last_status_ms == 0 || (now - s_last_status_ms) >= STATUS_INTERVAL_MS) {
-                s_last_status_ms = now;
-                if (s_waiting_heartbeat_ack && s_missed_heartbeat_ack < 255) {
-                    s_missed_heartbeat_ack++;
-                    ESP_LOGW(TAG, "Heartbeat ACK gateway terlewat %u/%u",
-                             s_missed_heartbeat_ack, GATEWAY_HEARTBEAT_MISSED_LIMIT);
-                }
-                node_protocol_send_status();
-            }
-
-            // Fast recovery phases
-            if (s_gateway_recovery_active) {
-                uint32_t step_interval = (s_recovery_phase == RECOVERY_FAST_SCAN) ? FAST_SCAN_INTERVAL_MS : GATEWAY_RECOVERY_STEP_MS;
-
-                if ((now - s_last_recovery_step_ms) >= step_interval) {
-                    s_last_recovery_step_ms = now;
-
-                    switch (s_recovery_phase) {
-                        case RECOVERY_FAST_SCAN: {
-                            // Fast scan: check 5 channels around last known (1.5s total)
-                            uint32_t fast_scan_age = now - s_fast_scan_start_ms;
-                            if (fast_scan_age >= 1500) {
-                                // Move to full scan
-                                s_recovery_phase = RECOVERY_FULL_SCAN;
-                                ESP_LOGI(TAG, "Fast scan selesai, mulai full scan");
-                            } else {
-                                // Quick hop through adjacent channels
-                                s_current_channel++;
-                                if (s_current_channel > 13) s_current_channel = 1;
-                                ESP_LOGD(TAG, "Fast scan channel %u", s_current_channel);
-                                radio_link_restart(s_current_channel);
-                                radio_link_refresh_all_peers();
-                            }
-                            send_hello_packet();
-                            break;
-                        }
-
-                        case RECOVERY_FULL_SCAN: {
-                            // Full scan all 13 channels (faster than before)
-                            s_current_channel++;
-                            if (s_current_channel > 13) s_current_channel = 1;
-                            ESP_LOGW(TAG, "Full scan channel %u", s_current_channel);
-                            radio_link_restart(s_current_channel);
-                            radio_link_refresh_all_peers();
-
-                            // After ~5 seconds of full scan, move to extended
-                            if ((now - s_recovery_started_ms) >= 5000) {
-                                s_recovery_phase = RECOVERY_EXTENDED;
-                                ESP_LOGI(TAG, "Moving to extended recovery");
-                            }
-                            send_hello_packet();
-                            break;
-                        }
-
-                        case RECOVERY_EXTENDED: {
-                            // Extended: stay on current channel and keep broadcasting hello
-                            send_hello_packet();
-                            send_hello_packet();  // Double hello for better chance
-                            ESP_LOGD(TAG, "Extended recovery: hello on ch %u", s_current_channel);
-
-                            // Reset to full scan after 10 seconds
-                            if ((now - s_recovery_started_ms) >= 10000) {
-                                s_recovery_phase = RECOVERY_FULL_SCAN;
-                                s_current_channel = 1;
-                                radio_link_restart(s_current_channel);
-                                radio_link_refresh_all_peers();
-                            }
-                            break;
-                        }
-
-                        default:
-                            break;
-                    }
-                }
-            }
-
-            vTaskDelay(pdMS_TO_TICKS(50));  // Faster tick for responsive recovery
         }
+
+        // Status dikirim ke LCD (dan gateway bila ada) walau belum pairing gateway
+        if (s_last_status_ms == 0 || (now - s_last_status_ms) >= STATUS_INTERVAL_MS) {
+            s_last_status_ms = now;
+            node_protocol_send_status();
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(100));
 
         if (s_rf_pairing_mode && xTaskGetTickCount() > s_rf_pairing_timeout) {
             s_rf_pairing_mode = false;
@@ -879,15 +621,12 @@ static void node_tick_task(void *arg) {
 
 void node_protocol_init(void) {
     s_node_rx_queue = xQueueCreate(16, sizeof(node_rx_item_t));
-    if (!node_storage_load_gw_channel(&s_current_channel)) {
-        s_current_channel = 1;
-    }
     if (node_storage_load_gw_mac(s_gw_mac)) {
         s_gw_paired = true;
     } else {
         // Jika belum pairing saat boot, otomatis masuk mode pairing gateway
         s_gw_pairing_mode = true;
-        s_last_gateway_scan_ms = 0;
+        s_last_pairing_hello_ms = 0;
         s_gw_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(120000);
     }
     node_storage_load_rf(s_rf_routes);

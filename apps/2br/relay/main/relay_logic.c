@@ -5,6 +5,7 @@
 #include "node_storage.h"
 #include "node_protocol.h"
 #include "digitels_power.h"
+#include "digitels_config.h"
 #include "driver/gpio.h"
 #include "esp_system.h"
 
@@ -173,9 +174,8 @@ void relay_logic_init(void) {
     node_protocol_init();
     digitels_power_watchdog_start();
 
-    uint8_t start_channel = 1;
-    node_storage_load_gw_channel(&start_channel);
-    radio_link_init(start_channel, relay_on_recv);
+    // Channel ESP-NOW tetap, sama untuk semua modul (console: set gw_channel)
+    radio_link_init(digitels_config_current()->gw_channel, relay_on_recv);
 
     if (rf_receiver_init()) {
         s_relay_rf_queue = xQueueCreate(RF_EVENT_QUEUE_LEN, sizeof(relay_rf_event_t));

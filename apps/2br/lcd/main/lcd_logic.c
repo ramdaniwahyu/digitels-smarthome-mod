@@ -80,7 +80,6 @@ static bool s_gw_paired = false;
 static bool s_gw_pairing_mode = false;
 static bool s_gw_connected = false;  // Gateway actually reachable (not just paired)
 static uint32_t s_gw_pairing_timeout = 0;
-static uint8_t s_current_channel = 1;
 static digitels_lcd_zone_t s_lcd_zone = DIGITELS_LCD_ZONE_MASTER;
 static node_entry_t s_nodes[MAX_NODE];
 static int s_node_count = 0;
@@ -102,30 +101,10 @@ static uint32_t s_nodes_dirty_since_ms = 0;
 static bool s_routes_dirty = false;
 static uint32_t s_routes_dirty_since_ms = 0;
 
-// Phase 1-3: Channel change tracking
-static uint32_t s_last_ch_change_seq = 0;
-
-// LCD Recovery - Scan only when both gateway and local-node activity are absent
-#define LCD_NODE_ACTIVITY_TIMEOUT_MS 45000UL
-#define LCD_RECOVERY_SCAN_INTERVAL 500UL    // Scan setiap 500ms per channel
-#define LCD_RECOVERY_RETRY_INTERVAL 30000UL
-
 // Nextion command debounce - prevent duplicate commands
 #define NEXTION_CMD_DEBOUNCE_MS 150
 static uint32_t s_last_nextion_cmd_ms = 0;
 static char s_last_nextion_cmd[64] = "";
-
-typedef enum {
-    LCD_RECOVERY_IDLE = 0,
-    LCD_RECOVERY_SCAN,      // Scanning semua channel mencari gateway
-    LCD_RECOVERY_FOUND      // Gateway ditemukan, perlu re-pair
-} lcd_recovery_state_t;
-
-static lcd_recovery_state_t s_lcd_recovery_state = LCD_RECOVERY_IDLE;
-static uint32_t s_last_node_rx_ms = 0;
-static uint32_t s_last_recovery_scan_ms = 0;
-static uint8_t s_recovery_scan_channel = 1;
-static uint8_t s_recovery_channels_scanned = 0;
 
 typedef struct {
     char url[256];
@@ -2163,57 +2142,6 @@ static void send_hello_packet(void) {
     s_last_hello_ms = radio_link_now_ms();
 }
 
-// Phase 1-3: Handle broadcast channel change from gateway
-static void handle_channel_change_broadcast(cJSON *root) {
-    uint8_t bcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-
-    cJSON *jch = cJSON_GetObjectItem(root, "ch");
-    cJSON *jseq = cJSON_GetObjectItem(root, "seq");
-
-    if (!cJSON_IsNumber(jch) || jch->valueint < 1 || jch->valueint > 13) {
-        return;
-    }
-
-    uint8_t new_channel = (uint8_t)jch->valueint;
-    uint32_t seq = cJSON_IsNumber(jseq) ? jseq->valueint : 0;
-
-    // Ignore if seq is older than last processed
-    if (seq > 0 && seq <= s_last_ch_change_seq) {
-        // ESP_LOGD(TAG, "LCD: Ignore stale ch_change seq=%u (last=%u)", seq, s_last_ch_change_seq);
-        return;
-    }
-
-    // Ignore if same channel
-    if (new_channel == s_current_channel) {
-        // ESP_LOGD(TAG, "LCD: Ignore ch_change to same channel %d", new_channel);
-        return;
-    }
-
-    // Update tracking
-    s_last_ch_change_seq = seq;
-
-    ESP_LOGI(TAG, "LCD: Channel change broadcast: %u -> %u (seq=%u)", s_current_channel, new_channel, seq);
-
-    // Switch channel
-    s_current_channel = new_channel;
-    radio_link_restart(s_current_channel);
-    radio_link_add_peer(bcast);
-    if (s_gw_paired) {
-        radio_link_add_peer(s_gw_mac);
-    }
-    lcd_store_save_gw_channel(s_current_channel);
-
-    // Re-register peers
-    restore_known_local_peers();
-
-    // Send hello to announce new channel
-    s_last_gateway_rx_ms = radio_link_now_ms();
-    s_lcd_recovery_state = LCD_RECOVERY_IDLE;
-    s_last_recovery_scan_ms = 0;
-    vTaskDelay(pdMS_TO_TICKS(100));
-    send_hello_packet();
-}
-
 static void start_gateway_pairing_from_lcd(void) {
     s_node_pairing_mode = true;
     s_node_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(120000);
@@ -2223,19 +2151,13 @@ static void start_gateway_pairing_from_lcd(void) {
 }
 
 static void start_lcd_gateway_search_from_button(void) {
-    uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
-
     lcd_store_erase_gw_mac();
     memset(s_gw_mac, 0xFF, sizeof(s_gw_mac));
     s_gw_paired = false;
     s_gw_pairing_mode = true;
     s_gw_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(120000);
-    s_current_channel = 1;
 
-    ESP_LOGI(TAG, "LCD: Mode pairing dimulai, scanning channel...");
-    radio_link_restart(s_current_channel);
-    radio_link_add_peer(bcast);
-    vTaskDelay(pdMS_TO_TICKS(300));
+    ESP_LOGI(TAG, "LCD: Mode pairing dimulai di channel %d", radio_link_current_channel());
     send_hello_packet();
 
     nextion_log("Mencari GW...");
@@ -2264,85 +2186,6 @@ static void mark_gateway_link_seen(void) {
 // Track gateway activity separately from direct node activity.
 static void mark_gateway_beacon_seen(void) {
     s_last_gateway_rx_ms = radio_link_now_ms();
-}
-
-static void mark_local_node_seen(const uint8_t *mac) {
-    if (!mac) return;
-    bool known_node = false;
-    for (int i = 0; i < s_node_count; i++) {
-        if (s_nodes[i].active && mac_equal(s_nodes[i].mac, mac)) {
-            known_node = true;
-            break;
-        }
-    }
-    if (!known_node) return;
-
-    s_last_node_rx_ms = radio_link_now_ms();
-    if (s_lcd_recovery_state == LCD_RECOVERY_SCAN) {
-        ESP_LOGI(TAG, "Node lokal ditemukan kembali saat recovery scan");
-        s_lcd_recovery_state = LCD_RECOVERY_IDLE;
-        s_last_recovery_scan_ms = 0;
-        s_current_channel = radio_link_current_channel();
-        s_recovery_scan_channel = s_current_channel;
-        lcd_store_save_gw_channel(s_current_channel);
-        uint8_t bcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-        radio_link_add_peer(bcast);
-        if (s_gw_paired) radio_link_add_peer(s_gw_mac);
-        restore_known_local_peers();
-        send_hello_packet();
-    }
-}
-
-static void local_node_channel_recovery_tick(uint32_t now) {
-    if (s_integrated_gateway) return;
-    if (s_gw_paired && s_last_gateway_rx_ms > 0 &&
-        (now - s_last_gateway_rx_ms) < LCD_GATEWAY_LINK_TIMEOUT_MS) {
-        return;
-    }
-
-    if (s_lcd_recovery_state == LCD_RECOVERY_IDLE) {
-        if (s_last_node_rx_ms == 0 ||
-            (now - s_last_node_rx_ms) < LCD_NODE_ACTIVITY_TIMEOUT_MS ||
-            (s_last_recovery_scan_ms != 0 &&
-             (now - s_last_recovery_scan_ms) < LCD_RECOVERY_RETRY_INTERVAL)) {
-            return;
-        }
-
-        s_lcd_recovery_state = LCD_RECOVERY_SCAN;
-        s_last_recovery_scan_ms = now;
-        s_recovery_scan_channel = s_current_channel;
-        s_recovery_channels_scanned = 0;
-        ESP_LOGW(TAG, "Tidak ada aktivitas node lokal %lu ms; mulai scan channel",
-                 (unsigned long)(now - s_last_node_rx_ms));
-        send_hello_packet();
-        return;
-    }
-
-    if (s_lcd_recovery_state != LCD_RECOVERY_SCAN ||
-        (now - s_last_recovery_scan_ms) < LCD_RECOVERY_SCAN_INTERVAL) {
-        return;
-    }
-
-    s_last_recovery_scan_ms = now;
-    s_recovery_scan_channel++;
-    if (s_recovery_scan_channel > 13) s_recovery_scan_channel = 1;
-
-    s_current_channel = s_recovery_scan_channel;
-    if (!radio_link_restart(s_current_channel)) {
-        ESP_LOGW(TAG, "Recovery scan gagal pindah ke channel %u", s_current_channel);
-        return;
-    }
-
-    uint8_t bcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-    radio_link_add_peer(bcast);
-    if (s_gw_paired) radio_link_add_peer(s_gw_mac);
-    restore_known_local_peers();
-    send_hello_packet();
-    s_recovery_channels_scanned++;
-    if (s_recovery_channels_scanned >= 13) {
-        s_lcd_recovery_state = LCD_RECOVERY_IDLE;
-        ESP_LOGW(TAG, "Scan 13 channel selesai; kembali menunggu sebelum mencoba lagi");
-    }
 }
 
 static bool gateway_link_is_connected(void) {
@@ -2703,8 +2546,6 @@ static bool handle_hmi_command_id(int id) {
 }
 
 static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
-    uint8_t bcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-
     // Debug: log received message
     // ESP_LOGD(TAG, "LCD recv: %.80s", json_str);
 
@@ -2713,7 +2554,6 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
 
     cJSON *jack = cJSON_GetObjectItem(root, "ack");
     if (cJSON_IsNumber(jack)) {
-        mark_local_node_seen(mac);
         remove_pending_by_ack((uint16_t)jack->valueint, mac);
         cJSON_Delete(root);
         return;
@@ -2721,49 +2561,15 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
 
     cJSON *jtype = cJSON_GetObjectItem(root, "type");
 
-    // Phase 1-3: Handle broadcast channel change
+    // Channel ESP-NOW tetap: ch_change dari gateway diabaikan
     if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "ch_change") == 0) {
-        handle_channel_change_broadcast(root);
         cJSON_Delete(root);
         return;
     }
 
-    // Handle beacon dari gateway - untuk tracking dan recovery
+    // Beacon gateway hanya dipakai untuk status koneksi
     if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "beacon") == 0) {
-        cJSON *jgw = cJSON_GetObjectItem(root, "gw");
-        cJSON *jch = cJSON_GetObjectItem(root, "ch");
-        cJSON *jannounce = cJSON_GetObjectItem(root, "announce");
-
-        // Update beacon timestamp
         mark_gateway_beacon_seen();
-
-        // Jika beacon dari gateway dan ada info channel, ikut channel gateway
-        if (cJSON_IsTrue(jgw) && cJSON_IsNumber(jch)) {
-            uint8_t beacon_ch = (uint8_t)jch->valueint;
-
-            // Ikuti channel gateway jika berbeda
-            if (beacon_ch != s_current_channel) {
-                ESP_LOGI(TAG, "LCD: Following gateway to channel %u (beacon%s)",
-                         beacon_ch, cJSON_IsTrue(jannounce) ? ", announce" : "");
-                s_current_channel = beacon_ch;
-                radio_link_restart(s_current_channel);
-
-                // Re-add peers
-                uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
-                radio_link_add_peer(bcast);
-                if (s_gw_paired) {
-                    radio_link_add_peer(s_gw_mac);
-                }
-                restore_known_local_peers();
-
-                // Simpan channel
-                lcd_store_save_gw_channel(s_current_channel);
-
-                // Reset recovery state karena gateway sudah ditemukan
-                s_lcd_recovery_state = LCD_RECOVERY_IDLE;
-            }
-        }
-
         cJSON_Delete(root);
         return;
     }
@@ -2888,40 +2694,21 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
 
     // Pairing konfirmasi dari gateway
     if (pairing_req_from_gateway && !s_gw_paired) {
-        // Ambil channel dari gateway (jika ada)
-        cJSON *jgw_ch = cJSON_GetObjectItem(root, "ch");
-        uint8_t gw_channel = 0;
-        if (cJSON_IsNumber(jgw_ch) && jgw_ch->valueint >= 1 && jgw_ch->valueint <= 13) {
-            gw_channel = (uint8_t)jgw_ch->valueint;
-        }
-
         char mac_str[18];
         snprintf(mac_str, sizeof(mac_str), "%02x:%02x:%02x:%02x:%02x:%02x",
                  mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-
-        // Gunakan channel dari gateway jika tersedia
-        if (gw_channel > 0 && gw_channel != s_current_channel) {
-            ESP_LOGI(TAG, "LCD: Pairing dengan gateway MAC=%s, switch dari ch=%d ke ch=%d",
-                     mac_str, s_current_channel, gw_channel);
-            radio_link_restart(gw_channel);
-            radio_link_add_peer(bcast);
-        } else {
-            ESP_LOGI(TAG, "LCD: Pairing dengan gateway MAC=%s ch=%d", mac_str, s_current_channel);
-        }
+        ESP_LOGI(TAG, "LCD: Pairing dengan gateway MAC=%s ch=%d", mac_str, radio_link_current_channel());
 
         memcpy(s_gw_mac, mac, 6);
         s_gw_paired = true;
         s_gw_pairing_mode = false;
         mark_gateway_beacon_seen();  // Initialize beacon timestamp
 
-        // Simpan channel yang digunakan (dari gateway)
-        uint8_t save_channel = gw_channel > 0 ? gw_channel : s_current_channel;
         lcd_store_save_gw_mac(s_gw_mac);
-        lcd_store_save_gw_channel(save_channel);
         radio_link_add_peer(s_gw_mac);
         restore_known_local_peers();
 
-        // ESP_LOGD(TAG, "Berhasil Pairing ke Gateway di Channel %d!", save_channel);
+        // ESP_LOGD(TAG, "Berhasil Pairing ke Gateway!");
         nextion_log("Terkoneksi ke GW!");
         request_room_name_from_gateway();
         request_node_list_from_gateway();
@@ -2994,7 +2781,6 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
 
         if (role && cJSON_IsNumber(jid) && cJSON_IsArray(jch)) {
             register_or_update_node(mac, role, jid->valueint);
-            mark_local_node_seen(mac);
             bool matched_route = false;
             int count = cJSON_GetArraySize(jch);
             for (int i = 0; i < count; i++) {
@@ -3031,7 +2817,6 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
         cJSON *jch = cJSON_GetObjectItem(root, "ch");
         if (cJSON_IsString(jfrom_status) && cJSON_IsNumber(jid) && cJSON_IsArray(jch)) {
             register_or_update_node(mac, jfrom_status->valuestring, jid->valueint);
-            mark_local_node_seen(mac);
             bool matched_route = false;
             int count = cJSON_GetArraySize(jch);
             for (int i = 0; i < count; i++) {
@@ -3736,8 +3521,8 @@ static void on_nextion_str(const char *str) {
 }
 
 static void lcd_tick_task(void *arg) {
-    uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
     uint32_t last_local_time_ms = 0;
+    uint32_t last_pairing_hello_ms = 0;
     #define NEXTION_CONTEXT_TIMEOUT_MS 5000  // Fallback timeout jika PAGE_READY tidak pernah datang
 
     while (1) {
@@ -3769,42 +3554,30 @@ static void lcd_tick_task(void *arg) {
         }
 
         uint32_t now = radio_link_now_ms();
-        local_node_channel_recovery_tick(now);
         if (s_last_hello_ms == 0 || (now - s_last_hello_ms) >= LCD_HELLO_REFRESH_MS) {
             send_hello_packet();
         }
 
-        if (!s_gw_paired) {
-            if (s_gw_pairing_mode) {
-                s_current_channel++;
-                if (s_current_channel > 13) s_current_channel = 1;
-                ESP_LOGI(TAG, "Mencari gateway di channel %d...", s_current_channel);
-                radio_link_restart(s_current_channel);
-                radio_link_add_peer(bcast);
-                vTaskDelay(pdMS_TO_TICKS(300)); // Tambah delay agar chip radio lock frekuensi
+        // Channel tetap: pairing gateway cukup mengirim hello berkala tanpa pindah channel
+        if (!s_gw_paired && s_gw_pairing_mode) {
+            if ((now - last_pairing_hello_ms) >= 1500UL) {
+                last_pairing_hello_ms = now;
                 send_hello_packet();
-
-                if (xTaskGetTickCount() > s_gw_pairing_timeout) {
-                    // ESP_LOGW(TAG, "Timeout mencari gateway, mode pairing dihentikan.");
-                    s_gw_pairing_mode = false;
-                } else {
-                    vTaskDelay(pdMS_TO_TICKS(1400)); // Pindah channel setiap 1.5 detik
-                }
-            } else {
-                vTaskDelay(pdMS_TO_TICKS(1000));
             }
-        } else {
-            // Gateway paired but not actively connected
-            // LCD tetap jalan normal dengan cached data
-            // Handle node pairing timeout
-            if (s_node_pairing_mode && xTaskGetTickCount() > s_node_pairing_timeout) {
-                s_node_pairing_mode = false;
-                nextion_log("Pair node ditutup");
+            if (xTaskGetTickCount() > s_gw_pairing_timeout) {
+                // ESP_LOGW(TAG, "Timeout mencari gateway, mode pairing dihentikan.");
+                s_gw_pairing_mode = false;
             }
-
-            // Normal task delay - LCD tetap responsif
-            vTaskDelay(pdMS_TO_TICKS(50));
         }
+
+        // Handle node pairing timeout
+        if (s_node_pairing_mode && xTaskGetTickCount() > s_node_pairing_timeout) {
+            s_node_pairing_mode = false;
+            nextion_log("Pair node ditutup");
+        }
+
+        // Delay pendek agar retry perintah tetap cepat, dengan atau tanpa gateway
+        vTaskDelay(pdMS_TO_TICKS(50));
     }
 }
 
@@ -3874,12 +3647,8 @@ void lcd_logic_init(bool integrated_gateway) {
     memset(s_slider_last_value, -1, sizeof(s_slider_last_value));
     memset(s_slider_last_sent_valid, 0, sizeof(s_slider_last_sent_valid));
     
-    if (!lcd_store_load_gw_channel(&s_current_channel)) {
-        s_current_channel = 1;
-    }
     lcd_store_load_routes(s_routes, MAX_LAMPS);
     lcd_store_load_nodes(s_nodes, &s_node_count, MAX_NODE);
-    s_last_node_rx_ms = radio_link_now_ms();
 
     if (s_integrated_gateway) {
         s_gw_paired = true;
@@ -3888,7 +3657,8 @@ void lcd_logic_init(bool integrated_gateway) {
         load_routes_from_integrated_gateway();
     } else {
         // Pure ESP-NOW mode: no WiFi TCP/IP stack to avoid channel interference
-        radio_link_init_pure(s_current_channel, lcd_on_recv);
+        // Channel ESP-NOW tetap, sama untuk semua modul (console: set gw_channel)
+        radio_link_init_pure(cfg->gw_channel, lcd_on_recv);
     }
     
     uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
@@ -3907,7 +3677,7 @@ void lcd_logic_init(bool integrated_gateway) {
         if (s_gw_pairing_mode) {
             s_gw_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(120000);
         } else {
-            ESP_LOGI(TAG, "Gateway tidak paired; menjalankan node lokal pada channel tersimpan");
+            ESP_LOGI(TAG, "Gateway tidak paired; menjalankan node lokal pada channel tetap");
         }
     }
 
