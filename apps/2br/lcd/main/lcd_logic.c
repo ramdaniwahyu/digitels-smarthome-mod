@@ -100,6 +100,9 @@ static bool s_nodes_dirty = false;
 static uint32_t s_nodes_dirty_since_ms = 0;
 static bool s_routes_dirty = false;
 static uint32_t s_routes_dirty_since_ms = 0;
+// Mapping dari gateway hanya diterima selama jendela pemulihan (LCD masih kosong)
+#define MAP_RESTORE_WINDOW_MS 10000UL
+static uint32_t s_map_restore_started_ms = 0;
 
 // Nextion command debounce - prevent duplicate commands
 #define NEXTION_CMD_DEBOUNCE_MS 150
@@ -510,6 +513,27 @@ static int find_node_by_role_id(const char *role, int node_id) {
         }
     }
     return -1;
+}
+
+static bool node_is_registered(const uint8_t *mac, const char *role, int node_id) {
+    int idx = find_node_by_role_id(role, node_id);
+    return idx >= 0 && mac_equal(s_nodes[idx].mac, mac);
+}
+
+// Unicast "bind": node hanya mengirim status ke LCD yang mendaftarkannya
+static void send_bind_hello(const uint8_t *mac) {
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "hello", true);
+    cJSON_AddStringToObject(root, "role", "lcd");
+    cJSON_AddNumberToObject(root, "node", lcd_node_id());
+    cJSON_AddBoolToObject(root, "bind", true);
+    char *msg = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (msg) {
+        radio_link_add_peer(mac);
+        radio_link_send_queued(mac, msg, false);
+        free(msg);
+    }
 }
 
 static void save_node_registry(void) {
@@ -1219,6 +1243,10 @@ static void register_or_update_node(const uint8_t *mac, const char *role, int no
             return;
         }
         idx = s_node_count++;
+    } else if (s_nodes[idx].active && s_nodes[idx].node_id == node_id &&
+               mac_equal(s_nodes[idx].mac, mac) && strcmp(s_nodes[idx].role, role) == 0) {
+        radio_link_add_peer(mac);
+        return;  // tidak berubah, tidak perlu tulis NVS
     }
 
     memcpy(s_nodes[idx].mac, mac, 6);
@@ -1424,6 +1452,10 @@ static void request_all_lamp_maps_from_gateway(void) {
     // Only request if gateway is paired AND connected
     if (!s_gw_paired || !s_gw_connected) return;
 
+    // Mapping di LCD yang utama; salinan gateway hanya untuk mengisi LCD kosong
+    if (has_cached_routes()) return;
+    s_map_restore_started_ms = radio_link_now_ms();
+
     for (int i = 0; i < lamp_catalog_count(); i++) {
         int lamp_id = lamp_catalog_ordered_id(i);
         if (lamp_id >= 0) request_lamp_map_from_gateway(lamp_id, false);
@@ -1436,6 +1468,11 @@ static void request_gateway_mapping_from_hmi(void) {
         request_all_lamp_maps_from_gateway();
         show_selected_lamp_map(s_selected_map_lamp);
         nextion_log("Mapping lokal dimuat");
+        return;
+    }
+
+    if (has_cached_routes()) {
+        show_selected_lamp_map(s_selected_map_lamp);
         return;
     }
 
@@ -1576,9 +1613,9 @@ static void show_selected_lamp_map(int lamp_id) {
 
     update_selected_map_lamp_display(lamp);
 
-    if (s_integrated_gateway || s_gw_paired) {
+    if (s_integrated_gateway) {
         request_lamp_map_from_gateway(lamp, true);
-        nextion_log(s_integrated_gateway ? "Map lokal dimuat" : "Load memori GW...");
+        nextion_log("Map lokal dimuat");
     } else if (s_routes[lamp].assigned) {
         update_map_fields_display(s_routes[lamp].role, s_routes[lamp].node_id, s_routes[lamp].pin, s_routes[lamp].group_id);
         nextion_log("Map lokal dimuat");
@@ -1591,13 +1628,14 @@ static void show_selected_lamp_map(int lamp_id) {
 static bool send_node_admin_command(const char *role, int node_id, const char *cmd_name, int pin) {
     if (!role || !cmd_name) return false;
 
-    if (s_integrated_gateway) {
-        int idx = find_node_by_role_id(role, node_id);
+    // Node yang dikenal dikirimi langsung; lewat gateway hanya bila belum dikenal
+    int idx = find_node_by_role_id(role, node_id);
+    if (s_integrated_gateway || idx >= 0) {
         if (idx < 0 || !ensure_node_peer(idx)) return false;
 
         cJSON *cmd = cJSON_CreateObject();
         cJSON_AddStringToObject(cmd, "type", "cmd");
-        cJSON_AddStringToObject(cmd, "from", "gw");
+        cJSON_AddStringToObject(cmd, "from", s_integrated_gateway ? "gw" : "lcd");
         cJSON_AddStringToObject(cmd, "to", role);
         cJSON_AddNumberToObject(cmd, "id", node_id);
         cJSON_AddStringToObject(cmd, "cmd", cmd_name);
@@ -2164,11 +2202,20 @@ static void start_lcd_gateway_search_from_button(void) {
     // ESP_LOGD(TAG, "GPIO0: mode LCD node mencari gateway selama 2 menit");
 }
 
+// LCD standalone menerima node baru selama 2 menit; node harus juga dalam mode pairing
+static void start_local_node_pairing(void) {
+    s_node_pairing_mode = true;
+    s_node_pairing_timeout = xTaskGetTickCount() + pdMS_TO_TICKS(120000);
+    nextion_log("Pairing node 2 menit");
+}
+
 static void trigger_pairing_from_button(void) {
     if (s_integrated_gateway) {
         start_gateway_pairing_from_lcd();
     } else {
-        start_lcd_gateway_search_from_button();
+        // Jangan hapus gateway yang sudah terpairing hanya untuk menambah node
+        if (!s_gw_paired) start_lcd_gateway_search_from_button();
+        start_local_node_pairing();
     }
 }
 
@@ -2298,6 +2345,13 @@ static void apply_lamp_map_response(cJSON *root) {
     int lamp = jlamp->valueint;
     if (lamp < 0 || lamp >= MAX_LAMPS || !lamp_catalog_is_active(lamp)) return;
 
+    // Push mapping dari gateway di luar pemulihan diabaikan (LCD yang utama)
+    if (!s_integrated_gateway &&
+        (s_map_restore_started_ms == 0 ||
+         (radio_link_now_ms() - s_map_restore_started_ms) >= MAP_RESTORE_WINDOW_MS)) {
+        return;
+    }
+
     bool assigned = cJSON_IsBool(jassigned) && cJSON_IsTrue(jassigned);
     bool show = (s_pending_load_map_lamp == lamp);
 
@@ -2369,13 +2423,7 @@ static void apply_node_list_response(cJSON *root) {
     if (!cJSON_IsArray(nodes)) return;
 
     cJSON *jchunk = cJSON_GetObjectItem(root, "chunk");
-    cJSON *jreset = cJSON_GetObjectItem(root, "reset");
     bool chunked = cJSON_IsBool(jchunk) && cJSON_IsTrue(jchunk);
-
-    if (!chunked || (cJSON_IsBool(jreset) && cJSON_IsTrue(jreset))) {
-        memset(s_nodes, 0, sizeof(s_nodes));
-        s_node_count = 0;
-    }
 
     int count = cJSON_GetArraySize(nodes);
     for (int i = 0; i < count && s_node_count < MAX_NODE; i++) {
@@ -2389,16 +2437,12 @@ static void apply_node_list_response(cJSON *root) {
             continue;
         }
 
-        int existing = find_node_by_role_id(jrole->valuestring, jnode->valueint);
-        if (existing < 0) existing = find_node_by_mac(mac);
-        node_entry_t *entry = NULL;
-        if (existing >= 0) {
-            entry = &s_nodes[existing];
-        } else if (s_node_count < MAX_NODE) {
-            entry = &s_nodes[s_node_count++];
-        } else {
+        // Daftar gateway hanya menambah; node yang sudah dipairing di LCD tidak ditimpa
+        if (find_node_by_role_id(jrole->valuestring, jnode->valueint) >= 0 ||
+            find_node_by_mac(mac) >= 0 || s_node_count >= MAX_NODE) {
             continue;
         }
+        node_entry_t *entry = &s_nodes[s_node_count++];
         memcpy(entry->mac, mac, sizeof(entry->mac));
         strncpy(entry->role, jrole->valuestring, sizeof(entry->role) - 1);
         entry->role[sizeof(entry->role) - 1] = '\0';
@@ -2569,7 +2613,7 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
 
     // Beacon gateway hanya dipakai untuk status koneksi
     if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "beacon") == 0) {
-        mark_gateway_beacon_seen();
+        if (s_gw_paired && mac_equal(s_gw_mac, mac)) mark_gateway_beacon_seen();
         cJSON_Delete(root);
         return;
     }
@@ -2578,7 +2622,9 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
     cJSON *jfrom = cJSON_GetObjectItem(root, "from");
     cJSON *jid_ack = cJSON_GetObjectItem(root, "id_ack");
     bool from_gateway = s_gw_paired && mac_equal(s_gw_mac, mac);
+    // Gateway baru hanya diterima saat mode pairing gateway
     bool pairing_req_from_gateway =
+        !s_gw_paired && s_gw_pairing_mode &&
         cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0 &&
         cJSON_IsString(jcmd) && strcmp(jcmd->valuestring, "req") == 0 &&
         cJSON_IsString(jfrom) && strcmp(jfrom->valuestring, "gw") == 0;
@@ -2638,7 +2684,7 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
         return;
     }
 
-    if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "sync_lamp") == 0) {
+    if (from_gateway && cJSON_IsString(jtype) && strcmp(jtype->valuestring, "sync_lamp") == 0) {
         cJSON *jid = cJSON_GetObjectItem(root, "id");
         cJSON *jv = cJSON_GetObjectItem(root, "v");
         // Update display state even if route not assigned - display should always sync
@@ -2656,7 +2702,7 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
         return;
     }
 
-    if (cJSON_IsString(jtype) &&
+    if (from_gateway && cJSON_IsString(jtype) &&
         (strcmp(jtype->valuestring, "sync_grup") == 0 ||
          strcmp(jtype->valuestring, "sync_group") == 0)) {
         cJSON *jid = cJSON_GetObjectItem(root, "id");
@@ -2677,9 +2723,10 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
         // Ini memungkinkan LCD standalone belajar node secara otomatis
         if (cJSON_IsString(jrole) && cJSON_IsNumber(jnode) &&
             (strcmp(jrole->valuestring, "dimmer") == 0 || strcmp(jrole->valuestring, "relay") == 0) &&
-            (s_node_pairing_mode || find_node_by_role_id(jrole->valuestring, jnode->valueint) >= 0)) {
+            (s_node_pairing_mode || node_is_registered(mac, jrole->valuestring, jnode->valueint))) {
 
             register_or_update_node(mac, jrole->valuestring, jnode->valueint);
+            send_bind_hello(mac);
 
             cJSON *req = proto_make_req("lcd", jrole->valuestring, jnode->valueint);
             char *msg = cJSON_PrintUnformatted(req);
@@ -2717,7 +2764,7 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
     }
     
     // Tangkap data waktu dari Gateway
-    if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "time") == 0) {
+    if (from_gateway && cJSON_IsString(jtype) && strcmp(jtype->valuestring, "time") == 0) {
         cJSON *jtime = cJSON_GetObjectItem(root, "time");
         if (!cJSON_IsString(jtime)) jtime = cJSON_GetObjectItem(root, "jam");
         cJSON *jdate = cJSON_GetObjectItem(root, "date");
@@ -2779,8 +2826,8 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
         cJSON *jch = cJSON_GetObjectItem(root, "ch");
         const char *role = cJSON_IsNumber(jr) ? compact_role_name(jr->valueint) : NULL;
 
-        if (role && cJSON_IsNumber(jid) && cJSON_IsArray(jch)) {
-            register_or_update_node(mac, role, jid->valueint);
+        if (role && cJSON_IsNumber(jid) && cJSON_IsArray(jch) &&
+            node_is_registered(mac, role, jid->valueint)) {
             bool matched_route = false;
             int count = cJSON_GetArraySize(jch);
             for (int i = 0; i < count; i++) {
@@ -2815,8 +2862,8 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
         cJSON *jfrom_status = cJSON_GetObjectItem(root, "from");
         cJSON *jid = cJSON_GetObjectItem(root, "id");
         cJSON *jch = cJSON_GetObjectItem(root, "ch");
-        if (cJSON_IsString(jfrom_status) && cJSON_IsNumber(jid) && cJSON_IsArray(jch)) {
-            register_or_update_node(mac, jfrom_status->valuestring, jid->valueint);
+        if (cJSON_IsString(jfrom_status) && cJSON_IsNumber(jid) && cJSON_IsArray(jch) &&
+            node_is_registered(mac, jfrom_status->valuestring, jid->valueint)) {
             bool matched_route = false;
             int count = cJSON_GetArraySize(jch);
             for (int i = 0; i < count; i++) {
@@ -2842,7 +2889,7 @@ static void lcd_on_recv(const uint8_t *mac, const char *json_str) {
         }
     }
 
-    if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "control") == 0) {
+    if (from_gateway && cJSON_IsString(jtype) && strcmp(jtype->valuestring, "control") == 0) {
         cJSON *jtarget = cJSON_GetObjectItem(root, "target");
         cJSON *jid = cJSON_GetObjectItem(root, "id");
         cJSON *jvalue = cJSON_GetObjectItem(root, "value");
@@ -3340,7 +3387,9 @@ static void on_nextion_str(const char *str) {
         if (s_integrated_gateway) {
             request_gateway_pairing_from_nextion();
         } else {
-            nextion_log("Pair node di gateway");
+            // Gateway (bila ada) ikut membuka pairing agar mengenal node yang sama
+            if (s_gw_paired && s_gw_connected) request_gateway_pairing_from_nextion();
+            start_local_node_pairing();
         }
     } else if (strcmp(token, "LCDPAIR") == 0) {
         handled = true;
@@ -3463,6 +3512,9 @@ static void on_nextion_str(const char *str) {
                 mark_routes_dirty();
                 flush_persistent_cache_if_due(true);
                 sync_route_to_gateway(lamp);
+                // Minta status node sekarang juga, tanpa menunggu status berkala
+                int node_idx = find_node_by_role_id(s_routes[lamp].role, s_routes[lamp].node_id);
+                if (!s_integrated_gateway && node_idx >= 0) send_bind_hello(s_nodes[node_idx].mac);
                 update_selected_map_lamp_display(lamp);
                 update_map_fields_display(s_routes[lamp].role, s_routes[lamp].node_id, s_routes[lamp].pin, s_routes[lamp].group_id);
                 nextion_log("Map lokal tersimpan");
@@ -3523,6 +3575,9 @@ static void on_nextion_str(const char *str) {
 static void lcd_tick_task(void *arg) {
     uint32_t last_local_time_ms = 0;
     uint32_t last_pairing_hello_ms = 0;
+    uint32_t last_bind_ms = 0;
+    bool gw_was_connected = false;
+    int route_push_next = MAX_LAMPS;
     #define NEXTION_CONTEXT_TIMEOUT_MS 5000  // Fallback timeout jika PAGE_READY tidak pernah datang
 
     while (1) {
@@ -3556,6 +3611,28 @@ static void lcd_tick_task(void *arg) {
         uint32_t now = radio_link_now_ms();
         if (s_last_hello_ms == 0 || (now - s_last_hello_ms) >= LCD_HELLO_REFRESH_MS) {
             send_hello_packet();
+        }
+
+        if (last_bind_ms == 0 || (now - last_bind_ms) >= LCD_HELLO_REFRESH_MS) {
+            last_bind_ms = now;
+            for (int i = 0; i < s_node_count; i++) {
+                if (s_nodes[i].active) send_bind_hello(s_nodes[i].mac);
+            }
+        }
+
+        // Saat gateway tersambung lagi, kirim salinan mapping (satu lampu per putaran)
+        bool gw_connected = gateway_link_is_connected();
+        if (gw_connected && !gw_was_connected) {
+            route_push_next = 0;
+            request_all_lamp_maps_from_gateway();  // hanya bila LCD belum punya mapping
+        }
+        gw_was_connected = gw_connected;
+        while (gw_connected && route_push_next < MAX_LAMPS) {
+            int lamp = route_push_next++;
+            if (s_routes[lamp].assigned) {
+                sync_route_to_gateway(lamp);
+                break;
+            }
         }
 
         // Channel tetap: pairing gateway cukup mengirim hello berkala tanpa pindah channel

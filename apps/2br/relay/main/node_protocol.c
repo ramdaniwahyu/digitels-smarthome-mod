@@ -479,7 +479,12 @@ static void node_rx_task(void *arg) {
                 cJSON *jrole = cJSON_GetObjectItem(root, "role");
                 if (cJSON_IsBool(jhello) && cJSON_IsTrue(jhello) &&
                     cJSON_IsString(jrole) && strcmp(jrole->valuestring, "lcd") == 0) {
-                    // LCD hello diterima - tambahkan ke known list dan peer
+                    // Hanya LCD yang sudah mendaftarkan node ini (bind). Hello broadcast
+                    // diabaikan agar LCD unit lain tidak mengisi daftar LCD.
+                    if (!cJSON_IsTrue(cJSON_GetObjectItem(root, "bind"))) {
+                        cJSON_Delete(root);
+                        continue;
+                    }
                     add_known_lcd(item.mac);
                     ESP_LOGI(TAG, "LCD hello diterima: %02X:%02X:%02X:%02X:%02X:%02X (AES security aktif)",
                              item.mac[0], item.mac[1], item.mac[2], item.mac[3], item.mac[4], item.mac[5]);
@@ -552,7 +557,12 @@ static void node_rx_task(void *arg) {
 
                 if (execute_packet && controller_can_execute) {
                     if (cJSON_IsString(jtype) && strcmp(jtype->valuestring, "cmd") == 0 && cJSON_IsString(jcmd)) {
-                        bool lcd_runtime_cmd = direct_lcd_controller && strcmp(jcmd->valuestring, "set") == 0;
+                        bool lcd_runtime_cmd = direct_lcd_controller &&
+                            (strcmp(jcmd->valuestring, "set") == 0 ||
+                             strcmp(jcmd->valuestring, "pair") == 0 ||
+                             strcmp(jcmd->valuestring, "unpair") == 0 ||
+                             strcmp(jcmd->valuestring, "unpair_all") == 0 ||
+                             strcmp(jcmd->valuestring, "reset") == 0);
                         if (from_gateway || lcd_runtime_cmd) {
                             if (has_ack_id) s_last_executed_cmd_id = cmd_id;
                             bool status_after_execute = execute_cmd(jcmd->valuestring, root);
@@ -587,7 +597,8 @@ static void node_tick_task(void *arg) {
         uint32_t now = radio_link_now_ms();
 
         // Channel tetap: pairing gateway cukup mengirim hello berkala tanpa pindah channel
-        if (!s_gw_paired && s_gw_pairing_mode) {
+        // Juga berlaku bila sudah pairing gateway: LCD belajar node dari hello ini
+        if (s_gw_pairing_mode) {
             if (s_last_pairing_hello_ms == 0 || (now - s_last_pairing_hello_ms) >= GW_PAIRING_HELLO_MS) {
                 s_last_pairing_hello_ms = now;
                 send_hello_packet();

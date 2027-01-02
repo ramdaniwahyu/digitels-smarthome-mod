@@ -28,6 +28,24 @@ dapat menjangkau node.
 
 Perubahan protokol channel ini mengharuskan keempat firmware di-flash bersamaan.
 
+## Pairing dan mapping tanpa gateway (LCD Master/Guest)
+
+1. Di LCD: tahan tombol pairing (GPIO0) 2 detik atau pilih pairing node. LCD
+   menerima node baru selama 2 menit.
+2. Di dimmer/relay: klik tombol sekali (node baru otomatis membuka pairing
+   selama 2 menit setelah menyala).
+3. Di LCD: petakan lampu ke node dan channel seperti biasa.
+
+- Di luar mode pairing, LCD mengabaikan node yang belum didaftarkan, termasuk
+  node unit lain.
+- Node hanya mengirim status ke LCD yang mendaftarkannya.
+- Mapping di LCD adalah acuan utama. Gateway hanya menerima salinan, dan
+  salinan itu dipakai untuk mengisi LCD yang belum punya mapping sama sekali.
+  Perubahan mapping dari dashboard tidak menimpa mapping LCD.
+- Mengganti node: pairing ulang lewat LCD.
+
+`lcd`, `dimmer`, dan `relay` harus di-flash bersamaan.
+
 ## Build
 
 ### Mengubah IP server MQTT
